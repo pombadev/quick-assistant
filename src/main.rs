@@ -1,10 +1,10 @@
+mod acp;
+mod ai;
 mod asking;
 mod attach;
 mod card;
 mod changes;
 mod chats;
-mod acp;
-mod ai;
 mod claude;
 mod drop;
 mod ears;
@@ -14,33 +14,34 @@ mod mode;
 mod mouse;
 mod name;
 mod notes;
-mod place;
 mod panel;
+mod place;
 mod pty;
 mod remote;
 mod robot;
 mod settings;
 mod shapes;
-mod text;
 mod terminal;
+mod text;
 mod tray;
 mod undo;
 mod voice;
 mod wayland;
 mod welcome;
 
+use acp::Acp;
+use ai::{Ai, Reply, RunningAi};
 use asking::{Asking, Meaning, Outcome, Question, TOO_SOON_TO_CLICK, TypedNumber};
 use attach::Attached;
 use card::{Button, Card, Content, Mark, Opt, Press, Row};
 use changes::Line;
-use acp::Acp;
-use ai::{Ai, Reply, RunningAi};
 use claude::Claude;
 use drop::Drops;
 use ears::{Called, Ears, Until};
 use flight::{Flight, Route, Way};
 use job::{Job, Phase, Told};
 use mode::{Decision, Mode};
+use mouse::MouseWatch;
 use panel::{Panel, Screen, Spot, Touch};
 use place::{Moved, ScreenArea};
 use remote::Order;
@@ -54,7 +55,10 @@ use smithay_client_toolkit::{
         client::{
             Connection, QueueHandle,
             globals::registry_queue_init,
-            protocol::{wl_keyboard::WlKeyboard, wl_output::WlOutput, wl_pointer::WlPointer, wl_surface::WlSurface},
+            protocol::{
+                wl_keyboard::WlKeyboard, wl_output::WlOutput, wl_pointer::WlPointer,
+                wl_surface::WlSurface,
+            },
         },
         protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::WpCursorShapeDeviceV1,
     },
@@ -66,7 +70,6 @@ use std::path::PathBuf;
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
-use mouse::MouseWatch;
 use terminal::{News, Terminal};
 use tiny_skia::{Pixmap, PixmapMut, PixmapPaint, Transform};
 use tray::{Choice, Icon};
@@ -281,7 +284,9 @@ fn run() -> Result<(), String> {
     let qh = queue.handle();
     let mut event_loop = EventLoop::<App>::try_new().map_err(|e| e.to_string())?;
     let handle = event_loop.handle();
-    WaylandSource::new(conn, queue).insert(handle.clone()).map_err(|e| e.to_string())?;
+    WaylandSource::new(conn, queue)
+        .insert(handle.clone())
+        .map_err(|e| e.to_string())?;
     let (events, inbox) = channel::channel();
     handle
         .insert_source(inbox, |event, (), app: &mut App| {
@@ -376,7 +381,9 @@ fn run() -> Result<(), String> {
         let _ = app.events.send(Event::FirstStart);
     }
     loop {
-        event_loop.dispatch(app.next_check(), &mut app).map_err(|e| e.to_string())?;
+        event_loop
+            .dispatch(app.next_check(), &mut app)
+            .map_err(|e| e.to_string())?;
         app.tick();
     }
 }
@@ -388,18 +395,33 @@ fn chat_folder() -> PathBuf {
 }
 
 fn robot_size() -> (u32, u32) {
-    ((robot::WIDTH * ROBOT_SCALE).ceil() as u32, (robot::HEIGHT * ROBOT_SCALE).ceil() as u32)
+    (
+        (robot::WIDTH * ROBOT_SCALE).ceil() as u32,
+        (robot::HEIGHT * ROBOT_SCALE).ceil() as u32,
+    )
 }
 
 /// Where the robot's window goes so that its fingertip lands just under the spot.
 fn place_beside(target: (f32, f32), screen_width: f32) -> (Spot, bool) {
     let (width, _) = robot_size();
-    let (tip_x, tip_y) = (robot::FINGERTIP.0 * ROBOT_SCALE, robot::FINGERTIP.1 * ROBOT_SCALE);
+    let (tip_x, tip_y) = (
+        robot::FINGERTIP.0 * ROBOT_SCALE,
+        robot::FINGERTIP.1 * ROBOT_SCALE,
+    );
     let facing_right = target.0 + width as f32 > screen_width;
-    let tip_x = if facing_right { width as f32 - tip_x } else { tip_x };
+    let tip_x = if facing_right {
+        width as f32 - tip_x
+    } else {
+        tip_x
+    };
     let spot = Spot {
         anchor: Anchor::TOP | Anchor::LEFT,
-        margin: ((target.1 - tip_y + 4.0) as i32, 0, 0, (target.0 - tip_x) as i32),
+        margin: (
+            (target.1 - tip_y + 4.0) as i32,
+            0,
+            0,
+            (target.0 - tip_x) as i32,
+        ),
     };
     (spot, facing_right)
 }
@@ -407,11 +429,23 @@ fn place_beside(target: (f32, f32), screen_width: f32) -> (Spot, bool) {
 impl App {
     fn next_check(&self) -> Duration {
         let waiting = [
-            self.look.as_ref().filter(|look| !look.taking).map(|_| Duration::from_millis(15)),
-            self.robot_panel.is_some().then_some(Duration::from_millis(100)),
-            self.terminal.as_ref().filter(|terminal| terminal.has_words_to_pass_on()).map(|_| Duration::from_millis(50)),
+            self.look
+                .as_ref()
+                .filter(|look| !look.taking)
+                .map(|_| Duration::from_millis(15)),
+            self.robot_panel
+                .is_some()
+                .then_some(Duration::from_millis(100)),
+            self.terminal
+                .as_ref()
+                .filter(|terminal| terminal.has_words_to_pass_on())
+                .map(|_| Duration::from_millis(50)),
         ];
-        waiting.into_iter().flatten().min().unwrap_or(Duration::from_secs(60))
+        waiting
+            .into_iter()
+            .flatten()
+            .min()
+            .unwrap_or(Duration::from_secs(60))
     }
 
     fn tick(&mut self) {
@@ -425,7 +459,10 @@ impl App {
         self.watch_mouse();
         let idle = matches!(self.job.phase, Phase::Idle) && !self.open && self.terminal.is_none();
         let idle = idle && self.mode != Mode::Away;
-        if idle && (self.job.ai.is_some() || self.job.chat.is_some()) && self.job.last_used.elapsed() > CHAT_KEPT_FOR {
+        if idle
+            && (self.job.ai.is_some() || self.job.chat.is_some())
+            && self.job.last_used.elapsed() > CHAT_KEPT_FOR
+        {
             self.forget_chat();
         }
         if self.mode != Mode::Away {
@@ -439,13 +476,16 @@ impl App {
     }
 
     fn ask_waiting_questions(&mut self) {
-        let has_waiting = |job: &mut Job| matches!(job.phase, Phase::Working) && !job.waiting.is_empty();
+        let has_waiting =
+            |job: &mut Job| matches!(job.phase, Phase::Working) && !job.waiting.is_empty();
         // Letting go of a sender wakes the main loop, so taking one on every round would keep it awake for ever.
         if self.every_job().any(has_waiting) {
             let (mode, events) = (self.mode, self.events.clone());
             let told: Vec<(u64, Told)> = self
                 .every_job()
-                .filter_map(|job| has_waiting(job).then(|| (job.number, job.next_question(mode, &events))))
+                .filter_map(|job| {
+                    has_waiting(job).then(|| (job.number, job.next_question(mode, &events)))
+                })
                 .collect();
             for (number, told) in told {
                 self.was_told(number, told);
@@ -453,7 +493,10 @@ impl App {
         }
         let box_is_free = self.notice || self.folded || (!self.open && self.robot_panel.is_none());
         if box_is_free && self.terminal.is_none() && self.mode != Mode::Away {
-            let unseen = self.parked.iter().find(|job| job.unseen && job.asking().is_some());
+            let unseen = self
+                .parked
+                .iter()
+                .find(|job| job.unseen && job.asking().is_some());
             if let Some(number) = unseen.map(|job| job.number) {
                 self.bring(number);
                 self.show_question();
@@ -509,13 +552,21 @@ impl App {
             }
             Event::Pictured(picture) => self.pictured(picture),
             Event::TerminalSaid(number) => {
-                if let Some(terminal) = self.terminal.as_mut().filter(|terminal| terminal.number == number) {
+                if let Some(terminal) = self
+                    .terminal
+                    .as_mut()
+                    .filter(|terminal| terminal.number == number)
+                {
                     terminal.read();
                     self.terminal_changed = true;
                 }
             }
             Event::TerminalEnded(number) => {
-                if let Some(terminal) = self.terminal.as_mut().filter(|terminal| terminal.number == number) {
+                if let Some(terminal) = self
+                    .terminal
+                    .as_mut()
+                    .filter(|terminal| terminal.number == number)
+                {
                     terminal.read();
                     terminal.ended = true;
                 }
@@ -545,8 +596,16 @@ impl App {
                     self.listen_always(wanted);
                 }
                 let [hey, okay] = name::calls(&self.settings.assistant);
-                let state = if self.always_listens { format!("Listening for \"{hey}\" and \"{okay}\"") } else { "Off".into() };
-                let problem = self.job.problem.clone().filter(|_| wanted == Some(true) && !self.always_listens);
+                let state = if self.always_listens {
+                    format!("Listening for \"{hey}\" and \"{okay}\"")
+                } else {
+                    "Off".into()
+                };
+                let problem = self
+                    .job
+                    .problem
+                    .clone()
+                    .filter(|_| wanted == Some(true) && !self.always_listens);
                 let _ = reply.send(problem.unwrap_or(state));
             }
             Order::Point(..) if self.mode == Mode::Away => {
@@ -567,7 +626,11 @@ impl App {
             }
             Order::Look => {
                 if self.look.is_none() {
-                    self.look = Some(Look { reply, hidden_since: Instant::now(), taking: false });
+                    self.look = Some(Look {
+                        reply,
+                        hidden_since: Instant::now(),
+                        taking: false,
+                    });
                     self.land();
                     self.draw_card();
                     self.draw_terminal();
@@ -583,7 +646,8 @@ impl App {
 
     fn show_on(&mut self, with_keyboard: bool, output: Option<WlOutput>) {
         let is_old = self.job.last_used.elapsed() > CHAT_KEPT_FOR && self.mode != Mode::Away;
-        if !self.open && matches!(self.job.phase, Phase::Idle) && is_old && self.terminal.is_none() {
+        if !self.open && matches!(self.job.phase, Phase::Idle) && is_old && self.terminal.is_none()
+        {
             self.forget_chat();
         }
         self.job.last_used = Instant::now();
@@ -619,27 +683,52 @@ impl App {
             (true, false) => KeyboardInteractivity::Exclusive,
         };
         let size = (card::WIDTH as u32, height);
-        let spot = output
-            .as_ref()
-            .map_or(place::USUAL_CARD_SPOT, |output| self.moved.card(self.output_size(output), self.stack(height as f32)));
-        let touch = if self.folded { Touch::Nowhere } else { Touch::Everywhere };
+        let spot = output.as_ref().map_or(place::USUAL_CARD_SPOT, |output| {
+            self.moved
+                .card(self.output_size(output), self.stack(height as f32))
+        });
+        let touch = if self.folded {
+            Touch::Nowhere
+        } else {
+            Touch::Everywhere
+        };
         self.card_panel = None;
-        self.card_panel = Panel::open(&self.screen, &self.qh, output.as_ref(), size, &spot, keyboard, &touch);
+        self.card_panel = Panel::open(
+            &self.screen,
+            &self.qh,
+            output.as_ref(),
+            size,
+            &spot,
+            keyboard,
+            &touch,
+        );
         self.robot_is_under_card = self.robot_panel.is_some();
     }
 
     fn card_spot(&self, height: f32) -> Spot {
-        let output = self.card_panel.as_ref().and_then(|panel| panel.output.as_ref());
-        output.map_or(place::USUAL_CARD_SPOT, |output| self.moved.card(self.output_size(output), self.stack(height)))
+        let output = self
+            .card_panel
+            .as_ref()
+            .and_then(|panel| panel.output.as_ref());
+        output.map_or(place::USUAL_CARD_SPOT, |output| {
+            self.moved
+                .card(self.output_size(output), self.stack(height))
+        })
     }
 
     pub fn grab(&mut self, at: (f32, f32), what: Grabbed) {
-        let Some((panel, output)) = self.card_panel.as_ref().and_then(|panel| Some((panel, panel.output.clone()?)))
+        let Some((panel, output)) = self
+            .card_panel
+            .as_ref()
+            .and_then(|panel| Some((panel, panel.output.clone()?)))
         else {
             return;
         };
         let screen = self.screen_area(&output);
-        let card = screen.global(self.moved.card_corner(screen.size, self.stack(panel.height())));
+        let card = screen.global(
+            self.moved
+                .card_corner(screen.size, self.stack(panel.height())),
+        );
         let window = match what {
             Grabbed::Card => (card.0, card.1 - panel.height()),
             Grabbed::Robot => {
@@ -649,7 +738,15 @@ impl App {
             }
         };
         let robot_was_on_left = self.robot_on_left;
-        self.drag = Some(Drag { what, card, window, grabbed_at: at, robot_was_on_left, is_click: true, held: None });
+        self.drag = Some(Drag {
+            what,
+            card,
+            window,
+            grabbed_at: at,
+            robot_was_on_left,
+            is_click: true,
+            held: None,
+        });
     }
 
     /// `at` is counted from where the window was when it was grabbed.
@@ -660,12 +757,24 @@ impl App {
             return;
         }
         let mouse = (drag.window.0 + at.0, drag.window.1 + at.1);
-        let mut card = (drag.card.0 + at.0 - drag.grabbed_at.0, drag.card.1 + at.1 - drag.grabbed_at.1);
+        let mut card = (
+            drag.card.0 + at.0 - drag.grabbed_at.0,
+            drag.card.1 + at.1 - drag.grabbed_at.1,
+        );
         let what = drag.what;
         let was_on_left = drag.robot_was_on_left;
-        let Some(output) = self.card_panel.as_ref().and_then(|panel| panel.output.clone()) else { return };
+        let Some(output) = self
+            .card_panel
+            .as_ref()
+            .and_then(|panel| panel.output.clone())
+        else {
+            return;
+        };
 
-        let under_mouse = self.outputs.outputs().find(|output| self.screen_area(output).holds(mouse));
+        let under_mouse = self
+            .outputs
+            .outputs()
+            .find(|output| self.screen_area(output).holds(mouse));
         let crossed_to = under_mouse.filter(|other| *other != output);
         let screen = self.screen_area(crossed_to.as_ref().unwrap_or(&output));
         let other_side = place::card_shift_when_robot_changes_side(robot_size());
@@ -696,7 +805,11 @@ impl App {
     fn carry_to(&mut self, output: WlOutput, what: Grabbed) {
         self.flight = None;
         let old_card = self.card_panel.take();
-        let old_robot = if self.robot_is_home { self.robot_panel.take() } else { None };
+        let old_robot = if self.robot_is_home {
+            self.robot_panel.take()
+        } else {
+            None
+        };
         if let Some(drag) = self.drag.as_mut().filter(|drag| drag.held.is_none()) {
             drag.held = match what {
                 Grabbed::Card => old_card,
@@ -720,13 +833,22 @@ impl App {
         let Some(drag) = self.drag.take() else { return };
         if drag.is_click {
             if self.folded && drag.what == Grabbed::Robot {
-                let output = self.card_panel.as_ref().and_then(|panel| panel.output.clone());
+                let output = self
+                    .card_panel
+                    .as_ref()
+                    .and_then(|panel| panel.output.clone());
                 self.show_on(true, output);
             }
             return;
         }
         self.moved.remember(&chat_folder());
-        let Some(output) = self.card_panel.as_ref().and_then(|panel| panel.output.clone()) else { return };
+        let Some(output) = self
+            .card_panel
+            .as_ref()
+            .and_then(|panel| panel.output.clone())
+        else {
+            return;
+        };
         self.fit_terminal(&output);
         let on_left = self.best_side(&output);
         if on_left != self.robot_on_left && self.robot_is_home {
@@ -737,19 +859,28 @@ impl App {
     }
 
     fn best_side(&self, output: &WlOutput) -> bool {
-        self.moved.robot_goes_left(self.output_size(output), robot_size(), self.robot_on_left)
+        self.moved
+            .robot_goes_left(self.output_size(output), robot_size(), self.robot_on_left)
     }
 
     fn screen_area(&self, output: &WlOutput) -> ScreenArea {
-        let corner = self.outputs.info(output).and_then(|info| info.logical_position).unwrap_or_default();
-        ScreenArea { corner: (corner.0 as f32, corner.1 as f32), size: self.output_size(output) }
+        let corner = self
+            .outputs
+            .info(output)
+            .and_then(|info| info.logical_position)
+            .unwrap_or_default();
+        ScreenArea {
+            corner: (corner.0 as f32, corner.1 as f32),
+            size: self.output_size(output),
+        }
     }
 
     fn open_to_type(&mut self) {
         self.make_way();
         self.send_keys_to_terminal(false);
         self.show(true);
-        let has_nothing_else = self.job.is_blank() && self.terminal.is_none() && self.parked.is_empty();
+        let has_nothing_else =
+            self.job.is_blank() && self.terminal.is_none() && self.parked.is_empty();
         if !self.is_set_up && self.welcome.is_none() && has_nothing_else {
             self.begin_welcome();
         }
@@ -757,7 +888,11 @@ impl App {
 
     /// Back to where the box was before it came out by itself.
     fn put_away(&mut self) {
-        if self.folds_again { self.fold() } else { self.hide() }
+        if self.folds_again {
+            self.fold()
+        } else {
+            self.hide()
+        }
     }
 
     fn hide(&mut self) {
@@ -788,7 +923,10 @@ impl App {
         }
         self.show_terminal(output);
         let covers_robot = std::mem::take(&mut self.robot_is_under_card);
-        let elsewhere = self.robot_panel.as_ref().is_some_and(|panel| panel.output.as_ref() != Some(output));
+        let elsewhere = self
+            .robot_panel
+            .as_ref()
+            .is_some_and(|panel| panel.output.as_ref() != Some(output));
         if self.robot_panel.is_none() || (elsewhere && self.robot_is_home) {
             self.open_robot(output.clone());
         } else if covers_robot && self.robot_is_home && self.drag.is_none() {
@@ -798,24 +936,35 @@ impl App {
 
     fn put_robot_on_top(&mut self, output: &WlOutput) {
         self.old_robot_panel = self.robot_panel.take();
-        self.place_robot(Some(output.clone()), &self.home_spot(output), &self.robot_touch());
+        self.place_robot(
+            Some(output.clone()),
+            &self.home_spot(output),
+            &self.robot_touch(),
+        );
         if let (Some(new), Some(old)) = (&mut self.robot_panel, &self.old_robot_panel) {
             new.scale = old.scale;
         }
     }
 
     fn home_spot(&self, output: &WlOutput) -> Spot {
-        self.moved.robot(self.output_size(output), robot_size(), self.robot_on_left)
+        self.moved
+            .robot(self.output_size(output), robot_size(), self.robot_on_left)
     }
 
     fn output_size(&self, output: &WlOutput) -> (f32, f32) {
-        let size = self.outputs.info(output).and_then(|info| info.logical_size).unwrap_or((1920, 1080));
+        let size = self
+            .outputs
+            .info(output)
+            .and_then(|info| info.logical_size)
+            .unwrap_or((1920, 1080));
         (size.0 as f32, size.1 as f32)
     }
 
     /// Asks for the mouse only while the robot is there to look at it.
     fn watch_mouse(&mut self) {
-        let Some(watch) = &mut self.mouse_watch else { return };
+        let Some(watch) = &mut self.mouse_watch else {
+            return;
+        };
         match self.pointer.as_ref().filter(|_| self.robot_panel.is_some()) {
             Some(pointer) => watch.watch(self.outputs.outputs().collect(), pointer, &self.qh),
             None => watch.stop(),
@@ -824,10 +973,17 @@ impl App {
 
     pub fn mouse_is_on(&mut self, output: &WlOutput, pixel: (f32, f32)) {
         let area = self.screen_area(output);
-        let Some(info) = self.outputs.info(output) else { return };
-        let Some(mode) = info.modes.iter().find(|mode| mode.current) else { return };
+        let Some(info) = self.outputs.info(output) else {
+            return;
+        };
+        let Some(mode) = info.modes.iter().find(|mode| mode.current) else {
+            return;
+        };
         let scale = mouse::pixels_per_unit(mode.dimensions, info.transform, area.size.0);
-        self.mouse = Some((area.corner.0 + pixel.0 / scale, area.corner.1 + pixel.1 / scale));
+        self.mouse = Some((
+            area.corner.0 + pixel.0 / scale,
+            area.corner.1 + pixel.1 / scale,
+        ));
     }
 
     /// For desktops that tell about the mouse only while it is over one of the assistant's windows.
@@ -852,7 +1008,10 @@ impl App {
 
     fn way_to_mouse(&self) -> Option<(f32, f32)> {
         let corner = self.panel_corner(self.robot_panel.as_ref()?)?;
-        let face = (corner.0 + robot::FACE.0 * ROBOT_SCALE, corner.1 + robot::FACE.1 * ROBOT_SCALE);
+        let face = (
+            corner.0 + robot::FACE.0 * ROBOT_SCALE,
+            corner.1 + robot::FACE.1 * ROBOT_SCALE,
+        );
         Some(mouse::direction(face, self.mouse?))
     }
 
@@ -879,24 +1038,44 @@ impl App {
         let nobody = KeyboardInteractivity::None;
         self.robot_drawn = Instant::now();
         self.robot_is_under_card = false;
-        self.robot_panel =
-            Panel::open(&self.screen, &self.qh, output.as_ref(), robot_size(), spot, nobody, touch);
+        self.robot_panel = Panel::open(
+            &self.screen,
+            &self.qh,
+            output.as_ref(),
+            robot_size(),
+            spot,
+            nobody,
+            touch,
+        );
     }
 
     fn point_at(&mut self, x: f32, y: f32) -> String {
         let Some(picture) = self.picture.clone() else {
             return "Take a picture first: quick-assistant look".into();
         };
-        if !(0.0..=picture.size.0 as f32).contains(&x) || !(0.0..=picture.size.1 as f32).contains(&y) {
-            return format!("That spot is outside the picture, which is {} by {}.", picture.size.0, picture.size.1);
+        if !(0.0..=picture.size.0 as f32).contains(&x)
+            || !(0.0..=picture.size.1 as f32).contains(&y)
+        {
+            return format!(
+                "That spot is outside the picture, which is {} by {}.",
+                picture.size.0, picture.size.1
+            );
         }
         if !self.open {
             self.show(false);
         }
         let target = (x / picture.pixels_per_unit, y / picture.pixels_per_unit);
-        let width = picture.output.as_ref().map_or(1920.0, |output| self.output_size(output).0);
+        let width = picture
+            .output
+            .as_ref()
+            .map_or(1920.0, |output| self.output_size(output).0);
         let (spot, facing_right) = place_beside(target, width);
-        self.trip = Some(Trip { output: picture.output, spot, pointing: true, facing_right });
+        self.trip = Some(Trip {
+            output: picture.output,
+            spot,
+            pointing: true,
+            facing_right,
+        });
         "Pointing at it now.".into()
     }
 
@@ -905,10 +1084,18 @@ impl App {
         if self.robot_is_home {
             return;
         }
-        let output = self.card_panel.as_ref().and_then(|panel| panel.output.clone());
+        let output = self
+            .card_panel
+            .as_ref()
+            .and_then(|panel| panel.output.clone());
         if let Some(output) = output {
             let spot = self.home_spot(&output);
-            self.trip = Some(Trip { output: Some(output), spot, pointing: false, facing_right: self.robot_on_left });
+            self.trip = Some(Trip {
+                output: Some(output),
+                spot,
+                pointing: false,
+                facing_right: self.robot_on_left,
+            });
         }
     }
 
@@ -921,8 +1108,15 @@ impl App {
             return;
         }
         let Some(trip) = self.trip.take() else { return };
-        let same_screen = self.robot_panel.as_ref().is_some_and(|panel| panel.output == trip.output);
-        let touch = if trip.pointing { Touch::Nowhere } else { self.robot_touch() };
+        let same_screen = self
+            .robot_panel
+            .as_ref()
+            .is_some_and(|panel| panel.output == trip.output);
+        let touch = if trip.pointing {
+            Touch::Nowhere
+        } else {
+            self.robot_touch()
+        };
         match &self.robot_panel {
             Some(panel) if same_screen => {
                 panel.move_to(&trip.spot);
@@ -943,11 +1137,22 @@ impl App {
             return;
         }
         look.taking = true;
-        let on_card = self.card_panel.as_ref().and_then(|panel| panel.output.clone());
-        let output = on_card.or(self.robot_panel.as_ref().and_then(|panel| panel.output.clone()));
+        let on_card = self
+            .card_panel
+            .as_ref()
+            .and_then(|panel| panel.output.clone());
+        let output = on_card.or(self
+            .robot_panel
+            .as_ref()
+            .and_then(|panel| panel.output.clone()));
         let output = output.or_else(|| self.outputs.outputs().next());
-        let name = output.as_ref().and_then(|o| self.outputs.info(o)).and_then(|info| info.name);
-        let (width, height) = output.as_ref().map_or((1920.0, 1080.0), |o| self.output_size(o));
+        let name = output
+            .as_ref()
+            .and_then(|o| self.outputs.info(o))
+            .and_then(|info| info.name);
+        let (width, height) = output
+            .as_ref()
+            .map_or((1920.0, 1080.0), |o| self.output_size(o));
         let pixels_per_unit = (PICTURE_WIDTH / width.max(height)).min(1.0);
         let events = self.events.clone();
         std::thread::spawn(move || {
@@ -957,9 +1162,18 @@ impl App {
             if let Some(name) = name {
                 grim.arg("-o").arg(name);
             }
-            let taken = grim.arg(&path).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+            let taken = grim
+                .arg(&path)
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success());
             let size = picture_size(&path);
-            let picture = size.filter(|_| taken).map(|size| Picture { path, pixels_per_unit, size, output });
+            let picture = size.filter(|_| taken).map(|size| Picture {
+                path,
+                pixels_per_unit,
+                size,
+                output,
+            });
             let _ = events.send(Event::Pictured(picture));
         });
     }
@@ -967,7 +1181,12 @@ impl App {
     fn pictured(&mut self, picture: Option<Picture>) {
         let Some(look) = self.look.take() else { return };
         let answer = match &picture {
-            Some(p) => format!("{} is a picture of the screen, {} by {} pixels.", p.path.display(), p.size.0, p.size.1),
+            Some(p) => format!(
+                "{} is a picture of the screen, {} by {} pixels.",
+                p.path.display(),
+                p.size.0,
+                p.size.1
+            ),
             None => "The picture could not be taken.".into(),
         };
         self.picture = picture.or(self.picture.take());
@@ -990,10 +1209,17 @@ impl App {
         let (number, events) = (self.ais_started, self.events.clone());
         let (home, pictures, settings) = (chat_folder(), remote::folder(), &self.settings);
         let started: std::io::Result<Box<dyn RunningAi>> = match ai {
-            Ai::Claude => Claude::start(number, &home, &pictures, settings, earlier, events).map(|ai| Box::new(ai) as _),
-            _ => Acp::start(ai, number, &home, &pictures, settings, earlier, events).map(|ai| Box::new(ai) as _),
+            Ai::Claude => Claude::start(number, &home, &pictures, settings, earlier, events)
+                .map(|ai| Box::new(ai) as _),
+            _ => Acp::start(ai, number, &home, &pictures, settings, earlier, events)
+                .map(|ai| Box::new(ai) as _),
         };
-        let failed = |error| self.job.problem = Some(format!("I could not start the {} program: {error}", ai.program()));
+        let failed = |error| {
+            self.job.problem = Some(format!(
+                "I could not start the {} program: {error}",
+                ai.program()
+            ))
+        };
         started.map_err(failed).ok()
     }
 
@@ -1040,36 +1266,74 @@ impl App {
 
     fn fly(&mut self, way: Way) {
         self.flight = None;
-        let robot = self.robot_panel.as_ref().filter(|_| self.robot_is_home && self.robot.up);
-        let (Some(robot), Some(card)) = (robot, &self.card_panel) else { return };
-        let Some(output) = card.output.clone().filter(|output| robot.output.as_ref() == Some(output)) else { return };
+        let robot = self
+            .robot_panel
+            .as_ref()
+            .filter(|_| self.robot_is_home && self.robot.up);
+        let (Some(robot), Some(card)) = (robot, &self.card_panel) else {
+            return;
+        };
+        let Some(output) = card
+            .output
+            .clone()
+            .filter(|output| robot.output.as_ref() == Some(output))
+        else {
+            return;
+        };
         let (screen, scale, width) = (self.output_size(&output), card.scale, card::WIDTH);
         let (corner, face) = (robot.corner_on(screen), self.robot.face());
-        let head = (corner.0 + face.0 * ROBOT_SCALE, corner.1 + face.1 * ROBOT_SCALE);
+        let head = (
+            corner.0 + face.0 * ROBOT_SCALE,
+            corner.1 + face.1 * ROBOT_SCALE,
+        );
 
         let card_height = self.card.lay_out(scale) as f32;
         let height = self.stack(card_height);
         let (left, bottom) = self.moved.card_corner(screen, height);
         let in_pixels = |length: f32| (length * scale).round() as u32;
-        let Some(mut picture) = Pixmap::new(in_pixels(width), in_pixels(height)) else { return };
+        let Some(mut picture) = Pixmap::new(in_pixels(width), in_pixels(height)) else {
+            return;
+        };
         let mut add = |top: f32, height: f32, draw: &mut dyn FnMut(&mut PixmapMut)| {
             if let Some(mut part) = Pixmap::new(in_pixels(width), in_pixels(height)) {
                 draw(&mut part.as_mut());
                 let paint = PixmapPaint::default();
-                picture.draw_pixmap(0, in_pixels(top) as i32, part.as_ref(), &paint, Transform::identity(), None);
+                picture.draw_pixmap(
+                    0,
+                    in_pixels(top) as i32,
+                    part.as_ref(),
+                    &paint,
+                    Transform::identity(),
+                    None,
+                );
             }
         };
-        add(height - card_height, card_height, &mut |canvas| self.card.draw(canvas));
+        add(height - card_height, card_height, &mut |canvas| {
+            self.card.draw(canvas)
+        });
         if let (Some(panel), Some(terminal)) = (&self.terminal_panel, &mut self.terminal) {
-            add(0.0, panel.height(), &mut |canvas| terminal.draw(canvas, &mut self.card.writer, false));
+            add(0.0, panel.height(), &mut |canvas| {
+                terminal.draw(canvas, &mut self.card.writer, false)
+            });
         }
         let corner = (left.round(), screen.1 - bottom.round() - height);
-        let route = Route { corner, size: (width, height), head, way };
+        let route = Route {
+            corner,
+            size: (width, height),
+            head,
+            way,
+        };
         self.flight = Flight::open(&self.screen, &self.qh, &output, picture, route, scale);
     }
 
     pub fn draw_flight(&mut self) {
-        let Some(flight) = self.flight.as_mut().filter(|flight| flight.panel.configured) else { return };
+        let Some(flight) = self
+            .flight
+            .as_mut()
+            .filter(|flight| flight.panel.configured)
+        else {
+            return;
+        };
         if flight.is_over() {
             return self.land();
         }
@@ -1082,15 +1346,22 @@ impl App {
 
     /// Ends the flight. The box takes over from its picture without a gap.
     pub fn land(&mut self) {
-        let Some(flight) = self.flight.take() else { return };
+        let Some(flight) = self.flight.take() else {
+            return;
+        };
         self.draw_card();
-        if flight.way == Way::OutOfHead && let Some(output) = &flight.panel.output {
+        if flight.way == Way::OutOfHead
+            && let Some(output) = &flight.panel.output
+        {
             self.show_terminal(output);
         }
     }
 
     fn card_is_in_head(&self) -> bool {
-        let flying = self.flight.as_ref().map(|flight| flight.way == Way::OutOfHead || flight.has_begun());
+        let flying = self
+            .flight
+            .as_ref()
+            .map(|flight| flight.way == Way::OutOfHead || flight.has_begun());
         self.unfolding || flying.unwrap_or(self.folded)
     }
 
@@ -1134,7 +1405,9 @@ impl App {
 
     /// Puts another job in the box.
     fn bring(&mut self, number: u64) {
-        let Some(at) = self.parked.iter().position(|job| job.number == number) else { return };
+        let Some(at) = self.parked.iter().position(|job| job.number == number) else {
+            return;
+        };
         if self.terminal.is_some() {
             self.job.problem = Some("Close the terminal first, then open that one.".into());
             return;
@@ -1150,8 +1423,12 @@ impl App {
 
     /// Empties the box for something new, while the job in it goes on. What is typed stays.
     fn start_another(&mut self) -> bool {
-        if self.job.is_busy() && self.every_job().filter(|job| job.is_busy()).count() >= MOST_AT_ONCE {
-            self.job.problem = Some(format!("{MOST_AT_ONCE} things are running already. Stop one, or wait for one."));
+        if self.job.is_busy()
+            && self.every_job().filter(|job| job.is_busy()).count() >= MOST_AT_ONCE
+        {
+            self.job.problem = Some(format!(
+                "{MOST_AT_ONCE} things are running already. Stop one, or wait for one."
+            ));
             return false;
         }
         let (typed, attached) = (self.card.typed(), std::mem::take(&mut self.job.attached));
@@ -1168,7 +1445,8 @@ impl App {
     fn make_way(&mut self) {
         if self.notice {
             self.open_finished(0);
-        } else if !self.open && self.terminal.is_none() && matches!(self.job.phase, Phase::Working) {
+        } else if !self.open && self.terminal.is_none() && matches!(self.job.phase, Phase::Working)
+        {
             self.start_another();
         }
         self.notice = false;
@@ -1176,13 +1454,20 @@ impl App {
 
     /// Done while the box was closed, the latest first.
     fn finished_unseen(&self) -> Vec<&Job> {
-        let mut jobs: Vec<&Job> = self.parked.iter().chain([&self.job]).filter(|job| job.unseen && job.is_idle()).collect();
+        let mut jobs: Vec<&Job> = self
+            .parked
+            .iter()
+            .chain([&self.job])
+            .filter(|job| job.unseen && job.is_idle())
+            .collect();
         jobs.sort_by_key(|job| std::cmp::Reverse(job.last_used));
         jobs
     }
 
     fn open_finished(&mut self, at: usize) {
-        let Some(number) = self.finished_unseen().get(at).map(|job| job.number) else { return };
+        let Some(number) = self.finished_unseen().get(at).map(|job| job.number) else {
+            return;
+        };
         self.notice = false;
         self.job.unseen &= number != self.job.number;
         self.bring(number);
@@ -1200,7 +1485,9 @@ impl App {
         match text {
             Some(text) => {
                 self.job.problem = None;
-                self.job.attached.retain(|one| !matches!(one, Attached::Text(_)));
+                self.job
+                    .attached
+                    .retain(|one| !matches!(one, Attached::Text(_)));
                 self.job.attached.insert(0, text);
             }
             None => self.job.problem = Some("No text is selected.".into()),
@@ -1214,8 +1501,14 @@ impl App {
             self.open_to_type();
         }
         self.leave_welcome();
-        self.job.problem = files.is_empty().then(|| "I can only take files and folders.".into());
-        for file in files.iter().filter_map(|file| file.canonicalize().ok()).map(Attached::File) {
+        self.job.problem = files
+            .is_empty()
+            .then(|| "I can only take files and folders.".into());
+        for file in files
+            .iter()
+            .filter_map(|file| file.canonicalize().ok())
+            .map(Attached::File)
+        {
             if self.job.attached.len() < MOST_DROPPED && !self.job.attached.contains(&file) {
                 self.job.attached.push(file);
             }
@@ -1245,13 +1538,22 @@ impl App {
         let failed = undo.swap();
         let are_undone = undo.are_undone();
         let (said, for_ai) = if are_undone {
-            ("Done. It is back to how it was.", "The user undid the file changes of your last request.")
+            (
+                "Done. It is back to how it was.",
+                "The user undid the file changes of your last request.",
+            )
         } else {
-            ("Done. The changes are made again.", "The user undid your file changes, then made them again.")
+            (
+                "Done. The changes are made again.",
+                "The user undid your file changes, then made them again.",
+            )
         };
         self.job.problem = Some(match failed.as_slice() {
             [] => said.to_owned(),
-            names => format!("I could not do this for {}. The rest is done.", names.join(", ")),
+            names => format!(
+                "I could not do this for {}. The rest is done.",
+                names.join(", ")
+            ),
         });
         if is_own {
             self.job.was_undone = Some(for_ai);
@@ -1267,7 +1569,11 @@ impl App {
                 self.undoing = None;
                 return false;
             }
-            (false, _) if undo::is_asked_for(words) && self.job.is_idle() && self.terminal.is_none() => self.ask_to_undo(),
+            (false, _)
+                if undo::is_asked_for(words) && self.job.is_idle() && self.terminal.is_none() =>
+            {
+                self.ask_to_undo()
+            }
             _ => return false,
         }
         true
@@ -1280,7 +1586,11 @@ impl App {
         }
         self.forget_chat();
         self.go_home();
-        if self.terminal.take_if(|terminal| !terminal.is_closing()).is_some() {
+        if self
+            .terminal
+            .take_if(|terminal| !terminal.is_closing())
+            .is_some()
+        {
             self.start_terminal();
         }
         self.wake_ai();
@@ -1305,7 +1615,10 @@ impl App {
                 self.held_words = Some(words.to_owned());
             } else {
                 self.job.problem = None;
-                terminal.say(&attach::message(words, &std::mem::take(&mut self.job.attached)));
+                terminal.say(&attach::message(
+                    words,
+                    &std::mem::take(&mut self.job.attached),
+                ));
             }
             return;
         }
@@ -1313,16 +1626,19 @@ impl App {
             Phase::Asking(asking) if asking.ask().is_some() => return self.settle(words),
             Phase::Asking(_) => {
                 self.job.ask(words.to_owned());
-                return self.answer_question("Thinking", |ai, question| ai.refuse(question, Some(words)));
+                return self
+                    .answer_question("Thinking", |ai, question| ai.refuse(question, Some(words)));
             }
             _ => {}
         }
         let attached = std::mem::take(&mut self.job.attached);
         self.job.ask(attach::as_asked(words, &attached));
-        self.job.given.extend(attached.iter().filter_map(|one| match one {
-            Attached::File(path) => Some(path.clone()),
-            Attached::Text(_) => None,
-        }));
+        self.job
+            .given
+            .extend(attached.iter().filter_map(|one| match one {
+                Attached::File(path) => Some(path.clone()),
+                Attached::Text(_) => None,
+            }));
         self.job.waiting.clear();
         self.wake_ai();
         if self.job.turns > 0 {
@@ -1331,7 +1647,12 @@ impl App {
         self.job.turns += 1;
         self.job.rest_is_approved = false;
         self.start_working("Thinking");
-        let undone = self.job.was_undone.take().map(|what| format!("[{what}]\n\n")).unwrap_or_default();
+        let undone = self
+            .job
+            .was_undone
+            .take()
+            .map(|what| format!("[{what}]\n\n"))
+            .unwrap_or_default();
         let message = format!("{undone}{}", attach::message(words, &attached));
         self.job.tell_ai(|ai| ai.say(&message));
         self.job.sent = message;
@@ -1339,9 +1660,17 @@ impl App {
 
     fn start_over_without_the_lost_chat(&mut self, number: u64) {
         chats::close(&chat_folder());
-        let lost = self.every_job().find(|job| job.number == number).and_then(|job| job.chat.clone());
-        let connection = self.new_ai(lost.map_or(self.settings.ai, |chat| Ai::of_chat(&chat).0), None);
-        let Some(job) = self.every_job().find(|job| job.number == number) else { return };
+        let lost = self
+            .every_job()
+            .find(|job| job.number == number)
+            .and_then(|job| job.chat.clone());
+        let connection = self.new_ai(
+            lost.map_or(self.settings.ai, |chat| Ai::of_chat(&chat).0),
+            None,
+        );
+        let Some(job) = self.every_job().find(|job| job.number == number) else {
+            return;
+        };
         (job.ai, job.chat, job.turns) = (connection, None, 0);
         if matches!(job.phase, Phase::Working) {
             job.turns = 1;
@@ -1357,8 +1686,14 @@ impl App {
 
     fn ai_says(&mut self, connection: u64, reply: Reply) {
         let (mode, events) = (self.mode, self.events.clone());
-        let is_from = |job: &&mut Job| job.ai.as_ref().is_some_and(|one| one.number() == connection);
-        let Some(job) = self.every_job().find(is_from) else { return };
+        let is_from = |job: &&mut Job| {
+            job.ai
+                .as_ref()
+                .is_some_and(|one| one.number() == connection)
+        };
+        let Some(job) = self.every_job().find(is_from) else {
+            return;
+        };
         let (number, told) = (job.number, job.hear(reply, mode, &events));
         self.was_told(number, told);
     }
@@ -1423,7 +1758,9 @@ impl App {
         self.job.last_used = Instant::now();
         self.card_changed = true;
         for job in self.every_job() {
-            let Some(question) = job.asking().map(|asking| asking.question.clone()) else { continue };
+            let Some(question) = job.asking().map(|asking| asking.question.clone()) else {
+                continue;
+            };
             if mode.decide(&question) != Decision::Show {
                 job.start_working("Thinking");
                 job.waiting.push_front(question);
@@ -1431,7 +1768,11 @@ impl App {
         }
     }
 
-    fn answer_question(&mut self, status: &str, tell: impl FnOnce(&mut dyn RunningAi, &Question) -> std::io::Result<()>) {
+    fn answer_question(
+        &mut self,
+        status: &str,
+        tell: impl FnOnce(&mut dyn RunningAi, &Question) -> std::io::Result<()>,
+    ) {
         if let Some(question) = self.take_question(status) {
             self.job.tell_ai(|ai| tell(ai, &question));
         }
@@ -1439,22 +1780,35 @@ impl App {
 
     fn take_question(&mut self, status: &str) -> Option<Question> {
         self.job.asking()?;
-        let Phase::Asking(asking) = std::mem::take(&mut self.job.phase) else { return None };
+        let Phase::Asking(asking) = std::mem::take(&mut self.job.phase) else {
+            return None;
+        };
         self.job.last_used = Instant::now();
         self.start_working(status);
         Some(asking.question)
     }
 
     fn approve(&mut self) {
-        let Phase::Asking(asking) = &mut self.job.phase else { return };
+        let Phase::Asking(asking) = &mut self.job.phase else {
+            return;
+        };
         if !self.card.has_shown_all(&asking.question.detail) {
             asking.nudge = Some("Scroll to the end of it first, then say yes.");
             return;
         }
         let covers_request = asking.question.yes_covers_request;
-        let title = asking.question.title.trim_end_matches(" Okay?").trim_end_matches('.').to_owned();
+        let title = asking
+            .question
+            .title
+            .trim_end_matches(" Okay?")
+            .trim_end_matches('.')
+            .to_owned();
         self.job.rest_is_approved |= covers_request;
-        let status = if covers_request { "Using Chrome" } else { &title };
+        let status = if covers_request {
+            "Using Chrome"
+        } else {
+            &title
+        };
         if let Some(question) = self.take_question(status) {
             self.job.allow(question, &self.events);
         }
@@ -1465,7 +1819,9 @@ impl App {
     }
 
     fn settle(&mut self, own_words: &str) {
-        let Phase::Asking(asking) = &mut self.job.phase else { return };
+        let Phase::Asking(asking) = &mut self.job.phase else {
+            return;
+        };
         match asking.settle(own_words) {
             Outcome::Unanswered => {}
             Outcome::NextQuestion => {
@@ -1482,7 +1838,9 @@ impl App {
 
     /// Typed or spoken words while a question is open. Unlike words from anywhere else, these can approve it.
     fn reply_in_words(&mut self, words: &str, spoken: bool) {
-        let Phase::Asking(asking) = &mut self.job.phase else { return self.submit(words) };
+        let Phase::Asking(asking) = &mut self.job.phase else {
+            return self.submit(words);
+        };
         match asking.what_is_meant(words) {
             Meaning::Yes => self.approve(),
             Meaning::No => self.refuse(),
@@ -1553,7 +1911,9 @@ impl App {
             if asking.pick_number(text) {
                 return;
             }
-            let start = number.map(|number| asking.was_not_a_pick(number)).unwrap_or_default();
+            let start = number
+                .map(|number| asking.was_not_a_pick(number))
+                .unwrap_or_default();
             asking.own_words_started();
             self.card.insert(&start);
         }
@@ -1562,7 +1922,9 @@ impl App {
 
     fn finished(&mut self, number: u64) {
         let (is_in_box, is_in_use) = (number == self.job.number, self.is_in_use());
-        let Some(job) = self.every_job().find(|job| job.number == number) else { return };
+        let Some(job) = self.every_job().find(|job| job.number == number) else {
+            return;
+        };
         if !is_in_box {
             job.ai = None;
         }
@@ -1624,7 +1986,10 @@ impl App {
     }
 
     fn woken(&mut self) {
-        let is_listening = matches!(self.job.phase, Phase::Listening | Phase::Hearing | Phase::HearingReply(_));
+        let is_listening = matches!(
+            self.job.phase,
+            Phase::Listening | Phase::Hearing | Phase::HearingReply(_)
+        );
         if is_listening || self.look.is_some() {
             return self.ears.cancel();
         }
@@ -1632,7 +1997,10 @@ impl App {
     }
 
     fn cannot_hear(&mut self, problem: String) {
-        if matches!(self.job.phase, Phase::Listening | Phase::Hearing | Phase::HearingReply(_)) {
+        if matches!(
+            self.job.phase,
+            Phase::Listening | Phase::Hearing | Phase::HearingReply(_)
+        ) {
             self.job.back_from_listening();
         }
         self.leave_welcome();
@@ -1643,7 +2011,9 @@ impl App {
 
     /// Stays set when the computer restarts.
     fn listen_always(&mut self, wanted: bool) {
-        let called = wanted.then(|| Called::new(&self.settings.assistant)).transpose();
+        let called = wanted
+            .then(|| Called::new(&self.settings.assistant))
+            .transpose();
         let called = called.unwrap_or_else(|problem| {
             self.job.problem = Some(problem);
             None
@@ -1651,7 +2021,11 @@ impl App {
         self.always_listens = called.is_some();
         let _ = std::fs::create_dir_all(chat_folder());
         let mark = chat_folder().join(ALWAYS_LISTENS);
-        let _ = if self.always_listens { std::fs::write(mark, "") } else { std::fs::remove_file(mark) };
+        let _ = if self.always_listens {
+            std::fs::write(mark, "")
+        } else {
+            std::fs::remove_file(mark)
+        };
         self.ears.wake_on(called);
         self.tell_bar();
     }
@@ -1659,7 +2033,12 @@ impl App {
     fn tell_bar(&self) {
         let [hey, _] = name::calls(&self.settings.assistant);
         let phrase = ears::can_listen_for_name().then_some(hey);
-        self.icon.show(tray::Settings { mode: self.mode, ai: self.settings.ai, always_listens: self.always_listens, phrase });
+        self.icon.show(tray::Settings {
+            mode: self.mode,
+            ai: self.settings.ai,
+            always_listens: self.always_listens,
+            phrase,
+        });
     }
 
     fn heard(&mut self, words: Option<String>) {
@@ -1675,7 +2054,10 @@ impl App {
             }
             self.job.phase = was_hearing;
         }
-        let mode = words.as_deref().and_then(Mode::from_words).filter(|_| self.terminal.is_none());
+        let mode = words
+            .as_deref()
+            .and_then(Mode::from_words)
+            .filter(|_| self.terminal.is_none());
         if mode.is_some() && !asking {
             self.job.back_from_listening();
         }
@@ -1733,7 +2115,9 @@ impl App {
 
     pub fn go_on_in_welcome(&mut self) {
         let typed = self.card.typed();
-        let Some(welcome) = &mut self.welcome else { return };
+        let Some(welcome) = &mut self.welcome else {
+            return;
+        };
         welcome.keep_typed(&typed);
         if welcome.step == Step::Listening && welcome.answers.listens == Some(true) {
             welcome.problem = Called::new(&welcome.answers.assistant).err();
@@ -1763,8 +2147,18 @@ impl App {
     }
 
     fn use_answers(&mut self, answers: Answers) {
-        let Answers { assistant, owner, listens, mode } = answers;
-        self.settings = Settings { assistant, owner, mode, ai: self.settings.ai };
+        let Answers {
+            assistant,
+            owner,
+            listens,
+            mode,
+        } = answers;
+        self.settings = Settings {
+            assistant,
+            owner,
+            mode,
+            ai: self.settings.ai,
+        };
         self.settings.save();
         self.is_set_up = true;
         self.use_mode(mode);
@@ -1815,7 +2209,9 @@ impl App {
             Press::CloseTerminal => self.close_terminal(),
             Press::Yes | Press::No | Press::Pick(_) | Press::Confirm | Press::Back => {
                 let typed = self.card.typed();
-                let Phase::Asking(asking) = &mut self.job.phase else { return };
+                let Phase::Asking(asking) = &mut self.job.phase else {
+                    return;
+                };
                 if asking.too_soon_to_click() {
                     return;
                 }
@@ -1843,20 +2239,41 @@ impl App {
         if self.terminal.is_none() {
             return self.wake_ai();
         }
-        if let Some(output) = self.card_panel.as_ref().and_then(|panel| panel.output.clone()) {
+        if let Some(output) = self
+            .card_panel
+            .as_ref()
+            .and_then(|panel| panel.output.clone())
+        {
             self.show_terminal(&output);
         }
     }
 
     fn start_terminal(&mut self) {
         self.terminals_started += 1;
-        let (number, scale) = (self.terminals_started, self.card_panel.as_ref().map_or(1.0, |panel| panel.scale));
-        let height = self.terminal_panel.as_ref().map_or(terminal::TALLEST, Panel::height);
+        let (number, scale) = (
+            self.terminals_started,
+            self.card_panel.as_ref().map_or(1.0, |panel| panel.scale),
+        );
+        let height = self
+            .terminal_panel
+            .as_ref()
+            .map_or(terminal::TALLEST, Panel::height);
         let chat = Ai::to_carry_on(self.job.chat.as_deref(), self.settings.ai);
-        match Terminal::start(chat, number, &chat_folder(), &remote::folder(), height, scale, &self.events) {
+        match Terminal::start(
+            chat,
+            number,
+            &chat_folder(),
+            &remote::folder(),
+            height,
+            scale,
+            &self.events,
+        ) {
             Ok(terminal) => self.terminal = Some(terminal),
             Err(error) => {
-                self.job.problem = Some(format!("I could not start the {} program: {error}", chat.0.program()));
+                self.job.problem = Some(format!(
+                    "I could not start the {} program: {error}",
+                    chat.0.program()
+                ));
                 self.remove_terminal_panel();
                 self.card.terminal_has_keys = false;
             }
@@ -1881,7 +2298,11 @@ impl App {
 
     /// How tall the card and the terminal above it are together.
     fn stack(&self, card_height: f32) -> f32 {
-        card_height + self.terminal_panel.as_ref().map_or(0.0, |panel| panel.height() + place::TERMINAL_GAP)
+        card_height
+            + self
+                .terminal_panel
+                .as_ref()
+                .map_or(0.0, |panel| panel.height() + place::TERMINAL_GAP)
     }
 
     /// The terminal takes the room above the box. If there is too little, the box makes way.
@@ -1890,16 +2311,27 @@ impl App {
         let card_height = self.card_panel.as_ref().map_or(0.0, Panel::height);
         let (_, bottom) = self.moved.card_corner(screen, card_height);
         let above = screen.1 - card_height - 2.0 * place::TERMINAL_GAP;
-        (above - bottom).clamp(terminal::SHORTEST, terminal::TALLEST).min(above).floor()
+        (above - bottom)
+            .clamp(terminal::SHORTEST, terminal::TALLEST)
+            .min(above)
+            .floor()
     }
 
     fn terminal_spot(&self, output: &WlOutput) -> Spot {
         let card_height = self.card_panel.as_ref().map_or(0.0, Panel::height);
-        self.moved.terminal(self.output_size(output), card_height, self.stack(card_height))
+        self.moved.terminal(
+            self.output_size(output),
+            card_height,
+            self.stack(card_height),
+        )
     }
 
     fn show_terminal(&mut self, output: &WlOutput) {
-        if self.terminal.is_none() || self.terminal_panel.is_some() || self.folded || self.card_is_in_head() {
+        if self.terminal.is_none()
+            || self.terminal_panel.is_some()
+            || self.folded
+            || self.card_is_in_head()
+        {
             return;
         }
         let height = self.room_for_terminal(output);
@@ -1907,10 +2339,19 @@ impl App {
         // niri gives a new window the keyboard. This one gets it only when it is clicked.
         let nobody = KeyboardInteractivity::None;
         let spot = self.terminal_spot(output);
-        self.terminal_panel =
-            Panel::open(&self.screen, &self.qh, Some(output), size, &spot, nobody, &Touch::Everywhere);
+        self.terminal_panel = Panel::open(
+            &self.screen,
+            &self.qh,
+            Some(output),
+            size,
+            &spot,
+            nobody,
+            &Touch::Everywhere,
+        );
         self.stand_where_all_fits(output);
-        if self.drag.is_none() && let Some(terminal) = &mut self.terminal {
+        if self.drag.is_none()
+            && let Some(terminal) = &mut self.terminal
+        {
             terminal.show_again();
         }
         self.terminal_changed = true;
@@ -1918,7 +2359,9 @@ impl App {
 
     fn fit_terminal(&mut self, output: &WlOutput) {
         let (height, usual_spot) = (self.room_for_terminal(output), self.terminal_spot(output));
-        let Some(panel) = &mut self.terminal_panel else { return };
+        let Some(panel) = &mut self.terminal_panel else {
+            return;
+        };
         if panel.height() != height {
             panel.resize((card::WIDTH as u32, height as u32), &usual_spot);
             self.move_terminal(output);
@@ -1928,7 +2371,9 @@ impl App {
 
     fn stand_where_all_fits(&mut self, output: &WlOutput) {
         let screen = self.output_size(output);
-        let Some(card_height) = self.card_panel.as_ref().map(Panel::height) else { return };
+        let Some(card_height) = self.card_panel.as_ref().map(Panel::height) else {
+            return;
+        };
         let stack = self.stack(card_height);
         self.moved = Moved::to(self.moved.card_corner(screen, stack), screen, stack);
         if let Some(panel) = &self.card_panel {
@@ -1947,8 +2392,11 @@ impl App {
     }
 
     fn check_terminal(&mut self) {
-        let is_focused = self.card.terminal_has_keys && self.card.has_keyboard && self.terminal_panel.is_some();
-        let Some(terminal) = &mut self.terminal else { return };
+        let is_focused =
+            self.card.terminal_has_keys && self.card.has_keyboard && self.terminal_panel.is_some();
+        let Some(terminal) = &mut self.terminal else {
+            return;
+        };
         terminal.set_focus(is_focused);
         self.job.last_used = Instant::now();
         for news in terminal.news() {
@@ -1959,7 +2407,10 @@ impl App {
             }
         }
         if let Some(words) = terminal.pass_on_words() {
-            self.job.problem = Some(format!("Not sent. {} is asking you something above: click it to answer.", terminal.ai.name()));
+            self.job.problem = Some(format!(
+                "Not sent. {} is asking you something above: click it to answer.",
+                terminal.ai.name()
+            ));
             if self.card.is_empty() {
                 self.card.insert(&words);
             }
@@ -1968,7 +2419,9 @@ impl App {
         self.terminal_changed |= terminal.is_sliding();
         if terminal.ended && !terminal.is_closing() {
             let name = terminal.ai.name();
-            self.job.problem = terminal.why_it_failed().map(|why| format!("{name} stopped right away: {why}"));
+            self.job.problem = terminal
+                .why_it_failed()
+                .map(|why| format!("{name} stopped right away: {why}"));
             terminal.close();
             self.card.terminal_has_keys = false;
         }
@@ -1983,7 +2436,9 @@ impl App {
 
     /// The box carries on with the chat that was last open in the terminal.
     fn back_from_terminal(&mut self) {
-        let Some(terminal) = self.terminal.take() else { return };
+        let Some(terminal) = self.terminal.take() else {
+            return;
+        };
         let talk = &terminal.talk;
         let is_other_chat = !talk.chat.is_empty() && self.job.chat.as_ref() != Some(&talk.chat);
         if !talk.asked.is_empty() {
@@ -1994,7 +2449,14 @@ impl App {
             self.job.show_talk(said);
             if talk.waits_for_answer {
                 let cut_off = "The terminal closed before Claude was done. Ask again to carry on.";
-                self.job.problem = Some(if talk.was_stopped_by_user() { "Stopped." } else { cut_off }.into());
+                self.job.problem = Some(
+                    if talk.was_stopped_by_user() {
+                        "Stopped."
+                    } else {
+                        cut_off
+                    }
+                    .into(),
+                );
             }
         } else if is_other_chat && talk.has_messages {
             self.job.chat = Some(talk.chat.clone());
@@ -2015,14 +2477,17 @@ impl App {
 
     pub fn terminal_with_keys(&mut self) -> Option<&mut Terminal> {
         let has_keys = self.card.terminal_has_keys && self.terminal_panel.is_some();
-        self.terminal.as_mut().filter(|terminal| has_keys && !terminal.is_closing())
+        self.terminal
+            .as_mut()
+            .filter(|terminal| has_keys && !terminal.is_closing())
     }
 
     pub fn send_keys_to_terminal(&mut self, to_terminal: bool) {
         if to_terminal {
             self.job.problem = None;
         }
-        self.card.terminal_has_keys = to_terminal && self.terminal.as_ref().is_some_and(|t| !t.is_closing());
+        self.card.terminal_has_keys =
+            to_terminal && self.terminal.as_ref().is_some_and(|t| !t.is_closing());
         self.card_changed = true;
         self.terminal_changed = true;
     }
@@ -2030,8 +2495,16 @@ impl App {
     pub fn draw_terminal(&mut self) {
         let hidden = self.look.is_some();
         let typed_into = self.card.terminal_has_keys && self.card.has_keyboard;
-        let Some(panel) = self.terminal_panel.as_mut().filter(|panel| panel.configured) else { return };
-        let Some(terminal) = &mut self.terminal else { return };
+        let Some(panel) = self
+            .terminal_panel
+            .as_mut()
+            .filter(|panel| panel.configured)
+        else {
+            return;
+        };
+        let Some(terminal) = &mut self.terminal else {
+            return;
+        };
         terminal.fit(panel.height(), panel.scale);
         let writer = &mut self.card.writer;
         panel.show(&self.qh, |canvas, _| {
@@ -2043,7 +2516,11 @@ impl App {
     }
 
     fn mood(&self) -> Mood {
-        if self.welcome.as_ref().is_some_and(|welcome| welcome.step == Step::Listening) {
+        if self
+            .welcome
+            .as_ref()
+            .is_some_and(|welcome| welcome.step == Step::Listening)
+        {
             return Mood::Listening;
         }
         match self.job.phase {
@@ -2064,11 +2541,16 @@ impl App {
         if let Some(plan) = &self.undoing {
             return self.undo_content(plan);
         }
-        let mut content = Content { can_fold: true, ..self.job_content() };
+        let mut content = Content {
+            can_fold: true,
+            ..self.job_content()
+        };
         content.jobs = self.parked.iter().map(row).collect();
         content.attached = self.job.attached.iter().map(Attached::label).collect();
         if self.listens_until_quiet() {
-            content.buttons.push(Button::new("Stop listening", Press::StopListening));
+            content
+                .buttons
+                .push(Button::new("Stop listening", Press::StopListening));
         }
         if self.dropping {
             content.headline = "Drop it here to ask about it".into();
@@ -2081,28 +2563,51 @@ impl App {
         let went_well = jobs.iter().all(|job| job.problem.is_none());
         let option = |job: &&Job| Opt {
             label: card::shorten(&job.asked, 90),
-            about: card::shorten(&text::first_line(job.problem.as_deref().unwrap_or(&job.answer)), 110),
+            about: card::shorten(
+                &text::first_line(job.problem.as_deref().unwrap_or(&job.answer)),
+                110,
+            ),
             mark: Mark::Dot,
             lit: false,
         };
         Content {
-            headline: if went_well { "Done" } else { "Finished, but not all went well" }.into(),
+            headline: if went_well {
+                "Done"
+            } else {
+                "Finished, but not all went well"
+            }
+            .into(),
             options: jobs.iter().map(option).collect(),
             ..Content::default()
         }
     }
 
     fn undo_content(&self, plan: &[Line]) -> Content {
-        let undo = if self.job.undo.has_changes() { Some(&self.job.undo) } else { self.last_undo.as_ref() };
+        let undo = if self.job.undo.has_changes() {
+            Some(&self.job.undo)
+        } else {
+            self.last_undo.as_ref()
+        };
         let is_redo = undo.is_some_and(Undo::are_undone);
         let missed = "Commands ran as well. I kept only the files they named, so something else may stay changed.";
-        let (headline, yes) = if is_redo { ("Make these changes again?", "Redo") } else { ("Undo these changes?", "Undo") };
+        let (headline, yes) = if is_redo {
+            ("Make these changes again?", "Redo")
+        } else {
+            ("Undo these changes?", "Undo")
+        };
         Content {
             headline: headline.into(),
             detail: plan.to_vec(),
-            note: if undo.is_some_and(Undo::may_miss_some) { missed.into() } else { String::new() },
+            note: if undo.is_some_and(Undo::may_miss_some) {
+                missed.into()
+            } else {
+                String::new()
+            },
             buttons: vec![
-                Button { main: true, ..Button::new(yes, Press::Undo) },
+                Button {
+                    main: true,
+                    ..Button::new(yes, Press::Undo)
+                },
                 Button::new("Cancel", Press::KeepChanges),
             ],
             typing: true,
@@ -2117,14 +2622,25 @@ impl App {
         match &self.job.phase {
             Phase::Listening => Content {
                 headline: "Listening".into(),
-                note: if self.hands_free { "I answer when you stop talking.".into() } else { String::new() },
+                note: if self.hands_free {
+                    "I answer when you stop talking.".into()
+                } else {
+                    String::new()
+                },
                 ..Content::default()
             },
-            Phase::Hearing => Content { headline: "Got it".into(), ..Content::default() },
+            Phase::Hearing => Content {
+                headline: "Got it".into(),
+                ..Content::default()
+            },
             Phase::Working => Content {
                 past: self.job.earlier.clone(),
                 asked,
-                status: if self.job.answer.is_empty() { self.job.status.clone() } else { String::new() },
+                status: if self.job.answer.is_empty() {
+                    self.job.status.clone()
+                } else {
+                    String::new()
+                },
                 answer: self.job.answer.clone(),
                 note: problem,
                 buttons: vec![
@@ -2137,17 +2653,26 @@ impl App {
             Phase::Asking(asking) | Phase::HearingReply(asking) => self.question_content(asking),
             Phase::Idle if self.terminal.is_some() => Content {
                 headline: problem,
-                buttons: vec![Button::new("New chat", Press::NewChat), Button::new("Close terminal", Press::CloseTerminal)],
+                buttons: vec![
+                    Button::new("New chat", Press::NewChat),
+                    Button::new("Close terminal", Press::CloseTerminal),
+                ],
                 typing: true,
                 ..Content::default()
             },
             Phase::Idle => {
                 let ready = attach::ready_questions(&self.job.attached);
-                let mut buttons: Vec<Button> =
-                    ready.iter().map(|ready| Button::new(ready.label, Press::Ready(ready.words))).collect();
+                let mut buttons: Vec<Button> = ready
+                    .iter()
+                    .map(|ready| Button::new(ready.label, Press::Ready(ready.words)))
+                    .collect();
                 if ready.is_empty() {
                     if self.job.undo.has_changes() {
-                        let label = if self.job.undo.are_undone() { "Redo" } else { "Undo" };
+                        let label = if self.job.undo.are_undone() {
+                            "Redo"
+                        } else {
+                            "Undo"
+                        };
                         buttons.push(Button::new(label, Press::AskToUndo));
                     }
                     if !self.job.asked.is_empty() {
@@ -2157,8 +2682,16 @@ impl App {
                 }
                 Content {
                     past: self.job.earlier.clone(),
-                    headline: if asked.is_empty() { problem.clone() } else { String::new() },
-                    status: if asked.is_empty() { String::new() } else { problem },
+                    headline: if asked.is_empty() {
+                        problem.clone()
+                    } else {
+                        String::new()
+                    },
+                    status: if asked.is_empty() {
+                        String::new()
+                    } else {
+                        problem
+                    },
                     asked,
                     answer: self.job.answer.clone(),
                     buttons,
@@ -2172,21 +2705,40 @@ impl App {
     fn question_content(&self, asking: &Asking) -> Content {
         let key = |key: &'static str| if self.card.has_keyboard { key } else { "" };
         let question = &asking.question;
-        let mut content = Content { asked: self.job.asked.clone(), typing: true, ..Content::default() };
+        let mut content = Content {
+            asked: self.job.asked.clone(),
+            typing: true,
+            ..Content::default()
+        };
         let Some(ask) = asking.ask() else {
             let typed = voice::yes_or_no(&self.card.typed());
             let typed_key = |meaning| if typed == Some(meaning) { "Enter" } else { "" };
             let yes = Button::new("Yes", Press::Yes);
             let all_shown = self.card.has_shown_all(&question.detail);
             let yes = if all_shown {
-                Button { key: typed_key(true), main: typed != Some(false), ..yes }
+                Button {
+                    key: typed_key(true),
+                    main: typed != Some(false),
+                    ..yes
+                }
             } else {
-                Button { key: "read it all first", off: true, ..yes }
+                Button {
+                    key: "read it all first",
+                    off: true,
+                    ..yes
+                }
             };
             content.headline = question.title.clone();
             content.detail = question.detail.clone();
-            content.note = asking.nudge.filter(|_| !all_shown).map_or(question.note.clone(), str::to_owned);
-            let no = Button { key: typed_key(false), main: typed == Some(false), ..Button::new("No", Press::No) };
+            content.note = asking
+                .nudge
+                .filter(|_| !all_shown)
+                .map_or(question.note.clone(), str::to_owned);
+            let no = Button {
+                key: typed_key(false),
+                main: typed == Some(false),
+                ..Button::new("No", Press::No)
+            };
             content.buttons = vec![yes, no];
             content.wants_yes = true;
             return content;
@@ -2195,16 +2747,21 @@ impl App {
         content.step = asking.step();
         content.earlier = asking.earlier_answers();
         content.note = asking.nudge.unwrap_or_default().to_owned();
-        content.options = ask.choices.iter().enumerate().map(|(i, choice)| Opt {
-            label: choice.label.clone(),
-            about: choice.about.clone(),
-            lit: asking.is_lit(i),
-            mark: match ask.several {
-                true => Mark::Tick(asking.is_ticked(i)),
-                false if ask.numbers_pick() => Mark::Number(i + 1),
-                false => Mark::Dot,
-            },
-        }).collect();
+        content.options = ask
+            .choices
+            .iter()
+            .enumerate()
+            .map(|(i, choice)| Opt {
+                label: choice.label.clone(),
+                about: choice.about.clone(),
+                lit: asking.is_lit(i),
+                mark: match ask.several {
+                    true => Mark::Tick(asking.is_ticked(i)),
+                    false if ask.numbers_pick() => Mark::Number(i + 1),
+                    false => Mark::Dot,
+                },
+            })
+            .collect();
         let label = match (asking.is_last(), ask.several && asking.ticked() > 0) {
             (false, _) => "Next".to_owned(),
             (true, true) => format!("Choose {}", asking.ticked()),
@@ -2213,7 +2770,12 @@ impl App {
         let ready = asking.has_pick() || !self.card.is_empty();
         let enter_confirms = !(asking.needs_a_clear_yes() && self.card.is_empty());
         let enter = if enter_confirms { key("Enter") } else { "" };
-        let confirm = Button { key: enter, off: !ready, main: ready, ..Button::new(&label, Press::Confirm) };
+        let confirm = Button {
+            key: enter,
+            off: !ready,
+            main: ready,
+            ..Button::new(&label, Press::Confirm)
+        };
         content.wants_yes = ask.final_step;
         if !asking.is_first() {
             content.buttons.push(Button::new("Back", Press::Back));
@@ -2241,11 +2803,18 @@ impl App {
         }
         self.fill_card();
         self.unfold();
-        let ready = |panel: &Option<Panel>| panel.as_ref().is_some_and(|p| p.configured && !p.waiting_for_frame);
+        let ready = |panel: &Option<Panel>| {
+            panel
+                .as_ref()
+                .is_some_and(|p| p.configured && !p.waiting_for_frame)
+        };
         if self.card_changed && !self.card_is_in_head() && ready(&self.card_panel) {
             self.draw_card();
         }
-        let can_be_drawn = self.terminal.as_ref().is_some_and(|t| t.is_sliding() || t.can_be_drawn());
+        let can_be_drawn = self
+            .terminal
+            .as_ref()
+            .is_some_and(|t| t.is_sliding() || t.can_be_drawn());
         if self.terminal_changed && can_be_drawn && ready(&self.terminal_panel) {
             self.draw_terminal();
         }
@@ -2253,8 +2822,14 @@ impl App {
 
     /// Starts the way out of the head, once the box's window is there.
     fn unfold(&mut self) {
-        let output = self.card_panel.as_ref().filter(|panel| panel.configured).and_then(|panel| panel.output.clone());
-        let Some(output) = output.filter(|_| self.unfolding && !self.robot_is_under_card) else { return };
+        let output = self
+            .card_panel
+            .as_ref()
+            .filter(|panel| panel.configured)
+            .and_then(|panel| panel.output.clone());
+        let Some(output) = output.filter(|_| self.unfolding && !self.robot_is_under_card) else {
+            return;
+        };
         self.unfolding = false;
         self.card_changed = true;
         self.fly(Way::OutOfHead);
@@ -2262,12 +2837,16 @@ impl App {
     }
 
     pub fn draw_card(&mut self) {
-        let Some(panel) = self.card_panel.as_ref().filter(|panel| panel.configured) else { return };
+        let Some(panel) = self.card_panel.as_ref().filter(|panel| panel.configured) else {
+            return;
+        };
         let place_unknown = panel.output.is_none() && self.moved != Moved::default();
         let hidden = self.look.is_some() || place_unknown || self.card_is_in_head();
         let height = self.card.lay_out(panel.scale);
         let spot = self.card_spot(height as f32);
-        let Some(panel) = self.card_panel.as_mut() else { return };
+        let Some(panel) = self.card_panel.as_mut() else {
+            return;
+        };
         panel.resize((card::WIDTH as u32, height), &spot);
         let card = &mut self.card;
         panel.show(&self.qh, |canvas, _| {
@@ -2276,7 +2855,11 @@ impl App {
             }
         });
         self.card_changed = false;
-        if let Some(output) = self.card_panel.as_ref().and_then(|panel| panel.output.clone()) {
+        if let Some(output) = self
+            .card_panel
+            .as_ref()
+            .and_then(|panel| panel.output.clone())
+        {
             self.move_terminal(&output);
         }
     }
@@ -2284,7 +2867,9 @@ impl App {
     pub fn draw_robot(&mut self) {
         let hidden = self.look.is_some();
         let way_to_mouse = self.way_to_mouse();
-        let Some(panel) = self.robot_panel.as_mut().filter(|panel| panel.configured) else { return };
+        let Some(panel) = self.robot_panel.as_mut().filter(|panel| panel.configured) else {
+            return;
+        };
         let since = self.robot_drawn.elapsed();
         if since < FRAME && !hidden && panel.has_shown_something() {
             if !panel.waiting_for_frame {
@@ -2308,12 +2893,20 @@ impl App {
         if let Some(panel) = self.card_panel.as_mut().filter(|panel| panel.is(surface)) {
             panel.scale = scale;
             self.card_changed = true;
-        } else if let Some(panel) = self.terminal_panel.as_mut().filter(|panel| panel.is(surface)) {
+        } else if let Some(panel) = self
+            .terminal_panel
+            .as_mut()
+            .filter(|panel| panel.is(surface))
+        {
             panel.scale = scale;
             self.terminal_changed = true;
         } else if let Some(panel) = self.robot_panel.as_mut().filter(|panel| panel.is(surface)) {
             panel.scale = scale;
-        } else if let Some(flight) = self.flight.as_mut().filter(|flight| flight.panel.is(surface)) {
+        } else if let Some(flight) = self
+            .flight
+            .as_mut()
+            .filter(|flight| flight.panel.is(surface))
+        {
             flight.panel.scale = scale;
         }
     }
@@ -2327,16 +2920,25 @@ fn row(job: &Job) -> Row {
         _ if job.problem.is_some() => ("Stopped", None),
         _ => ("Done", Some(card::ADDED)),
     };
-    let label = [job.asked.as_str(), job.draft.as_str(), "New question"].into_iter().find(|label| !label.is_empty());
-    Row { number: job.number, label: label.unwrap_or_default().to_owned(), state, shade }
+    let label = [job.asked.as_str(), job.draft.as_str(), "New question"]
+        .into_iter()
+        .find(|label| !label.is_empty());
+    Row {
+        number: job.number,
+        label: label.unwrap_or_default().to_owned(),
+        state,
+        shade,
+    }
 }
 
 fn picture_size(path: &std::path::Path) -> Option<(u32, u32)> {
     use std::io::Read;
     let mut head = [0u8; 24];
     std::fs::File::open(path).ok()?.read_exact(&mut head).ok()?;
-    let number = |at: usize| u32::from_be_bytes([head[at], head[at + 1], head[at + 2], head[at + 3]]);
-    head.starts_with(b"\x89PNG").then(|| (number(16), number(20)))
+    let number =
+        |at: usize| u32::from_be_bytes([head[at], head[at + 1], head[at + 2], head[at + 3]]);
+    head.starts_with(b"\x89PNG")
+        .then(|| (number(16), number(20)))
 }
 
 #[cfg(test)]
@@ -2358,14 +2960,23 @@ pub mod tests {
     /// Lets two versions be compared by eye or by pixel: `PICTURES=/some/folder`, together with the speed tests.
     pub fn keep_picture(name: &str, picture: &tiny_skia::Pixmap) {
         if let Some(folder) = std::env::var_os("PICTURES") {
-            picture.save_png(PathBuf::from(folder).join(format!("{name}.png"))).unwrap();
+            picture
+                .save_png(PathBuf::from(folder).join(format!("{name}.png")))
+                .unwrap();
         }
     }
 
     fn fingertip(target: (f32, f32), screen_width: f32) -> (f32, f32) {
         let (spot, facing_right) = place_beside(target, screen_width);
-        let tip = (robot::FINGERTIP.0 * ROBOT_SCALE, robot::FINGERTIP.1 * ROBOT_SCALE);
-        let across = if facing_right { robot_size().0 as f32 - tip.0 } else { tip.0 };
+        let tip = (
+            robot::FINGERTIP.0 * ROBOT_SCALE,
+            robot::FINGERTIP.1 * ROBOT_SCALE,
+        );
+        let across = if facing_right {
+            robot_size().0 as f32 - tip.0
+        } else {
+            tip.0
+        };
         (spot.margin.3 as f32 + across, spot.margin.0 as f32 + tip.1)
     }
 
@@ -2374,7 +2985,11 @@ pub mod tests {
         for target in [(600.0, 500.0), (2500.0, 500.0), (3.0, 700.0)] {
             let (x, y) = fingertip(target, 2560.0);
             assert!((x - target.0).abs() < 2.0, "{x} is not {}", target.0);
-            assert!((0.0..8.0).contains(&(y - target.1)), "{y} is not just under {}", target.1);
+            assert!(
+                (0.0..8.0).contains(&(y - target.1)),
+                "{y} is not just under {}",
+                target.1
+            );
         }
     }
 }

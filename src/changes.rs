@@ -21,13 +21,22 @@ pub struct Line {
 
 impl Line {
     pub fn new(text: &str, shade: Shade) -> Self {
-        Self { text: with_hidden_characters_shown(text), shade }
+        Self {
+            text: with_hidden_characters_shown(text),
+            shade,
+        }
     }
 }
 
 pub fn plain_lines(text: &str) -> Vec<Line> {
     let text = text.trim_end();
-    if text.is_empty() { vec![] } else { text.split('\n').map(|line| Line::new(line, Shade::Plain)).collect() }
+    if text.is_empty() {
+        vec![]
+    } else {
+        text.split('\n')
+            .map(|line| Line::new(line, Shade::Plain))
+            .collect()
+    }
 }
 
 /// Some characters take no space or reorder the text around them, which could disguise a command.
@@ -37,17 +46,27 @@ fn with_hidden_characters_shown(text: &str) -> String {
             || matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}')
             || matches!(c, '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}')
     };
-    text.replace('\t', "    ").chars().map(|c| if is_hidden(c) { '\u{fffd}' } else { c }).collect()
+    text.replace('\t', "    ")
+        .chars()
+        .map(|c| if is_hidden(c) { '\u{fffd}' } else { c })
+        .collect()
 }
 
 pub fn file_name(path: &str) -> String {
-    Path::new(path).file_name().map_or(path.to_owned(), |name| name.to_string_lossy().into_owned())
+    Path::new(path)
+        .file_name()
+        .map_or(path.to_owned(), |name| name.to_string_lossy().into_owned())
 }
 
 pub fn path_line(path: &str) -> Line {
     let home = std::env::var("HOME").unwrap_or_default();
-    let short = path.strip_prefix(&home).filter(|rest| !home.is_empty() && rest.starts_with('/'));
-    Line::new(&short.map_or(path.to_owned(), |rest| format!("~{rest}")), Shade::Dim)
+    let short = path
+        .strip_prefix(&home)
+        .filter(|rest| !home.is_empty() && rest.starts_with('/'));
+    Line::new(
+        &short.map_or(path.to_owned(), |rest| format!("~{rest}")),
+        Shade::Dim,
+    )
 }
 
 pub enum Before {
@@ -68,7 +87,11 @@ pub fn file_now(path: &str) -> Before {
 
 pub fn compare(old: &str, new: &str) -> Vec<Line> {
     let split = |text: &'_ str| -> Vec<String> {
-        if text.is_empty() { vec![] } else { text.split('\n').map(str::to_owned).collect() }
+        if text.is_empty() {
+            vec![]
+        } else {
+            text.split('\n').map(str::to_owned).collect()
+        }
     };
     let (mut old, mut new) = (split(old), split(new));
     if old.is_empty() || new.is_empty() {
@@ -79,10 +102,25 @@ pub fn compare(old: &str, new: &str) -> Vec<Line> {
         }
     }
     let start = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
-    let end = old[start..].iter().rev().zip(new[start..].iter().rev()).take_while(|(a, b)| a == b).count();
-    let mut lines: Vec<(Shade, &str)> = old[..start].iter().map(|line| (Shade::Dim, line.as_str())).collect();
-    lines.extend(compare_middle(&old[start..old.len() - end], &new[start..new.len() - end]));
-    lines.extend(old[old.len() - end..].iter().map(|line| (Shade::Dim, line.as_str())));
+    let end = old[start..]
+        .iter()
+        .rev()
+        .zip(new[start..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let mut lines: Vec<(Shade, &str)> = old[..start]
+        .iter()
+        .map(|line| (Shade::Dim, line.as_str()))
+        .collect();
+    lines.extend(compare_middle(
+        &old[start..old.len() - end],
+        &new[start..new.len() - end],
+    ));
+    lines.extend(
+        old[old.len() - end..]
+            .iter()
+            .map(|line| (Shade::Dim, line.as_str())),
+    );
     without_long_same_parts(&lines)
 }
 
@@ -90,7 +128,11 @@ fn compare_middle<'a>(old: &'a [String], new: &'a [String]) -> Vec<(Shade, &'a s
     let removed = |line: &'a String| (Shade::Removed, line.as_str());
     let added = |line: &'a String| (Shade::Added, line.as_str());
     if old.len() * new.len() > LARGEST_COMPARISON {
-        return old.iter().map(removed).chain(new.iter().map(added)).collect();
+        return old
+            .iter()
+            .map(removed)
+            .chain(new.iter().map(added))
+            .collect();
     }
     let width = new.len() + 1;
     let mut shared = vec![0u32; (old.len() + 1) * width];
@@ -124,7 +166,8 @@ fn compare_middle<'a>(old: &'a [String], new: &'a [String]) -> Vec<(Shade, &'a s
 fn without_long_same_parts(lines: &[(Shade, &str)]) -> Vec<Line> {
     let is_change = |at: usize| lines[at].0 != Shade::Dim;
     let near_a_change = |at: usize| {
-        let around = at.saturating_sub(SAME_LINES_SHOWN)..(at + SAME_LINES_SHOWN + 1).min(lines.len());
+        let around =
+            at.saturating_sub(SAME_LINES_SHOWN)..(at + SAME_LINES_SHOWN + 1).min(lines.len());
         around.into_iter().any(is_change)
     };
     let mut shown = vec![];
@@ -152,7 +195,10 @@ mod tests {
     use super::*;
 
     fn shown(old: &str, new: &str) -> Vec<String> {
-        compare(old, new).into_iter().map(|line| line.text).collect()
+        compare(old, new)
+            .into_iter()
+            .map(|line| line.text)
+            .collect()
     }
 
     #[test]
@@ -161,7 +207,20 @@ mod tests {
         let new = old.replace("size = 11", "size = 13").replace("last", "end");
         assert_eq!(
             shown(old, &new),
-            ["  c", "  d", "- size = 11", "+ size = 13", "  e", "  f", "…", "  j", "  k", "- last", "+ end", "  "]
+            [
+                "  c",
+                "  d",
+                "- size = 11",
+                "+ size = 13",
+                "  e",
+                "  f",
+                "…",
+                "  j",
+                "  k",
+                "- last",
+                "+ end",
+                "  "
+            ]
         );
         assert_eq!(compare(old, &new)[2].shade, Shade::Removed);
     }

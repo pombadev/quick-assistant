@@ -13,7 +13,10 @@ const ROBOT_OVERLAP: f32 = 42.0;
 const FILE: &str = ".place";
 
 /// Bottom centre. Needs no screen size, so it works before the screen is known.
-pub const USUAL_CARD_SPOT: Spot = Spot { anchor: Anchor::BOTTOM, margin: (0, 0, FROM_BOTTOM as i32, 0) };
+pub const USUAL_CARD_SPOT: Spot = Spot {
+    anchor: Anchor::BOTTOM,
+    margin: (0, 0, FROM_BOTTOM as i32, 0),
+};
 
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub struct Moved {
@@ -22,7 +25,10 @@ pub struct Moved {
 }
 
 fn from_bottom_left(left: f32, bottom: f32) -> Spot {
-    Spot { anchor: Anchor::BOTTOM | Anchor::LEFT, margin: (0, 0, bottom.round() as i32, left.round() as i32) }
+    Spot {
+        anchor: Anchor::BOTTOM | Anchor::LEFT,
+        margin: (0, 0, bottom.round() as i32, left.round() as i32),
+    }
 }
 
 /// Like `clamp`, but a screen too small for the window does not break it.
@@ -35,7 +41,10 @@ impl Moved {
         let read = || {
             let text = std::fs::read_to_string(folder.join(FILE)).ok()?;
             let (right, down) = text.trim().split_once(' ')?;
-            let moved = Self { right: right.parse().ok()?, down: down.parse().ok()? };
+            let moved = Self {
+                right: right.parse().ok()?,
+                down: down.parse().ok()?,
+            };
             (moved.right.is_finite() && moved.down.is_finite()).then_some(moved)
         };
         read().unwrap_or_default()
@@ -57,11 +66,17 @@ impl Moved {
     }
 
     pub fn card_corner(self, screen: (f32, f32), card_height: f32) -> (f32, f32) {
-        (self.card_left(screen), self.card_bottom(screen, card_height))
+        (
+            self.card_left(screen),
+            self.card_bottom(screen, card_height),
+        )
     }
 
     fn card_left(self, screen: (f32, f32)) -> f32 {
-        within((screen.0 - CARD_WIDTH) / 2.0 + self.right, screen.0 - CARD_WIDTH)
+        within(
+            (screen.0 - CARD_WIDTH) / 2.0 + self.right,
+            screen.0 - CARD_WIDTH,
+        )
     }
 
     fn card_bottom(self, screen: (f32, f32), height: f32) -> f32 {
@@ -75,8 +90,14 @@ impl Moved {
     pub fn robot(self, screen: (f32, f32), size: (u32, u32), on_left: bool) -> Spot {
         let (width, height) = (size.0 as f32, size.1 as f32);
         let card = self.card_left(screen);
-        let left = if on_left { card - width + ROBOT_OVERLAP } else { card + CARD_WIDTH - ROBOT_OVERLAP };
-        let bottom = (FROM_BOTTOM - ROBOT_LOWER_BY - self.down).min(screen.1 - height).max(-ROBOT_LOWER_BY);
+        let left = if on_left {
+            card - width + ROBOT_OVERLAP
+        } else {
+            card + CARD_WIDTH - ROBOT_OVERLAP
+        };
+        let bottom = (FROM_BOTTOM - ROBOT_LOWER_BY - self.down)
+            .min(screen.1 - height)
+            .max(-ROBOT_LOWER_BY);
         from_bottom_left(left, bottom)
     }
 
@@ -131,15 +152,25 @@ mod tests {
 
     #[test]
     fn starts_at_the_bottom_centre() {
-        assert_eq!(Moved::default().card(SCREEN, 100.0).margin, (0, 0, 40, 1010));
-        assert_eq!(Moved::default().robot(SCREEN, ROBOT, false).margin, (0, 0, 24, 1508));
+        assert_eq!(
+            Moved::default().card(SCREEN, 100.0).margin,
+            (0, 0, 40, 1010)
+        );
+        assert_eq!(
+            Moved::default().robot(SCREEN, ROBOT, false).margin,
+            (0, 0, 24, 1508)
+        );
     }
 
     #[test]
     fn stays_on_the_screen() {
         let top_left = Moved::to((-9000.0, 9000.0), SCREEN, 100.0);
         assert_eq!(top_left.card(SCREEN, 100.0).margin, (0, 0, 1340, 0));
-        assert_eq!(top_left.card(SCREEN, 600.0).margin, (0, 0, 840, 0), "a taller card grows downwards");
+        assert_eq!(
+            top_left.card(SCREEN, 600.0).margin,
+            (0, 0, 840, 0),
+            "a taller card grows downwards"
+        );
         assert_eq!(top_left.robot(SCREEN, ROBOT, false).margin.2, 1147);
         let bottom_right = Moved::to((9000.0, -9000.0), SCREEN, 100.0);
         assert_eq!(bottom_right.card(SCREEN, 100.0).margin, (0, 0, 0, 2020));
@@ -151,22 +182,36 @@ mod tests {
         assert!(Moved::default().robot_goes_left(SCREEN, ROBOT, true));
         assert!(Moved::to((9000.0, 40.0), SCREEN, 100.0).robot_goes_left(SCREEN, ROBOT, false));
         assert!(!Moved::to((0.0, 40.0), SCREEN, 100.0).robot_goes_left(SCREEN, ROBOT, true));
-        assert!(!Moved::default().robot_goes_left((700.0, 500.0), ROBOT, false), "no room on either side");
+        assert!(
+            !Moved::default().robot_goes_left((700.0, 500.0), ROBOT, false),
+            "no room on either side"
+        );
     }
 
     #[test]
     fn knows_where_things_are_across_screens() {
-        let below = ScreenArea { corner: (1425.0, 1440.0), size: (2304.0, 1440.0) };
-        assert!(below.holds((1425.0, 1440.0)) && !below.holds((1425.0, 1439.0)) && !below.holds((3729.0, 1500.0)));
+        let below = ScreenArea {
+            corner: (1425.0, 1440.0),
+            size: (2304.0, 1440.0),
+        };
+        assert!(
+            below.holds((1425.0, 1440.0))
+                && !below.holds((1425.0, 1439.0))
+                && !below.holds((3729.0, 1500.0))
+        );
         assert_eq!(below.global((10.0, 40.0)), (1435.0, 2840.0));
         assert_eq!(below.local(below.global((10.0, 40.0))), (10.0, 40.0));
     }
 
     #[test]
     fn remembers_where_it_was_put() {
-        let folder = std::env::temp_dir().join(format!("quick-assistant-place-{}", std::process::id()));
+        let folder =
+            std::env::temp_dir().join(format!("quick-assistant-place-{}", std::process::id()));
         assert_eq!(Moved::remembered(&folder), Moved::default());
-        let moved = Moved { right: -120.0, down: -300.5 };
+        let moved = Moved {
+            right: -120.0,
+            down: -300.5,
+        };
         moved.remember(&folder);
         assert_eq!(Moved::remembered(&folder), moved);
         std::fs::write(folder.join(FILE), "NaN nonsense").unwrap();

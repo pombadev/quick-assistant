@@ -86,7 +86,11 @@ struct Hole {
 
 impl Robot {
     pub fn new() -> Self {
-        Self::with(Ready { night: night_sky(), bodies: None, hole: None })
+        Self::with(Ready {
+            night: night_sky(),
+            bodies: None,
+            hole: None,
+        })
     }
 
     fn with(ready: Ready) -> Self {
@@ -113,7 +117,11 @@ impl Robot {
     pub fn come_back(&mut self) {
         let ready = std::mem::replace(&mut self.ready, Ready::nothing());
         let head_only = self.head_only;
-        *self = Self { head_only, body: if head_only { 0.0 } else { 1.0 }, ..Self::with(ready) };
+        *self = Self {
+            head_only,
+            body: if head_only { 0.0 } else { 1.0 },
+            ..Self::with(ready)
+        };
     }
 
     pub fn is_hidden(&self) -> bool {
@@ -145,7 +153,11 @@ impl Robot {
         self.time += dt;
         let t = self.time;
         let hole_needed = !self.up || self.pointing || self.dipping() || self.rise < 0.97;
-        let hole_goal = if self.is_down_for_good() || !hole_needed { 0.0 } else { 1.0 };
+        let hole_goal = if self.is_down_for_good() || !hole_needed {
+            0.0
+        } else {
+            1.0
+        };
         self.hole += (hole_goal - self.hole).clamp(-dt * 4.0, dt * 6.0);
 
         let rise_goal = match (self.up, self.dipping()) {
@@ -156,7 +168,11 @@ impl Robot {
         if self.hole > 0.6 || rise_goal <= self.rise {
             self.rise += (rise_goal - self.rise).clamp(-dt * 2.7, dt * 2.4);
         }
-        let body_goal = if self.head_only && !self.pointing { 0.0 } else { 1.0 };
+        let body_goal = if self.head_only && !self.pointing {
+            0.0
+        } else {
+            1.0
+        };
         self.body += (body_goal - self.body).clamp(-dt * 4.2, dt * 4.2);
 
         let mouse = self.mouse.filter(|_| !self.pointing);
@@ -191,8 +207,16 @@ impl Robot {
     /// Draws on an empty canvas.
     pub fn draw(&mut self, canvas: &mut PixmapMut, scale: f32) {
         self.prepare(canvas, scale);
-        let (Some(bodies), Some(hole)) = (&self.ready.bodies, &self.ready.hole) else { return };
-        let mut parts = Parts { scale, side: if self.facing_right { -1.0 } else { 1.0 }, sink: self.sink(), size: 1.0, steps: vec![] };
+        let (Some(bodies), Some(hole)) = (&self.ready.bodies, &self.ready.hole) else {
+            return;
+        };
+        let mut parts = Parts {
+            scale,
+            side: if self.facing_right { -1.0 } else { 1.0 },
+            sink: self.sink(),
+            size: 1.0,
+            steps: vec![],
+        };
         let is_open = self.hole > 0.01;
         if is_open {
             parts.steps.push(Step::Picture(&hole.back));
@@ -215,34 +239,67 @@ impl Robot {
             step: (step, 1.0 / scale),
         };
         let opening = Form::Oval(HOLE_RADIUS.0 * scale, HOLE_RADIUS.1 * scale);
-        shapes::draw(canvas, &parts.steps, &sky, &Placed::new(opening, (HOLE.0 * scale, HOLE.1 * scale), 0.0));
+        shapes::draw(
+            canvas,
+            &parts.steps,
+            &sky,
+            &Placed::new(opening, (HOLE.0 * scale, HOLE.1 * scale), 0.0),
+        );
     }
 
     fn prepare(&mut self, canvas: &PixmapMut, scale: f32) {
         let size = self.body_size();
         let made_for = (scale, self.facing_right, size);
-        if self.ready.bodies.as_ref().is_none_or(|bodies| bodies.made_for != made_for) {
+        if self
+            .ready
+            .bodies
+            .as_ref()
+            .is_none_or(|bodies| bodies.made_for != made_for)
+        {
             let side = if self.facing_right { -1.0 } else { 1.0 };
-            let place = Transform::from_row(side * scale, 0.0, 0.0, scale, HOLE.0 * scale, 0.0)
-                .pre_concat(Transform::from_row(size, 0.0, 0.0, size, 0.0, HEAD * (1.0 - size)));
+            let place =
+                Transform::from_row(side * scale, 0.0, 0.0, scale, HOLE.0 * scale, 0.0).pre_concat(
+                    Transform::from_row(size, 0.0, 0.0, size, 0.0, HEAD * (1.0 - size)),
+                );
             let edge = |path: Option<Path>| {
-                let path = path.and_then(|path| path.transform(place)).expect("the body has a fixed, valid shape");
+                let path = path
+                    .and_then(|path| path.transform(place))
+                    .expect("the body has a fixed, valid shape");
                 Rc::new(Outline::new(&path, LINE * scale + 1.5))
             };
-            self.ready.bodies = Some(Bodies { made_for, torso: edge(torso()), shade: edge(torso_shade()) });
+            self.ready.bodies = Some(Bodies {
+                made_for,
+                torso: edge(torso()),
+                shade: edge(torso_shade()),
+            });
         }
         let made_for = (scale, self.hole);
-        if self.ready.hole.as_ref().is_none_or(|hole| hole.made_for != made_for) {
-            let grown = Transform::from_translate(HOLE.0, HOLE.1).post_scale(scale, scale).pre_scale(self.hole, self.hole);
+        if self
+            .ready
+            .hole
+            .as_ref()
+            .is_none_or(|hole| hole.made_for != made_for)
+        {
+            let grown = Transform::from_translate(HOLE.0, HOLE.1)
+                .post_scale(scale, scale)
+                .pre_scale(self.hole, self.hole);
             let picture = |draw: fn(&mut PixmapMut, Transform)| {
-                let mut picture = Pixmap::new(canvas.width(), canvas.height()).expect("the window has a size");
+                let mut picture =
+                    Pixmap::new(canvas.width(), canvas.height()).expect("the window has a size");
                 if self.hole > 0.01 {
                     draw(&mut picture.as_mut(), grown);
                 }
                 Picture::new(picture)
             };
-            let (back, front) = (picture(hole_back), picture(|canvas, place| rim(canvas, place, 0.0, PI)));
-            self.ready.hole = Some(Hole { made_for, back, front });
+            let (back, front) = (
+                picture(hole_back),
+                picture(|canvas, place| rim(canvas, place, 0.0, PI)),
+            );
+            self.ready.hole = Some(Hole {
+                made_for,
+                back,
+                front,
+            });
         }
     }
 
@@ -256,9 +313,16 @@ impl Robot {
             let radius = 1.2 + 1.6 * (t * 4.0 + n).sin().abs();
             let x = angle.cos() * HOLE_RADIUS.0 * spread;
             let y = angle.sin() * HOLE_RADIUS.1 * spread * 1.4 - 7.0;
-            let glow = [(3.2, 28), (1.9, 70), (1.0, 255)].map(|(grow, alpha)| ((grow - 1.0) * radius * self.hole, self.tint(alpha)));
+            let glow = [(3.2, 28), (1.9, 70), (1.0, 255)]
+                .map(|(grow, alpha)| ((grow - 1.0) * radius * self.hole, self.tint(alpha)));
             let dot = Form::Oval(radius * self.hole, radius * self.hole);
-            parts.add(dot, (x * self.hole, y * self.hole - parts.sink), 0.0, &glow, false);
+            parts.add(
+                dot,
+                (x * self.hole, y * self.hole - parts.sink),
+                0.0,
+                &glow,
+                false,
+            );
         }
     }
 
@@ -276,7 +340,10 @@ impl Robot {
         };
         let (gaze, watching) = (self.gaze, self.watching);
         let tilt = tilt + gaze.0 * 0.07 * watching;
-        let head = (gaze.0 * 4.0 * watching, HEAD + hover + gaze.1 * 4.0 * watching);
+        let head = (
+            gaze.0 * 4.0 * watching,
+            HEAD + hover + gaze.1 * 4.0 * watching,
+        );
 
         let size = self.body_size();
         let has_body = size > TOO_SMALL_TO_SEE;
@@ -314,7 +381,12 @@ impl Robot {
         }
 
         let turned = toward((-7.0, 2.0), (gaze.0 * 11.0, 2.0 + gaze.1 * 7.0), watching);
-        parts.add_window(Form::Oval(50.0, 33.0), (head.0 + turned.0, head.1 + turned.1), tilt, 0.4);
+        parts.add_window(
+            Form::Oval(50.0, 33.0),
+            (head.0 + turned.0, head.1 + turned.1),
+            tilt,
+            0.4,
+        );
 
         let eyes = toward((-9.0, 0.0), (gaze.0 * 23.0, gaze.1 * 15.0 - 2.0), watching);
         self.add_face(parts, (head.0 + eyes.0, head.1 + eyes.1), tilt);
@@ -324,25 +396,45 @@ impl Robot {
         let strength = 0.55 + 0.25 * (self.time * 9.0).sin();
         for (grow, alpha) in [(1.9, 30.0), (1.45, 60.0), (1.0, 255.0)] {
             let jet = Form::Oval(15.0 * grow, 6.0 * grow);
-            parts.add(jet, (0.0, -40.0 + self.hover()), 0.0, &[(0.0, self.tint((alpha * strength) as u8))], true);
+            parts.add(
+                jet,
+                (0.0, -40.0 + self.hover()),
+                0.0,
+                &[(0.0, self.tint((alpha * strength) as u8))],
+                true,
+            );
         }
     }
 
     fn add_dust(&self, parts: &mut Parts) {
-        let (from, to) = ((-40.0, -140.0), (self.waving_hand.0, self.waving_hand.1 + 18.0));
+        let (from, to) = (
+            (-40.0, -140.0),
+            (self.waving_hand.0, self.waving_hand.1 + 18.0),
+        );
         for i in 0..12 {
             let along = (i as f32 / 12.0 + self.time * 0.5).fract();
             let lift = (along * PI).sin();
             let (x, y) = toward(from, to, along);
             let size = 0.8 + 2.4 * lift;
-            parts.add(Form::Oval(size, size), (x, y - lift * 16.0), 0.0, &[(0.0, self.tint(255))], true);
+            parts.add(
+                Form::Oval(size, size),
+                (x, y - lift * 16.0),
+                0.0,
+                &[(0.0, self.tint(255))],
+                true,
+            );
         }
     }
 
     fn add_face(&self, parts: &mut Parts, face: (f32, f32), tilt: f32) {
         let height = 24.0 * (1.0 - blink(self.time) * 0.9);
-        let look_up = if self.dipping() { -7.0 * (1.0 - self.watching) } else { 0.0 };
-        let glow = [(7.5, 16), (5.0, 26), (2.5, 48), (0.0, 255)].map(|(grow, alpha)| (grow, self.tint(alpha)));
+        let look_up = if self.dipping() {
+            -7.0 * (1.0 - self.watching)
+        } else {
+            0.0
+        };
+        let glow = [(7.5, 16), (5.0, 26), (2.5, 48), (0.0, 255)]
+            .map(|(grow, alpha)| (grow, self.tint(alpha)));
         let on_face = |x: f32, y: f32| {
             let (sin, cos) = tilt.sin_cos();
             (face.0 + x * cos - y * sin, face.1 + x * sin + y * cos)
@@ -361,7 +453,11 @@ impl Robot {
 
 impl Ready {
     fn nothing() -> Self {
-        Self { night: Pixmap::new(1, 1).expect("one pixel is a valid size"), bodies: None, hole: None }
+        Self {
+            night: Pixmap::new(1, 1).expect("one pixel is a valid size"),
+            bodies: None,
+            hole: None,
+        }
     }
 }
 
@@ -380,18 +476,32 @@ impl Parts<'_> {
     fn placed(&self, form: Form, (x, y): (f32, f32), turned: f32) -> Placed {
         let k = self.scale * self.size;
         // An outline has its size and place in it already.
-        let y = if matches!(form, Form::Outline(_)) { y } else { HEAD + (y - HEAD) * self.size };
+        let y = if matches!(form, Form::Outline(_)) {
+            y
+        } else {
+            HEAD + (y - HEAD) * self.size
+        };
         let form = match form {
             Form::Oval(w, h) => Form::Oval(w * k, h * k),
             Form::FlatOval(w, h) => Form::FlatOval(w * k, h * k),
             Form::Rounded(w, h, corner) => Form::Rounded(w * k, h * k, corner * k),
             Form::Outline(edge) => Form::Outline(edge),
         };
-        Placed::new(form, ((HOLE.0 + self.side * x * self.size) * self.scale, (HOLE.1 + self.sink + y) * self.scale), self.side * turned)
+        Placed::new(
+            form,
+            (
+                (HOLE.0 + self.side * x * self.size) * self.scale,
+                (HOLE.1 + self.sink + y) * self.scale,
+            ),
+            self.side * turned,
+        )
     }
 
     fn layers(&self, layers: &[(f32, [u8; 4])]) -> Vec<shapes::Layer> {
-        layers.iter().map(|(grow, ink)| (grow * self.scale, Ink::Plain(*ink))).collect()
+        layers
+            .iter()
+            .map(|(grow, ink)| (grow * self.scale, Ink::Plain(*ink)))
+            .collect()
     }
 
     fn push(&mut self, shape: Shape, above_hole_only: bool) {
@@ -399,13 +509,26 @@ impl Parts<'_> {
         self.steps.push(Step::Shape(shape.above_hole_only(only)));
     }
 
-    fn add(&mut self, form: Form, at: (f32, f32), turned: f32, layers: &[(f32, [u8; 4])], above_hole_only: bool) {
+    fn add(
+        &mut self,
+        form: Form,
+        at: (f32, f32),
+        turned: f32,
+        layers: &[(f32, [u8; 4])],
+        above_hole_only: bool,
+    ) {
         let shape = Shape::new(self.placed(form, at, turned), self.layers(layers));
         self.push(shape, above_hole_only);
     }
 
     fn add_outline(&mut self, edge: &Rc<Outline>, down: f32, grow: f32, ink: [u8; 4]) {
-        self.add(Form::Outline(edge.clone()), (0.0, down), 0.0, &[(grow, ink)], true);
+        self.add(
+            Form::Outline(edge.clone()),
+            (0.0, down),
+            0.0,
+            &[(grow, ink)],
+            true,
+        );
     }
 
     /// A round window through which the night sky shows.
@@ -420,7 +543,11 @@ impl Parts<'_> {
         let thumb = if pointing {
             self.placed(Form::Rounded(6.0, 15.0, 6.0), (x, y - 8.0), 0.0)
         } else {
-            self.placed(Form::Oval(6.0, 9.0), (x + side * 11.0, y + 3.0), -side * 0.5)
+            self.placed(
+                Form::Oval(6.0, 9.0),
+                (x + side * 11.0, y + 3.0),
+                -side * 0.5,
+            )
         };
         let palm = self.placed(Form::Oval(16.0, 15.0), (x, y + 10.0), 0.0);
         let shape = Shape::both(thumb, palm, self.layers(&[(LINE, INK), (0.0, SHELL)]));
@@ -438,7 +565,11 @@ fn toward(from: (f32, f32), to: (f32, f32), k: f32) -> (f32, f32) {
 
 fn blink(t: f32) -> f32 {
     let phase = t % 3.7;
-    if phase < 0.18 { (phase / 0.18 * PI).sin() } else { 0.0 }
+    if phase < 0.18 {
+        (phase / 0.18 * PI).sin()
+    } else {
+        0.0
+    }
 }
 
 fn solid([r, g, b, a]: [u8; 4]) -> Paint<'static> {
@@ -448,12 +579,29 @@ fn solid([r, g, b, a]: [u8; 4]) -> Paint<'static> {
 }
 
 fn fill(canvas: &mut PixmapMut, path: &Path, color: [u8; 4]) {
-    canvas.fill_path(path, &solid(color), FillRule::Winding, Transform::identity(), None);
+    canvas.fill_path(
+        path,
+        &solid(color),
+        FillRule::Winding,
+        Transform::identity(),
+        None,
+    );
 }
 
-fn outline(canvas: &mut PixmapMut, path: &Option<Path>, color: [u8; 4], width: f32, place: Transform) {
+fn outline(
+    canvas: &mut PixmapMut,
+    path: &Option<Path>,
+    color: [u8; 4],
+    width: f32,
+    place: Transform,
+) {
     if let Some(path) = path {
-        let stroke = Stroke { width, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Stroke::default() };
+        let stroke = Stroke {
+            width,
+            line_cap: LineCap::Round,
+            line_join: LineJoin::Round,
+            ..Stroke::default()
+        };
         canvas.stroke_path(path, &solid(color), &stroke, place, None);
     }
 }
@@ -463,10 +611,18 @@ fn rim(canvas: &mut PixmapMut, place: Transform, from: f32, to: f32) {
     for i in 0..=32 {
         let angle = from + (to - from) * i as f32 / 32.0;
         let (x, y) = (angle.cos() * HOLE_RADIUS.0, angle.sin() * HOLE_RADIUS.1);
-        if i == 0 { arc.move_to(x, y) } else { arc.line_to(x, y) }
+        if i == 0 {
+            arc.move_to(x, y)
+        } else {
+            arc.line_to(x, y)
+        }
     }
     let arc = arc.finish();
-    for (width, color) in [(13.0, [255, 143, 90, 56]), (8.0, [255, 171, 106, 112]), (4.0, [255, 220, 166, 255])] {
+    for (width, color) in [
+        (13.0, [255, 143, 90, 56]),
+        (8.0, [255, 171, 106, 112]),
+        (4.0, [255, 220, 166, 255]),
+    ] {
         outline(canvas, &arc, color, width, place);
     }
 }
@@ -486,7 +642,10 @@ fn hole_back(canvas: &mut PixmapMut, place: Transform) {
     );
     let opening = Rect::from_ltrb(-HOLE_RADIUS.0, -HOLE_RADIUS.1, HOLE_RADIUS.0, HOLE_RADIUS.1);
     if let (Some(shader), Some(path)) = (dark, opening.and_then(PathBuilder::from_oval)) {
-        let paint = Paint { shader, ..Paint::default() };
+        let paint = Paint {
+            shader,
+            ..Paint::default()
+        };
         canvas.fill_path(&path, &paint, FillRule::Winding, place, None);
     }
     rim(canvas, place, PI, TAU);
@@ -500,7 +659,14 @@ pub fn rounded(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<Path> {
     p.line_to(right - r, y);
     p.cubic_to(right - r + bend, y, right, y + r - bend, right, y + r);
     p.line_to(right, bottom - r);
-    p.cubic_to(right, bottom - r + bend, right - r + bend, bottom, right - r, bottom);
+    p.cubic_to(
+        right,
+        bottom - r + bend,
+        right - r + bend,
+        bottom,
+        right - r,
+        bottom,
+    );
     p.line_to(x + r, bottom);
     p.cubic_to(x + r - bend, bottom, x, bottom - r + bend, x, bottom - r);
     p.line_to(x, y + r);
@@ -537,28 +703,60 @@ fn night_sky() -> Pixmap {
         seed = seed * 16807 % 2147483647;
         seed as f32 / 2147483647.0
     };
-    let clouds = [[255, 60, 150], [70, 90, 255], [255, 130, 60], [20, 190, 220], [150, 70, 255]];
+    let clouds = [
+        [255, 60, 150],
+        [70, 90, 255],
+        [255, 130, 60],
+        [20, 190, 220],
+        [150, 70, 255],
+    ];
     let mut canvas = sky.as_mut();
     for i in 0..34 {
-        let (x, y, radius) = (random() * w as f32, random() * h as f32, 60.0 + random() * 120.0);
+        let (x, y, radius) = (
+            random() * w as f32,
+            random() * h as f32,
+            60.0 + random() * 120.0,
+        );
         let [r, g, b] = clouds[i % clouds.len()];
         let center = Point::from_xy(x, y);
         let stops = vec![
             GradientStop::new(0.0, Color::from_rgba8(r, g, b, 150)),
             GradientStop::new(1.0, Color::from_rgba8(r, g, b, 0)),
         ];
-        let Some(shader) = RadialGradient::new(center, 0.0, center, radius, stops, SpreadMode::Pad, Transform::identity()) else {
+        let Some(shader) = RadialGradient::new(
+            center,
+            0.0,
+            center,
+            radius,
+            stops,
+            SpreadMode::Pad,
+            Transform::identity(),
+        ) else {
             continue;
         };
-        let paint = Paint { shader, blend_mode: BlendMode::Screen, ..Paint::default() };
+        let paint = Paint {
+            shader,
+            blend_mode: BlendMode::Screen,
+            ..Paint::default()
+        };
         if let Some(cloud) = PathBuilder::from_circle(x, y, radius) {
-            canvas.fill_path(&cloud, &paint, FillRule::Winding, Transform::identity(), None);
+            canvas.fill_path(
+                &cloud,
+                &paint,
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
         }
     }
     for i in 0..420 {
         let (x, y) = (random() * w as f32, random() * h as f32);
         let radius = 0.6 + random().powi(5) * 2.4;
-        let warm = if i % 6 == 0 { [255, 227, 176] } else { [255, 255, 255] };
+        let warm = if i % 6 == 0 {
+            [255, 227, 176]
+        } else {
+            [255, 255, 255]
+        };
         let alpha = (100.0 + random() * 155.0) as u8;
         if let Some(star) = PathBuilder::from_circle(x, y, radius) {
             fill(&mut canvas, &star, [warm[0], warm[1], warm[2], alpha]);
@@ -609,7 +807,11 @@ mod tests {
             robot.draw(&mut picture.as_mut(), 1.0);
             picture
         };
-        let has_body = |picture: &Pixmap| picture.pixels()[(WIDTH as usize) * 150..].iter().any(|p| p.alpha() > 0);
+        let has_body = |picture: &Pixmap| {
+            picture.pixels()[(WIDTH as usize) * 150..]
+                .iter()
+                .any(|p| p.alpha() > 0)
+        };
         for mood in [Mood::Ready, Mood::Working] {
             let mut robot = Robot::new();
             robot.mood = mood;
@@ -622,7 +824,10 @@ mod tests {
             assert!(head.pixel(FACE.0 as u32, FACE.1 as u32).unwrap().alpha() == 255);
             robot.come_back();
             run(&mut robot, 3.0);
-            assert!(!has_body(&picture_of(&mut robot)), "it stays a head on another screen");
+            assert!(
+                !has_body(&picture_of(&mut robot)),
+                "it stays a head on another screen"
+            );
             robot.head_only = false;
             run(&mut robot, 1.5);
             assert!(has_body(&picture_of(&mut robot)));
@@ -644,7 +849,14 @@ mod tests {
                 let mut one = Pixmap::new(w, h).unwrap();
                 robot.draw(&mut one.as_mut(), 1.0);
                 let spot = ((w * column) as i32, (h * row as u32) as i32);
-                sheet.as_mut().draw_pixmap(spot.0, spot.1, one.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+                sheet.as_mut().draw_pixmap(
+                    spot.0,
+                    spot.1,
+                    one.as_ref(),
+                    &PixmapPaint::default(),
+                    Transform::identity(),
+                    None,
+                );
                 robot.head_only = true;
                 run(&mut robot, if column < 6 { 0.05 } else { 1.0 });
             }
@@ -677,7 +889,14 @@ mod tests {
             robot.draw(&mut one.as_mut(), scale);
             assert!(one.pixels().iter().any(|p| p.alpha() > 0));
             let left = (w * i as u32) as i32;
-            sheet.as_mut().draw_pixmap(left, 0, one.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+            sheet.as_mut().draw_pixmap(
+                left,
+                0,
+                one.as_ref(),
+                &PixmapPaint::default(),
+                Transform::identity(),
+                None,
+            );
         }
         if let Ok(path) = std::env::var("ROBOT_SHEET") {
             sheet.save_png(path).unwrap();
@@ -690,7 +909,11 @@ mod tests {
             let mut robot = Robot::new();
             (robot.facing_right, robot.mouse) = (facing_right, Some((1.0, -0.5)));
             run(&mut robot, 3.0);
-            let on_screen = if facing_right { -robot.gaze.0 } else { robot.gaze.0 };
+            let on_screen = if facing_right {
+                -robot.gaze.0
+            } else {
+                robot.gaze.0
+            };
             assert!(on_screen > 0.95 && robot.gaze.1 < -0.45 && robot.watching > 0.95);
             robot.pointing = true;
             run(&mut robot, 2.0);
@@ -709,15 +932,23 @@ mod tests {
             let (column, row) = (at % 6, at / 6);
             let mut robot = Robot::new();
             robot.facing_right = column >= 3;
-            robot.mouse = Some(((column % 3) as f32 - 1.0, row as f32 - 1.0)).map(|(x, y): (f32, f32)| {
-                let far = (x * x + y * y).sqrt().max(1.0);
-                (x / far, y / far)
-            });
+            robot.mouse =
+                Some(((column % 3) as f32 - 1.0, row as f32 - 1.0)).map(|(x, y): (f32, f32)| {
+                    let far = (x * x + y * y).sqrt().max(1.0);
+                    (x / far, y / far)
+                });
             run(&mut robot, 3.0);
             let mut one = Pixmap::new(w, HEIGHT as u32).unwrap();
             robot.draw(&mut one.as_mut(), 1.0);
             let spot = ((w * column) as i32, (h * row) as i32);
-            sheet.as_mut().draw_pixmap(spot.0, spot.1, one.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+            sheet.as_mut().draw_pixmap(
+                spot.0,
+                spot.1,
+                one.as_ref(),
+                &PixmapPaint::default(),
+                Transform::identity(),
+                None,
+            );
         }
         if let Ok(path) = std::env::var("ROBOT_LOOKS") {
             sheet.save_png(path).unwrap();
@@ -733,7 +964,11 @@ mod tests {
         run(&mut robot, 3.0);
         let mut picture = Pixmap::new((WIDTH * scale) as u32, (HEIGHT * scale) as u32).unwrap();
         robot.draw(&mut picture.as_mut(), scale);
-        assert_eq!(picture.pixel(0, 0).unwrap().alpha(), 0, "the background must stay see-through");
+        assert_eq!(
+            picture.pixel(0, 0).unwrap().alpha(),
+            0,
+            "the background must stay see-through"
+        );
         if let Ok(path) = std::env::var("ROBOT_ICON") {
             picture.save_png(path).unwrap();
         }

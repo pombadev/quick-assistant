@@ -1,6 +1,5 @@
 use crate::{App, Event, Grabbed, voice};
 use cosmic_text::{Action, Motion};
-use std::process::{Command, Stdio};
 use smithay_client_toolkit::{
     compositor::CompositorHandler,
     delegate_registry,
@@ -28,33 +27,73 @@ use smithay_client_toolkit::{
     shell::wlr_layer::{LayerShellHandler, LayerSurface, LayerSurfaceConfigure},
     shm::{Shm, ShmHandler},
 };
+use std::process::{Command, Stdio};
 
 const LEFT_BUTTON: u32 = 0x110;
 
 impl CompositorHandler for App {
-    fn scale_factor_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlSurface, _: i32) {}
-    fn transform_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlSurface, _: Transform) {}
+    fn scale_factor_changed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlSurface,
+        _: i32,
+    ) {
+    }
+    fn transform_changed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlSurface,
+        _: Transform,
+    ) {
+    }
 
     fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, surface: &WlSurface, _: u32) {
         if let Some(panel) = self.card_panel.as_mut().filter(|panel| panel.is(surface)) {
             panel.waiting_for_frame = false;
-        } else if let Some(panel) = self.terminal_panel.as_mut().filter(|panel| panel.is(surface)) {
+        } else if let Some(panel) = self
+            .terminal_panel
+            .as_mut()
+            .filter(|panel| panel.is(surface))
+        {
             panel.waiting_for_frame = false;
         } else if let Some(panel) = self.robot_panel.as_mut().filter(|panel| panel.is(surface)) {
             panel.waiting_for_frame = false;
             self.draw_robot();
-        } else if self.flight.as_ref().is_some_and(|flight| flight.panel.is(surface)) {
+        } else if self
+            .flight
+            .as_ref()
+            .is_some_and(|flight| flight.panel.is(surface))
+        {
             self.draw_flight();
         }
     }
 
-    fn surface_enter(&mut self, _: &Connection, _: &QueueHandle<Self>, surface: &WlSurface, output: &WlOutput) {
-        if self.card_panel.as_ref().is_some_and(|panel| panel.is(surface)) {
+    fn surface_enter(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        surface: &WlSurface,
+        output: &WlOutput,
+    ) {
+        if self
+            .card_panel
+            .as_ref()
+            .is_some_and(|panel| panel.is(surface))
+        {
             self.card_entered(output);
         }
     }
 
-    fn surface_leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlSurface, _: &WlOutput) {}
+    fn surface_leave(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlSurface,
+        _: &WlOutput,
+    ) {
+    }
 }
 
 impl OutputHandler for App {
@@ -68,13 +107,29 @@ impl OutputHandler for App {
 
 impl LayerShellHandler for App {
     fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface) {
-        if self.card_panel.as_ref().is_some_and(|panel| panel.is_layer(layer)) {
+        if self
+            .card_panel
+            .as_ref()
+            .is_some_and(|panel| panel.is_layer(layer))
+        {
             self.hide();
-        } else if self.robot_panel.as_ref().is_some_and(|panel| panel.is_layer(layer)) {
+        } else if self
+            .robot_panel
+            .as_ref()
+            .is_some_and(|panel| panel.is_layer(layer))
+        {
             self.robot_panel = None;
-        } else if self.terminal_panel.as_ref().is_some_and(|panel| panel.is_layer(layer)) {
+        } else if self
+            .terminal_panel
+            .as_ref()
+            .is_some_and(|panel| panel.is_layer(layer))
+        {
             self.remove_terminal_panel();
-        } else if self.flight.as_ref().is_some_and(|flight| flight.panel.is_layer(layer)) {
+        } else if self
+            .flight
+            .as_ref()
+            .is_some_and(|flight| flight.panel.is_layer(layer))
+        {
             self.land();
         }
     }
@@ -87,22 +142,37 @@ impl LayerShellHandler for App {
         _: LayerSurfaceConfigure,
         _: u32,
     ) {
-        if let Some(panel) = self.card_panel.as_mut().filter(|panel| panel.is_layer(layer)) {
+        if let Some(panel) = self
+            .card_panel
+            .as_mut()
+            .filter(|panel| panel.is_layer(layer))
+        {
             if !std::mem::replace(&mut panel.configured, true) {
                 let took_keyboard = panel.takes_keyboard;
                 self.draw_card();
-                if let Some(panel) = self.card_panel.as_ref().filter(|_| !took_keyboard && !self.folded) {
+                if let Some(panel) = self
+                    .card_panel
+                    .as_ref()
+                    .filter(|_| !took_keyboard && !self.folded)
+                {
                     panel.share_keyboard();
                 }
             }
-        } else if let Some(panel) = self.terminal_panel.as_mut().filter(|panel| panel.is_layer(layer)) {
+        } else if let Some(panel) = self
+            .terminal_panel
+            .as_mut()
+            .filter(|panel| panel.is_layer(layer))
+        {
             if !std::mem::replace(&mut panel.configured, true) {
                 self.draw_terminal();
                 if let Some(panel) = &self.terminal_panel {
                     panel.share_keyboard();
                 }
             }
-        } else if let Some(panel) = self.robot_panel.as_mut().filter(|panel| panel.is_layer(layer))
+        } else if let Some(panel) = self
+            .robot_panel
+            .as_mut()
+            .filter(|panel| panel.is_layer(layer))
             && !std::mem::replace(&mut panel.configured, true)
         {
             self.draw_robot();
@@ -111,7 +181,10 @@ impl LayerShellHandler for App {
             if let Some(panel) = self.robot_panel.as_ref().filter(|_| !self.folded) {
                 panel.share_keyboard();
             }
-        } else if let Some(flight) = self.flight.as_mut().filter(|flight| flight.panel.is_layer(layer))
+        } else if let Some(flight) = self
+            .flight
+            .as_mut()
+            .filter(|flight| flight.panel.is_layer(layer))
             && !std::mem::replace(&mut flight.panel.configured, true)
         {
             self.draw_flight();
@@ -126,11 +199,20 @@ impl SeatHandler for App {
     fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlSeat) {}
     fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlSeat) {}
 
-    fn new_capability(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: WlSeat, capability: Capability) {
+    fn new_capability(
+        &mut self,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+        seat: WlSeat,
+        capability: Capability,
+    ) {
         if capability == Capability::Keyboard && self.keyboard.is_none() {
             let repeat = Box::new(|app: &mut App, _: &WlKeyboard, event| app.repeated_key(&event));
             let handle = self.handle.clone();
-            self.keyboard = self.seats.get_keyboard_with_repeat(qh, &seat, None, handle, repeat).ok();
+            self.keyboard = self
+                .seats
+                .get_keyboard_with_repeat(qh, &seat, None, handle, repeat)
+                .ok();
         }
         if capability == Capability::Pointer && self.pointer.is_none() {
             if let Some(drops) = &mut self.drops {
@@ -138,12 +220,22 @@ impl SeatHandler for App {
             }
             self.pointer = self.seats.get_pointer(qh, &seat).ok();
             let (shapes, pointer) = (self.shapes.as_ref(), self.pointer.as_ref());
-            self.shape = shapes.zip(pointer).map(|(shapes, pointer)| shapes.get_shape_device(pointer, qh));
+            self.shape = shapes
+                .zip(pointer)
+                .map(|(shapes, pointer)| shapes.get_shape_device(pointer, qh));
         }
     }
 
-    fn remove_capability(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlSeat, capability: Capability) {
-        if capability == Capability::Keyboard && let Some(keyboard) = self.keyboard.take() {
+    fn remove_capability(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: WlSeat,
+        capability: Capability,
+    ) {
+        if capability == Capability::Keyboard
+            && let Some(keyboard) = self.keyboard.take()
+        {
             keyboard.release();
         }
         if capability == Capability::Pointer {
@@ -171,28 +263,61 @@ impl KeyboardHandler for App {
         _: &[u32],
         _: &[Keysym],
     ) {
-        if [&self.card_panel, &self.robot_panel, &self.terminal_panel].into_iter().flatten().any(|panel| panel.is(surface)) {
+        if [&self.card_panel, &self.robot_panel, &self.terminal_panel]
+            .into_iter()
+            .flatten()
+            .any(|panel| panel.is(surface))
+        {
             self.card.has_keyboard = true;
             self.card_changed = true;
             self.terminal_changed = true;
         }
     }
 
-    fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlKeyboard, _: &WlSurface, _: u32) {
+    fn leave(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlKeyboard,
+        _: &WlSurface,
+        _: u32,
+    ) {
         self.card.has_keyboard = false;
         self.card_changed = true;
         self.terminal_changed = true;
     }
 
-    fn press_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlKeyboard, _: u32, event: KeyEvent) {
+    fn press_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlKeyboard,
+        _: u32,
+        event: KeyEvent,
+    ) {
         self.key(&event);
     }
 
-    fn repeat_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlKeyboard, _: u32, event: KeyEvent) {
+    fn repeat_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlKeyboard,
+        _: u32,
+        event: KeyEvent,
+    ) {
         self.repeated_key(&event);
     }
 
-    fn release_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlKeyboard, _: u32, _: KeyEvent) {}
+    fn release_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlKeyboard,
+        _: u32,
+        _: KeyEvent,
+    ) {
+    }
 
     fn update_modifiers(
         &mut self,
@@ -227,7 +352,13 @@ impl App {
     }
 
     fn key(&mut self, event: &KeyEvent) {
-        let Modifiers { ctrl, shift, alt, logo, .. } = self.modifiers;
+        let Modifiers {
+            ctrl,
+            shift,
+            alt,
+            logo,
+            ..
+        } = self.modifiers;
         if self.terminal_with_keys().is_some() {
             return self.key_for_terminal(event, false);
         }
@@ -246,7 +377,11 @@ impl App {
             Keysym::Down if self.choosing().is_some() => self.move_light(1),
             Keysym::Up if reading => self.card.scrolled(-40.0),
             Keysym::Down if reading => self.card.scrolled(40.0),
-            Keysym::space if self.choosing().is_some_and(|asking| asking.ask().is_some_and(|ask| ask.several)) => {
+            Keysym::space
+                if self
+                    .choosing()
+                    .is_some_and(|asking| asking.ask().is_some_and(|ask| ask.several)) =>
+            {
                 if let Some(asking) = self.choosing() {
                     asking.tick_lit();
                 }
@@ -272,7 +407,11 @@ impl App {
             Keysym::x if ctrl => self.copy(true),
             Keysym::v if ctrl => self.paste(),
             _ if !ctrl && !alt && !logo => {
-                if let Some(text) = event.utf8.as_deref().filter(|text| !text.chars().any(char::is_control)) {
+                if let Some(text) = event
+                    .utf8
+                    .as_deref()
+                    .filter(|text| !text.chars().any(char::is_control))
+                {
                     self.typed_text(text, number);
                 }
             }
@@ -282,7 +421,9 @@ impl App {
 
     fn key_for_terminal(&mut self, event: &KeyEvent, repeated: bool) {
         let held = self.modifiers;
-        let Some(terminal) = self.terminal_with_keys() else { return };
+        let Some(terminal) = self.terminal_with_keys() else {
+            return;
+        };
         let selected = terminal.selected();
         match event.keysym {
             Keysym::V | Keysym::v if held.ctrl && held.shift => self.paste(),
@@ -308,8 +449,13 @@ impl App {
     /// Typing a name goes on as usual.
     fn key_for_welcome(&mut self, event: &KeyEvent) -> bool {
         let ctrl = self.modifiers.ctrl;
-        let Some(welcome) = self.welcome() else { return false };
-        let number = event.utf8.as_deref().and_then(|text| text.parse::<usize>().ok());
+        let Some(welcome) = self.welcome() else {
+            return false;
+        };
+        let number = event
+            .utf8
+            .as_deref()
+            .and_then(|text| text.parse::<usize>().ok());
         match event.keysym {
             Keysym::Escape => return false,
             key if is_enter(key) => self.go_on_in_welcome(),
@@ -371,22 +517,43 @@ impl App {
                 self.update_mouse_shape();
             }
             PointerEventKind::Leave { .. } => self.mouse_in_terminal = false,
-            PointerEventKind::Press { button: LEFT_BUTTON, .. } => self.send_keys_to_terminal(true),
+            PointerEventKind::Press {
+                button: LEFT_BUTTON,
+                ..
+            } => self.send_keys_to_terminal(true),
             _ => {}
         }
-        let Some(terminal) = self.terminal.as_mut().filter(|terminal| !terminal.is_closing()) else { return };
+        let Some(terminal) = self
+            .terminal
+            .as_mut()
+            .filter(|terminal| !terminal.is_closing())
+        else {
+            return;
+        };
         match what {
-            PointerEventKind::Press { button: LEFT_BUTTON, .. } => {
+            PointerEventKind::Press {
+                button: LEFT_BUTTON,
+                ..
+            } => {
                 terminal.mouse_down(at, held);
                 self.mouse_is_down_in_terminal = true;
             }
             PointerEventKind::Motion { .. } => {
-                self.terminal_changed |= terminal.mouse_moved(at, held, self.mouse_is_down_in_terminal);
+                self.terminal_changed |=
+                    terminal.mouse_moved(at, held, self.mouse_is_down_in_terminal);
             }
-            PointerEventKind::Release { button: LEFT_BUTTON, .. } => {
+            PointerEventKind::Release {
+                button: LEFT_BUTTON,
+                ..
+            } => {
                 self.mouse_is_down_in_terminal = false;
                 if let Some(link) = terminal.mouse_up(at, held) {
-                    std::thread::spawn(move || Command::new("xdg-open").arg(link).stdout(Stdio::null()).status());
+                    std::thread::spawn(move || {
+                        Command::new("xdg-open")
+                            .arg(link)
+                            .stdout(Stdio::null())
+                            .status()
+                    });
                 }
             }
             PointerEventKind::Axis { vertical, .. } => {
@@ -399,14 +566,27 @@ impl App {
 }
 
 impl PointerHandler for App {
-    fn pointer_frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlPointer, events: &[PointerEvent]) {
+    fn pointer_frame(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlPointer,
+        events: &[PointerEvent],
+    ) {
         for event in events {
-            let on_card = self.card_panel.as_ref().is_some_and(|panel| panel.is(&event.surface));
+            let on_card = self
+                .card_panel
+                .as_ref()
+                .is_some_and(|panel| panel.is(&event.surface));
             let place = (event.position.0 as f32, event.position.1 as f32);
             let at = on_card.then_some(place);
             let has_left = matches!(event.kind, PointerEventKind::Leave { .. });
             self.mouse_is_over_own_window(&event.surface, (!has_left).then_some(place));
-            if self.terminal_panel.as_ref().is_some_and(|panel| panel.is(&event.surface)) {
+            if self
+                .terminal_panel
+                .as_ref()
+                .is_some_and(|panel| panel.is(&event.surface))
+            {
                 self.mouse_on_terminal(&event.kind, place);
                 continue;
             }
@@ -422,16 +602,29 @@ impl PointerHandler for App {
                     self.update_mouse_shape();
                 }
                 PointerEventKind::Leave { .. } => self.card_changed |= self.card.mouse_moved(None),
-                PointerEventKind::Press { button: LEFT_BUTTON, .. } => {
+                PointerEventKind::Press {
+                    button: LEFT_BUTTON,
+                    ..
+                } => {
                     self.send_keys_to_terminal(false);
                     if let Some(press) = self.card.mouse_down() {
                         self.pressed(press);
                     } else if !self.card.is_selecting() {
-                        self.grab(place, if on_card { Grabbed::Card } else { Grabbed::Robot });
+                        self.grab(
+                            place,
+                            if on_card {
+                                Grabbed::Card
+                            } else {
+                                Grabbed::Robot
+                            },
+                        );
                         self.update_mouse_shape();
                     }
                 }
-                PointerEventKind::Release { button: LEFT_BUTTON, .. } => {
+                PointerEventKind::Release {
+                    button: LEFT_BUTTON,
+                    ..
+                } => {
                     self.card.mouse_up();
                     self.let_go();
                     self.update_mouse_shape();

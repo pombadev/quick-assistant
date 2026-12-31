@@ -1,7 +1,9 @@
 use crate::changes::{Line, Shade};
 use crate::robot::rounded;
 use crate::text::{Look, Pieces, Window, Writer, paint, read_marks, size_of, write};
-use cosmic_text::{Action, Buffer, Color, Cursor, Edit, Editor, Metrics, Motion, Selection, Shaping, Wrap};
+use cosmic_text::{
+    Action, Buffer, Color, Cursor, Edit, Editor, Metrics, Motion, Selection, Shaping, Wrap,
+};
 use std::rc::Rc;
 use tiny_skia::{FillRule, LineCap, LineJoin, Paint, PathBuilder, PixmapMut, Stroke, Transform};
 
@@ -105,7 +107,13 @@ pub struct Row {
 
 impl Button {
     pub fn new(label: &str, press: Press) -> Self {
-        Self { label: label.to_owned(), press, main: false, key: "", off: false }
+        Self {
+            label: label.to_owned(),
+            press,
+            main: false,
+            key: "",
+            off: false,
+        }
     }
 }
 
@@ -289,7 +297,14 @@ impl Card {
 
     pub fn typed(&self) -> String {
         self.input.with_buffer(|buffer| {
-            buffer.lines.iter().map(|line| line.text()).collect::<Vec<_>>().join("\n").trim().to_owned()
+            buffer
+                .lines
+                .iter()
+                .map(|line| line.text())
+                .collect::<Vec<_>>()
+                .join("\n")
+                .trim()
+                .to_owned()
         })
     }
 
@@ -301,7 +316,8 @@ impl Card {
         let attrs = self.writer.attrs(400);
         self.input.set_selection(Selection::None);
         self.input.set_cursor(Cursor::new(0, 0));
-        self.input.with_buffer_mut(|buffer| buffer.set_text("", &attrs, Shaping::Advanced, None));
+        self.input
+            .with_buffer_mut(|buffer| buffer.set_text("", &attrs, Shaping::Advanced, None));
     }
 
     /// Back to the current question and its answer.
@@ -318,8 +334,16 @@ impl Card {
         let mut content = self.content.clone();
         let mut y = PADDING - 4.0;
         self.blocks.clear();
-        self.close = Area { x: WIDTH - 42.0, y: 10.0, w: 30.0, h: 30.0 };
-        self.fold = content.can_fold.then_some(Area { x: self.close.x - 32.0, ..self.close });
+        self.close = Area {
+            x: WIDTH - 42.0,
+            y: 10.0,
+            w: 30.0,
+            h: 30.0,
+        };
+        self.fold = content.can_fold.then_some(Area {
+            x: self.close.x - 32.0,
+            ..self.close
+        });
         let controls = self.fold.unwrap_or(self.close).x;
         let beside_controls = controls - PADDING - 4.0;
 
@@ -327,14 +351,36 @@ impl Card {
         self.jobs.clear();
         for row in std::mem::take(&mut content.jobs) {
             // The first row makes room for the closing cross.
-            let right = if self.jobs.is_empty() { controls - 4.0 } else { WIDTH - PADDING + 10.0 };
-            let area = Area { x: PADDING - 10.0, y, w: right - PADDING + 10.0, h: 30.0 };
-            self.add_text(vec![(row.state.into(), Look::Normal)], 14.0, 400, row.shade.unwrap_or(DIM), y + 5.5, 120.0);
+            let right = if self.jobs.is_empty() {
+                controls - 4.0
+            } else {
+                WIDTH - PADDING + 10.0
+            };
+            let area = Area {
+                x: PADDING - 10.0,
+                y,
+                w: right - PADDING + 10.0,
+                h: 30.0,
+            };
+            self.add_text(
+                vec![(row.state.into(), Look::Normal)],
+                14.0,
+                400,
+                row.shade.unwrap_or(DIM),
+                y + 5.5,
+                120.0,
+            );
             let state = self.blocks.last_mut().map_or(0.0, |block| {
                 block.area.x = right - 10.0 - block.area.w;
                 block.area.x
             });
-            self.add_line(&row.label, 15.0, DIM, (PADDING + 18.0, y + 5.0), state - PADDING - 34.0);
+            self.add_line(
+                &row.label,
+                15.0,
+                DIM,
+                (PADDING + 18.0, y + 5.0),
+                state - PADDING - 34.0,
+            );
             self.jobs.push((area, row));
             y += 32.0;
         }
@@ -346,17 +392,31 @@ impl Card {
         }
 
         if !content.step.is_empty() {
-            self.add_text(vec![(content.step.clone(), Look::Normal)], 15.0, 400, DIM, y - 1.0, 80.0);
+            self.add_text(
+                vec![(content.step.clone(), Look::Normal)],
+                15.0,
+                400,
+                DIM,
+                y - 1.0,
+                80.0,
+            );
         }
         // The talk has the full width, so it starts below the cross.
-        let top_of_talk = if has_jobs { y } else { self.close.y + self.close.h + 6.0 };
+        let top_of_talk = if has_jobs {
+            y
+        } else {
+            self.close.y + self.close.h + 6.0
+        };
         let below_talk = self.lay_out_talk(&content, top_of_talk);
         if self.talk.is_some() {
             y = below_talk;
         }
         let mut under_earlier = None;
         for (question, answer) in std::mem::take(&mut content.earlier) {
-            let pieces = vec![(format!("{question} "), Look::Normal), (answer, Look::Strong)];
+            let pieces = vec![
+                (format!("{question} "), Look::Normal),
+                (answer, Look::Strong),
+            ];
             y = self.add_text(pieces, 15.0, 400, DIM, y, inner) + 4.0;
             under_earlier = Some(y + 5.0);
         }
@@ -365,15 +425,31 @@ impl Card {
             y += GAP + 5.0;
         }
         if !content.headline.is_empty() {
-            let room = if self.talk.is_none() && !has_jobs { beside_controls } else { inner };
-            y = self.add_text(vec![(content.headline.clone(), Look::Normal)], 20.0, 600, BRIGHT, y, room) + GAP;
+            let room = if self.talk.is_none() && !has_jobs {
+                beside_controls
+            } else {
+                inner
+            };
+            y = self.add_text(
+                vec![(content.headline.clone(), Look::Normal)],
+                20.0,
+                600,
+                BRIGHT,
+                y,
+                room,
+            ) + GAP;
         }
 
         self.code_box = None;
         if !content.detail.is_empty() {
             self.lay_out_detail(&content.detail, inner - 28.0);
             let height = self.detail.full.min(TALLEST_DETAIL);
-            self.code_box = Some(Area { x: PADDING, y, w: inner, h: height + 20.0 });
+            self.code_box = Some(Area {
+                x: PADDING,
+                y,
+                w: inner,
+                h: height + 20.0,
+            });
             y += height + 20.0 + GAP;
             if self.detail.full > height {
                 let words = match self.detail.rows_below() {
@@ -381,11 +457,19 @@ impl Card {
                     1 => "1 more line, scroll to read it".to_owned(),
                     more => format!("{more} more lines, scroll to read them"),
                 };
-                y = self.add_text(vec![(words, Look::Normal)], 14.0, 400, DIM, y - 4.0, inner) + GAP;
+                y = self.add_text(vec![(words, Look::Normal)], 14.0, 400, DIM, y - 4.0, inner)
+                    + GAP;
             }
         }
         if !content.note.is_empty() {
-            y = self.add_text(vec![(content.note.clone(), Look::Normal)], 15.0, 400, DIM, y - 2.0, inner) + GAP;
+            y = self.add_text(
+                vec![(content.note.clone(), Look::Normal)],
+                15.0,
+                400,
+                DIM,
+                y - 2.0,
+                inner,
+            ) + GAP;
         }
 
         self.field = None;
@@ -393,7 +477,14 @@ impl Card {
         if content.typing && content.field_first {
             y = self.lay_out_field(&content.attached, y, beside_controls);
             if !content.below_field.is_empty() {
-                y = self.add_text(read_marks(&content.below_field), 15.0, 400, DIM, y - 3.0, inner) + GAP;
+                y = self.add_text(
+                    read_marks(&content.below_field),
+                    15.0,
+                    400,
+                    DIM,
+                    y - 3.0,
+                    inner,
+                ) + GAP;
             }
         }
 
@@ -419,13 +510,28 @@ impl Card {
             };
             if !mark.is_empty() {
                 let color = if option.lit { CARET } else { DIM };
-                self.add_text(vec![(mark, Look::Normal)], 16.0, 600, color, top + 9.0, 24.0);
+                self.add_text(
+                    vec![(mark, Look::Normal)],
+                    16.0,
+                    600,
+                    color,
+                    top + 9.0,
+                    24.0,
+                );
                 if let Some(block) = self.blocks.last_mut() {
                     block.area.x += 16.0;
                 }
             }
             y += 10.0;
-            self.options.push((Area { x: PADDING, y: top, w: inner, h: y - top }, option));
+            self.options.push((
+                Area {
+                    x: PADDING,
+                    y: top,
+                    w: inner,
+                    h: y - top,
+                },
+                option,
+            ));
             y += 6.0;
         }
         if !self.options.is_empty() {
@@ -435,7 +541,11 @@ impl Card {
         self.buttons.clear();
         if !content.buttons.is_empty() {
             let alone = y < PADDING;
-            let right = if alone { controls - 8.0 } else { WIDTH - PADDING };
+            let right = if alone {
+                controls - 8.0
+            } else {
+                WIDTH - PADDING
+            };
             if alone {
                 self.move_controls(y + (40.0 - self.close.h) / 2.0);
             }
@@ -444,14 +554,22 @@ impl Card {
                 let pieces: Pieces = vec![(shorten(&button.label, 56), Look::Normal)];
                 let buffer = self.writer.lay_out(&pieces, 15.0 * s, 600, inner * s);
                 let key = (!button.key.is_empty()).then(|| {
-                    self.writer.lay_out(&vec![(button.key.into(), Look::Normal)], 13.5 * s, 500, inner * s)
+                    self.writer.lay_out(
+                        &vec![(button.key.into(), Look::Normal)],
+                        13.5 * s,
+                        500,
+                        inner * s,
+                    )
                 });
-                let w = size_of(&buffer).0 / s + key.as_ref().map_or(0.0, |key| size_of(key).0 / s + 8.0) + 32.0;
+                let w = size_of(&buffer).0 / s
+                    + key.as_ref().map_or(0.0, |key| size_of(key).0 / s + 8.0)
+                    + 32.0;
                 if x > PADDING && x + w > right {
                     x = PADDING;
                     y += 48.0;
                 }
-                self.buttons.push((Area { x, y, w, h: 40.0 }, buffer, key, button));
+                self.buttons
+                    .push((Area { x, y, w, h: 40.0 }, buffer, key, button));
                 x += w + 8.0;
             }
             if !content.beside_buttons.is_empty() {
@@ -462,7 +580,14 @@ impl Card {
                 }
             }
             if !content.count.is_empty() {
-                self.add_text(vec![(content.count.clone(), Look::Normal)], 14.5, 400, DIM, y + 10.0, inner);
+                self.add_text(
+                    vec![(content.count.clone(), Look::Normal)],
+                    14.5,
+                    400,
+                    DIM,
+                    y + 10.0,
+                    inner,
+                );
                 if let Some(block) = self.blocks.last_mut() {
                     block.area.x = WIDTH - PADDING - block.area.w;
                 }
@@ -481,9 +606,22 @@ impl Card {
     fn lay_out_field(&mut self, attached: &[String], mut y: f32, beside_controls: f32) -> f32 {
         let (s, inner) = (self.scale, WIDTH - PADDING * 2.0);
         for (at, label) in attached.iter().enumerate() {
-            let area = Area { x: PADDING, y, w: inner, h: 36.0 };
+            let area = Area {
+                x: PADDING,
+                y,
+                w: inner,
+                h: 36.0,
+            };
             self.add_line(label, 15.0, DIM, (area.x + 14.0, y + 8.0), inner - 58.0);
-            self.attached.push((area, Area { x: area.x + area.w - 34.0, y: y + 3.0, w: 30.0, h: 30.0 }));
+            self.attached.push((
+                area,
+                Area {
+                    x: area.x + area.w - 34.0,
+                    y: y + 3.0,
+                    w: 30.0,
+                    h: 30.0,
+                },
+            ));
             y += if at + 1 == attached.len() { 44.0 } else { 40.0 };
         }
         let alone = y < PADDING;
@@ -497,9 +635,15 @@ impl Card {
             (size_of(buffer).1 / s).clamp(23.0, TALLEST_INPUT)
         });
         let (width, height) = ((across - 28.0) * s, tall * s);
-        self.input.with_buffer_mut(|buffer| buffer.set_size(Some(width), Some(height + 1.0)));
+        self.input
+            .with_buffer_mut(|buffer| buffer.set_size(Some(width), Some(height + 1.0)));
         self.input.shape_as_needed(fonts, false);
-        let area = Area { x: PADDING, y, w: across, h: tall + 22.0 };
+        let area = Area {
+            x: PADDING,
+            y,
+            w: across,
+            h: tall + 22.0,
+        };
         if alone {
             self.move_controls(area.y + (area.h - self.close.h) / 2.0);
         }
@@ -520,7 +664,12 @@ impl Card {
             let is_new = self.detail.lines != lines;
             let mut top = 0.0;
             let rows = lines.iter().map(|line| {
-                let buffer = self.writer.lay_out(&vec![(line.text.clone(), Look::Code)], 14.0 * s, 400, width * s);
+                let buffer = self.writer.lay_out(
+                    &vec![(line.text.clone(), Look::Code)],
+                    14.0 * s,
+                    400,
+                    width * s,
+                );
                 let height = (size_of(&buffer).1 / s).max(DETAIL_LINE);
                 let color = match line.shade {
                     Shade::Plain => BRIGHT,
@@ -529,7 +678,12 @@ impl Card {
                     Shade::Added => ADDED,
                 };
                 top += height;
-                DetailRow { buffer, top: top - height, height, color }
+                DetailRow {
+                    buffer,
+                    top: top - height,
+                    height,
+                    color,
+                }
             });
             self.detail.rows = rows.collect();
             self.detail.full = top;
@@ -562,7 +716,10 @@ impl Card {
         let earlier = self.answer.take().map(|said| said.buffer);
         (self.asked, self.status, self.talk) = (None, None, None);
         if self.past.scale != self.scale || !content.past.starts_with(&self.past.talk) {
-            self.past = Past { scale: self.scale, ..Past::default() };
+            self.past = Past {
+                scale: self.scale,
+                ..Past::default()
+            };
         }
         for (asked, answer) in &content.past[self.past.talk.len()..] {
             for (words, from) in [(asked, From::User), (answer, From::Ai)] {
@@ -577,38 +734,78 @@ impl Card {
         let current = self.past.full;
         let mut top = current;
         self.asked = self.lay_out_said(&content.asked, From::User, top, None);
-        top = self.asked.as_ref().map_or(top, |said| said.bottom() + From::User.gap());
+        top = self
+            .asked
+            .as_ref()
+            .map_or(top, |said| said.bottom() + From::User.gap());
         self.answer = self.lay_out_said(&content.answer, From::Ai, top, earlier);
-        top = self.answer.as_ref().map_or(top, |said| said.bottom() + From::User.gap());
+        top = self
+            .answer
+            .as_ref()
+            .map_or(top, |said| said.bottom() + From::User.gap());
         self.status = self.lay_out_said(&content.status, From::Assistant, top, None);
-        let last = [&self.status, &self.answer, &self.asked].into_iter().flatten().next();
+        let last = [&self.status, &self.answer, &self.asked]
+            .into_iter()
+            .flatten()
+            .next();
         let Some(full) = last.map(Said::bottom) else {
             self.scroll_to_top();
             return y;
         };
-        let area = Area { x: PADDING, y, w: WIDTH - PADDING * 2.0, h: full.min(TALLEST_TALK) };
-        let wanted = if self.has_scrolled { self.scroll } else { current };
+        let area = Area {
+            x: PADDING,
+            y,
+            w: WIDTH - PADDING * 2.0,
+            h: full.min(TALLEST_TALK),
+        };
+        let wanted = if self.has_scrolled {
+            self.scroll
+        } else {
+            current
+        };
         self.scroll = wanted.clamp(0.0, (full - area.h).max(0.0));
         self.talk = Some((area, full));
         y + area.h + GAP
     }
 
-    fn lay_out_said(&mut self, words: &str, from: From, top: f32, earlier: Option<Buffer>) -> Option<Said> {
+    fn lay_out_said(
+        &mut self,
+        words: &str,
+        from: From,
+        top: f32,
+        earlier: Option<Buffer>,
+    ) -> Option<Said> {
         if words.trim().is_empty() {
             return None;
         }
         let s = self.scale;
         let widest = WIDTH - PADDING * 2.0;
         let (pieces, room, color, fill) = match from {
-            From::User => (vec![(shorten(words, LONGEST_QUESTION), Look::Normal)], widest * 0.8, BRIGHT, OWN_BUBBLE),
+            From::User => (
+                vec![(shorten(words, LONGEST_QUESTION), Look::Normal)],
+                widest * 0.8,
+                BRIGHT,
+                OWN_BUBBLE,
+            ),
             From::Ai => (read_marks(words), widest, BRIGHT, BUBBLE),
             From::Assistant => (vec![(words.to_owned(), Look::Normal)], widest, DIM, BUBBLE),
         };
-        let buffer = self.writer.lay_out_again(earlier, &pieces, 16.0 * s, 400, (room - BUBBLE_SIDE * 2.0) * s);
+        let buffer = self.writer.lay_out_again(
+            earlier,
+            &pieces,
+            16.0 * s,
+            400,
+            (room - BUBBLE_SIDE * 2.0) * s,
+        );
         let (w, h) = size_of(&buffer);
         let (w, h) = ((w / s).ceil() + BUBBLE_SIDE * 2.0, h / s + BUBBLE_TOP * 2.0);
         let x = if from == From::User { widest - w } else { 0.0 };
-        Some(Said { buffer, bubble: Area { x, y: top, w, h }, color, fill })
+        Some(Said {
+            buffer,
+            bubble: Area { x, y: top, w, h },
+            color,
+            fill,
+        })
     }
 
     /// As much of the text as fits on one line.
@@ -617,9 +814,15 @@ impl Card {
         let length = text.chars().count();
         let mut fits = (width / size * 2.6) as usize;
         loop {
-            let line = if length > fits { shorten(&text, fits) } else { text.clone() };
+            let line = if length > fits {
+                shorten(&text, fits)
+            } else {
+                text.clone()
+            };
             self.add_text(vec![(line, Look::Normal)], size, 400, color, y, WIDTH * 3.0);
-            let Some(block) = self.blocks.last_mut() else { return };
+            let Some(block) = self.blocks.last_mut() else {
+                return;
+            };
             block.area.x = x;
             if block.area.w <= width || fits < 4 {
                 return;
@@ -629,11 +832,30 @@ impl Card {
         }
     }
 
-    fn add_text(&mut self, pieces: Pieces, size: f32, weight: u16, color: Color, y: f32, width: f32) -> f32 {
-        let buffer = self.writer.lay_out(&pieces, size * self.scale, weight, width * self.scale);
+    fn add_text(
+        &mut self,
+        pieces: Pieces,
+        size: f32,
+        weight: u16,
+        color: Color,
+        y: f32,
+        width: f32,
+    ) -> f32 {
+        let buffer = self
+            .writer
+            .lay_out(&pieces, size * self.scale, weight, width * self.scale);
         let (w, h) = size_of(&buffer);
-        let area = Area { x: PADDING, y, w: w / self.scale, h: h / self.scale };
-        self.blocks.push(Block { area, buffer, color });
+        let area = Area {
+            x: PADDING,
+            y,
+            w: w / self.scale,
+            h: h / self.scale,
+        };
+        self.blocks.push(Block {
+            area,
+            buffer,
+            color,
+        });
         area.y + area.h
     }
 
@@ -642,25 +864,65 @@ impl Card {
         draw_background(canvas, BACKGROUND, EDGE, s);
         if let Some(area) = self.code_box {
             fill_round(canvas, area, 10.0, CODE_BOX, s);
-            let inside = Area { x: area.x + 14.0, y: area.y + 10.0, w: area.w - 28.0, h: area.h - 20.0 };
+            let inside = Area {
+                x: area.x + 14.0,
+                y: area.y + 10.0,
+                w: area.w - 28.0,
+                h: area.h - 20.0,
+            };
             let scroll = self.detail.scroll;
             for row in &mut self.detail.rows {
                 if row.top + row.height > scroll && row.top < scroll + inside.h {
                     let window = window(inside, s, scroll - row.top);
-                    write(canvas, &mut self.writer, &mut row.buffer, &window, row.color);
+                    write(
+                        canvas,
+                        &mut self.writer,
+                        &mut row.buffer,
+                        &window,
+                        row.color,
+                    );
                 }
             }
-            draw_scroll_bar(canvas, inside, area.x + area.w - 9.0, scroll, self.detail.full, s);
+            draw_scroll_bar(
+                canvas,
+                inside,
+                area.x + area.w - 9.0,
+                scroll,
+                self.detail.full,
+                s,
+            );
         }
         for y in self.dividers.iter().copied() {
-            fill_round(canvas, Area { x: PADDING, y, w: WIDTH - PADDING * 2.0, h: 1.0 }, 0.5, BUTTON, s);
+            fill_round(
+                canvas,
+                Area {
+                    x: PADDING,
+                    y,
+                    w: WIDTH - PADDING * 2.0,
+                    h: 1.0,
+                },
+                0.5,
+                BUTTON,
+                s,
+            );
         }
         for (area, row) in &self.jobs {
             if self.mouse.is_some_and(|mouse| area.holds(mouse)) {
                 fill_round(canvas, *area, 10.0, BUTTON, s);
             }
-            let dot = Area { x: PADDING, y: area.y + area.h / 2.0 - 4.0, w: 8.0, h: 8.0 };
-            fill_round(canvas, dot, 4.0, row.shade.map_or(QUIET_LINE, |shade| shade.as_rgba()), s);
+            let dot = Area {
+                x: PADDING,
+                y: area.y + area.h / 2.0 - 4.0,
+                w: 8.0,
+                h: 8.0,
+            };
+            fill_round(
+                canvas,
+                dot,
+                4.0,
+                row.shade.map_or(QUIET_LINE, |shade| shade.as_rgba()),
+                s,
+            );
         }
         for (area, away) in &self.attached {
             fill_round(canvas, *area, 10.0, CODE_BOX, s);
@@ -671,20 +933,47 @@ impl Card {
         }
         for (area, option) in &self.options {
             let hovered = self.mouse.is_some_and(|mouse| area.holds(mouse));
-            let inside = Area { x: area.x + 2.0, y: area.y + 2.0, w: area.w - 4.0, h: area.h - 4.0 };
+            let inside = Area {
+                x: area.x + 2.0,
+                y: area.y + 2.0,
+                w: area.w - 4.0,
+                h: area.h - 4.0,
+            };
             if option.lit {
                 fill_round(canvas, *area, 12.0, LIGHT, s);
                 fill_round(canvas, inside, 10.0, LIT_OPTION, s);
             } else {
-                fill_round(canvas, *area, 12.0, if hovered { BUTTON } else { OPTION }, s);
+                fill_round(
+                    canvas,
+                    *area,
+                    12.0,
+                    if hovered { BUTTON } else { OPTION },
+                    s,
+                );
             }
             if let Mark::Tick(ticked) = option.mark {
-                draw_tick(canvas, Area { x: area.x + 14.0, y: area.y + 12.0, w: 17.0, h: 17.0 }, ticked, s);
+                draw_tick(
+                    canvas,
+                    Area {
+                        x: area.x + 14.0,
+                        y: area.y + 12.0,
+                        w: 17.0,
+                        h: 17.0,
+                    },
+                    ticked,
+                    s,
+                );
             }
         }
         for block in &mut self.blocks {
             let window = window(block.area, s, 0.0);
-            write(canvas, &mut self.writer, &mut block.buffer, &window, block.color);
+            write(
+                canvas,
+                &mut self.writer,
+                &mut block.buffer,
+                &window,
+                block.color,
+            );
         }
         self.draw_talk(canvas);
         let hovered = |area: &Area| self.mouse.is_some_and(|mouse| area.holds(mouse));
@@ -697,14 +986,38 @@ impl Card {
                 (false, true) => (BUTTON_HOVER, BRIGHT, DIM),
             };
             fill_round(canvas, *area, 12.0, color, s);
-            let label = Area { x: area.x + 16.0, y: area.y + 9.0, ..*area };
-            let after = Area { x: label.x + size_of(buffer).0 / s + 8.0, y: area.y + 10.5, ..*area };
-            write(canvas, &mut self.writer, buffer, &window(label, s, 0.0), ink);
+            let label = Area {
+                x: area.x + 16.0,
+                y: area.y + 9.0,
+                ..*area
+            };
+            let after = Area {
+                x: label.x + size_of(buffer).0 / s + 8.0,
+                y: area.y + 10.5,
+                ..*area
+            };
+            write(
+                canvas,
+                &mut self.writer,
+                buffer,
+                &window(label, s, 0.0),
+                ink,
+            );
             if let Some(key) = key {
-                write(canvas, &mut self.writer, key, &window(after, s, 0.0), key_ink);
+                write(
+                    canvas,
+                    &mut self.writer,
+                    key,
+                    &window(after, s, 0.0),
+                    key_ink,
+                );
             }
         }
-        for control in [Some(self.close), self.fold].into_iter().flatten().filter(hovered) {
+        for control in [Some(self.close), self.fold]
+            .into_iter()
+            .flatten()
+            .filter(hovered)
+        {
             fill_round(canvas, control, 15.0, BUTTON, s);
         }
         draw_cross(canvas, self.close, s);
@@ -715,36 +1028,72 @@ impl Card {
     }
 
     fn draw_talk(&mut self, canvas: &mut PixmapMut) {
-        let (Some((area, full)), s) = (self.talk, self.scale) else { return };
-        let (first, last) = ((area.y * s).round() as u32, ((area.y + area.h) * s).round() as u32);
+        let (Some((area, full)), s) = (self.talk, self.scale) else {
+            return;
+        };
+        let (first, last) = (
+            (area.y * s).round() as u32,
+            ((area.y + area.h) * s).round() as u32,
+        );
         let (width, last) = (canvas.width(), last.min(canvas.height()));
-        let current = [&mut self.asked, &mut self.answer, &mut self.status].into_iter().flatten();
+        let current = [&mut self.asked, &mut self.answer, &mut self.status]
+            .into_iter()
+            .flatten();
         for said in self.past.said.iter_mut().chain(current) {
             let bubble = said.bubble;
             if bubble.y + bubble.h <= self.scroll || bubble.y >= self.scroll + area.h {
                 continue;
             }
             // Only these rows of the card are painted on, so a bubble is cut off where the talk ends.
-            let rows = &mut canvas.data_mut()[(first * width * 4) as usize..(last * width * 4) as usize];
+            let rows =
+                &mut canvas.data_mut()[(first * width * 4) as usize..(last * width * 4) as usize];
             if let Some(mut talk) = PixmapMut::from_bytes(rows, width, last - first) {
-                let seen = Area { x: area.x + bubble.x, y: bubble.y - self.scroll, ..bubble };
+                let seen = Area {
+                    x: area.x + bubble.x,
+                    y: bubble.y - self.scroll,
+                    ..bubble
+                };
                 fill_round(&mut talk, seen, BUBBLE_CORNER, said.fill, s);
             }
-            let across = Area { x: area.x + bubble.x + BUBBLE_SIDE, ..area };
+            let across = Area {
+                x: area.x + bubble.x + BUBBLE_SIDE,
+                ..area
+            };
             let window = window(across, s, self.scroll - bubble.y - BUBBLE_TOP);
-            write(canvas, &mut self.writer, &mut said.buffer, &window, said.color);
+            write(
+                canvas,
+                &mut self.writer,
+                &mut said.buffer,
+                &window,
+                said.color,
+            );
         }
         draw_scroll_bar(canvas, area, WIDTH - 12.0, self.scroll, full, s);
     }
 
     fn draw_field(&mut self, canvas: &mut PixmapMut) {
-        let (Some(area), s) = (self.field, self.scale) else { return };
+        let (Some(area), s) = (self.field, self.scale) else {
+            return;
+        };
         fill_round(canvas, area, 12.0, FIELD, s);
-        let inside = Area { x: area.x + 14.0, y: area.y + 11.0, w: area.w - 28.0, h: area.h - 20.0 };
+        let inside = Area {
+            x: area.x + 14.0,
+            y: area.y + 11.0,
+            w: area.w - 28.0,
+            h: area.h - 20.0,
+        };
         let window = window(inside, s, 0.0);
         if self.typed().is_empty() {
-            let asking = self.content.buttons.iter().any(|button| button.press == Press::No);
-            let in_terminal = self.content.buttons.iter().any(|button| button.press == Press::CloseTerminal);
+            let asking = self
+                .content
+                .buttons
+                .iter()
+                .any(|button| button.press == Press::No);
+            let in_terminal = self
+                .content
+                .buttons
+                .iter()
+                .any(|button| button.press == Press::CloseTerminal);
             let hint = match (asking, self.content.answer.is_empty()) {
                 _ if !self.content.hint.is_empty() => self.content.hint,
                 _ if in_terminal => "Type here, or click the terminal",
@@ -754,15 +1103,36 @@ impl Card {
                 (false, true) => "Ask, or tell me what to do",
                 (false, false) => "Say something back",
             };
-            let mut buffer = self.writer.lay_out(&vec![(hint.into(), Look::Normal)], 16.0 * s, 400, inside.w * s);
+            let mut buffer = self.writer.lay_out(
+                &vec![(hint.into(), Look::Normal)],
+                16.0 * s,
+                400,
+                inside.w * s,
+            );
             write(canvas, &mut self.writer, &mut buffer, &window, DIM);
         }
-        let caret = if self.has_keyboard && !self.terminal_has_keys { CARET } else { Color::rgba(0, 0, 0, 0) };
+        let caret = if self.has_keyboard && !self.terminal_has_keys {
+            CARET
+        } else {
+            Color::rgba(0, 0, 0, 0)
+        };
         let Writer { fonts, cache, .. } = &mut self.writer;
-        self.input.draw(fonts, cache, BRIGHT, caret, SELECTED, BRIGHT, |x, y, w, h, color| {
-            let w = if color == caret { w.max((2.0 * s) as u32) } else { w };
-            paint(canvas, &window, x, y, w, h, color);
-        });
+        self.input.draw(
+            fonts,
+            cache,
+            BRIGHT,
+            caret,
+            SELECTED,
+            BRIGHT,
+            |x, y, w, h, color| {
+                let w = if color == caret {
+                    w.max((2.0 * s) as u32)
+                } else {
+                    w
+                };
+                paint(canvas, &window, x, y, w, h, color);
+            },
+        );
     }
 
     pub fn mouse_moved(&mut self, to: Option<(f32, f32)>) -> bool {
@@ -771,25 +1141,39 @@ impl Card {
         };
         let changed = over(self.mouse, self) != over(to, self);
         self.mouse = to;
-        if self.selecting && let (Some(area), Some((x, y))) = (self.field, to) {
+        if self.selecting
+            && let (Some(area), Some((x, y))) = (self.field, to)
+        {
             let (x, y) = self.in_field(area, x, y);
-            self.input.action(&mut self.writer.fonts, Action::Drag { x, y });
+            self.input
+                .action(&mut self.writer.fonts, Action::Drag { x, y });
             return true;
         }
         changed
     }
 
     pub fn over_text(&self) -> bool {
-        self.mouse.zip(self.field).is_some_and(|(mouse, field)| field.holds(mouse))
+        self.mouse
+            .zip(self.field)
+            .is_some_and(|(mouse, field)| field.holds(mouse))
     }
 
     pub fn over_button(&self) -> bool {
-        self.mouse.is_some_and(|m| self.places_to_click().any(|area| area.holds(m)))
+        self.mouse
+            .is_some_and(|m| self.places_to_click().any(|area| area.holds(m)))
     }
 
     fn places_to_click(&self) -> impl Iterator<Item = Area> {
-        let rows = self.jobs.iter().map(|job| job.0).chain(self.attached.iter().map(|one| one.1));
-        let choices = self.buttons.iter().map(|b| b.0).chain(self.options.iter().map(|o| o.0));
+        let rows = self
+            .jobs
+            .iter()
+            .map(|job| job.0)
+            .chain(self.attached.iter().map(|one| one.1));
+        let choices = self
+            .buttons
+            .iter()
+            .map(|b| b.0)
+            .chain(self.options.iter().map(|o| o.0));
         rows.chain(choices).chain([self.close]).chain(self.fold)
     }
 
@@ -803,7 +1187,8 @@ impl Card {
         }
         if let Some(area) = self.field.filter(|area| area.holds(mouse)) {
             let (x, y) = self.in_field(area, mouse.0, mouse.1);
-            self.input.action(&mut self.writer.fonts, Action::Click { x, y });
+            self.input
+                .action(&mut self.writer.fonts, Action::Click { x, y });
             self.selecting = true;
         }
         if let Some((_, row)) = self.jobs.iter().find(|(area, _)| area.holds(mouse)) {
@@ -815,7 +1200,10 @@ impl Card {
         if let Some(choice) = self.options.iter().position(|(area, _)| area.holds(mouse)) {
             return Some(Press::Pick(choice));
         }
-        self.buttons.iter().find(|(area, ..)| area.holds(mouse)).map(|(.., button)| button.press.clone())
+        self.buttons
+            .iter()
+            .find(|(area, ..)| area.holds(mouse))
+            .map(|(.., button)| button.press.clone())
     }
 
     pub fn is_selecting(&self) -> bool {
@@ -827,7 +1215,10 @@ impl Card {
     }
 
     fn in_field(&self, area: Area, x: f32, y: f32) -> (i32, i32) {
-        (((x - area.x - 14.0) * self.scale) as i32, ((y - area.y - 11.0) * self.scale) as i32)
+        (
+            ((x - area.x - 14.0) * self.scale) as i32,
+            ((y - area.y - 11.0) * self.scale) as i32,
+        )
     }
 
     pub fn scrolled(&mut self, by: f32) {
@@ -856,7 +1247,8 @@ impl Card {
     }
 
     pub fn select_all(&mut self) {
-        self.input.set_selection(Selection::Normal(Cursor::new(0, 0)));
+        self.input
+            .set_selection(Selection::Normal(Cursor::new(0, 0)));
         self.act(Action::Motion(Motion::BufferEnd));
     }
 
@@ -864,7 +1256,8 @@ impl Card {
         if !selecting {
             self.input.set_selection(Selection::None);
         } else if self.input.selection() == Selection::None {
-            self.input.set_selection(Selection::Normal(self.input.cursor()));
+            self.input
+                .set_selection(Selection::Normal(self.input.cursor()));
         }
         self.act(Action::Motion(motion));
     }
@@ -883,13 +1276,18 @@ impl Detail {
     fn scroll_by(&mut self, by: f32) {
         let shown = self.full.min(TALLEST_DETAIL);
         let most = shown - DETAIL_LINE;
-        self.scroll = (self.scroll + by.clamp(-most.max(0.0), most.max(0.0))).clamp(0.0, self.full - shown);
+        self.scroll =
+            (self.scroll + by.clamp(-most.max(0.0), most.max(0.0))).clamp(0.0, self.full - shown);
         self.seen_to_end |= self.rows_below() == 0;
     }
 
     fn rows_below(&self) -> usize {
         let bottom = self.scroll + self.full.min(TALLEST_DETAIL) + 1.0;
-        self.rows.iter().rev().take_while(|row| row.top + row.height > bottom).count()
+        self.rows
+            .iter()
+            .rev()
+            .take_while(|row| row.top + row.height > bottom)
+            .count()
     }
 }
 
@@ -918,7 +1316,13 @@ fn paint_of([r, g, b, a]: [u8; 4]) -> Paint<'static> {
 
 fn fill_round(canvas: &mut PixmapMut, area: Area, radius: f32, color: [u8; 4], scale: f32) {
     if let Some(path) = rounded(area.x, area.y, area.w, area.h, radius.min(area.h / 2.0)) {
-        canvas.fill_path(&path, &paint_of(color), FillRule::Winding, Transform::from_scale(scale, scale), None);
+        canvas.fill_path(
+            &path,
+            &paint_of(color),
+            FillRule::Winding,
+            Transform::from_scale(scale, scale),
+            None,
+        );
     }
 }
 
@@ -945,7 +1349,14 @@ pub fn draw_background(canvas: &mut PixmapMut, color: [u8; 4], edge: Color, scal
     }
 }
 
-fn draw_background_part(canvas: &mut PixmapMut, color: [u8; 4], edge: Color, scale: f32, from: u32, height: u32) {
+fn draw_background_part(
+    canvas: &mut PixmapMut,
+    color: [u8; 4],
+    edge: Color,
+    scale: f32,
+    from: u32,
+    height: u32,
+) {
     let (width, height, up) = (canvas.width() as f32, height as f32, -(from as f32));
     if let Some(path) = rounded(0.0, 0.0, width / scale, height / scale, CORNER) {
         let place = Transform::from_scale(scale, scale).post_translate(0.0, up);
@@ -953,9 +1364,24 @@ fn draw_background_part(canvas: &mut PixmapMut, color: [u8; 4], edge: Color, sca
     }
     // In whole pixels, so the line stays sharp at any screen scaling.
     let line = scale.round().max(1.0);
-    if let Some(path) = rounded(line / 2.0, line / 2.0, width - line, height - line, CORNER * scale - line / 2.0) {
-        let stroke = Stroke { width: line, ..Stroke::default() };
-        canvas.stroke_path(&path, &paint_of(edge.as_rgba()), &stroke, Transform::from_translate(0.0, up), None);
+    if let Some(path) = rounded(
+        line / 2.0,
+        line / 2.0,
+        width - line,
+        height - line,
+        CORNER * scale - line / 2.0,
+    ) {
+        let stroke = Stroke {
+            width: line,
+            ..Stroke::default()
+        };
+        canvas.stroke_path(
+            &path,
+            &paint_of(edge.as_rgba()),
+            &stroke,
+            Transform::from_translate(0.0, up),
+            None,
+        );
     }
 }
 
@@ -963,13 +1389,35 @@ fn draw_scroll_bar(canvas: &mut PixmapMut, area: Area, x: f32, scroll: f32, full
     if full > area.h + 1.0 {
         let height = (area.h / full * area.h).max(18.0);
         let y = area.y + scroll / (full - area.h) * (area.h - height);
-        fill_round(canvas, Area { x, y, w: 4.0, h: height }, 2.0, BUTTON_HOVER, scale);
+        fill_round(
+            canvas,
+            Area {
+                x,
+                y,
+                w: 4.0,
+                h: height,
+            },
+            2.0,
+            BUTTON_HOVER,
+            scale,
+        );
     }
 }
 
 fn draw_tick(canvas: &mut PixmapMut, area: Area, ticked: bool, scale: f32) {
-    let inside = Area { x: area.x + 1.5, y: area.y + 1.5, w: area.w - 3.0, h: area.h - 3.0 };
-    fill_round(canvas, area, 5.0, if ticked { LIGHT } else { QUIET_LINE }, scale);
+    let inside = Area {
+        x: area.x + 1.5,
+        y: area.y + 1.5,
+        w: area.w - 3.0,
+        h: area.h - 3.0,
+    };
+    fill_round(
+        canvas,
+        area,
+        5.0,
+        if ticked { LIGHT } else { QUIET_LINE },
+        scale,
+    );
     if !ticked {
         fill_round(canvas, inside, 3.5, OPTION, scale);
         return;
@@ -979,8 +1427,19 @@ fn draw_tick(canvas: &mut PixmapMut, area: Area, ticked: bool, scale: f32) {
     path.line_to(area.x + 7.5, area.y + 11.8);
     path.line_to(area.x + 12.8, area.y + 5.6);
     if let Some(path) = path.finish() {
-        let stroke = Stroke { width: 2.0, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Stroke::default() };
-        canvas.stroke_path(&path, &paint_of([23, 20, 29, 255]), &stroke, Transform::from_scale(scale, scale), None);
+        let stroke = Stroke {
+            width: 2.0,
+            line_cap: LineCap::Round,
+            line_join: LineJoin::Round,
+            ..Stroke::default()
+        };
+        canvas.stroke_path(
+            &path,
+            &paint_of([23, 20, 29, 255]),
+            &stroke,
+            Transform::from_scale(scale, scale),
+            None,
+        );
     }
 }
 
@@ -1004,8 +1463,18 @@ fn draw_cross(canvas: &mut PixmapMut, area: Area, scale: f32) {
 
 fn draw_control(canvas: &mut PixmapMut, path: PathBuilder, scale: f32) {
     if let Some(path) = path.finish() {
-        let stroke = Stroke { width: 1.8, line_cap: LineCap::Round, ..Stroke::default() };
-        canvas.stroke_path(&path, &paint_of([168, 161, 178, 255]), &stroke, Transform::from_scale(scale, scale), None);
+        let stroke = Stroke {
+            width: 1.8,
+            line_cap: LineCap::Round,
+            ..Stroke::default()
+        };
+        canvas.stroke_path(
+            &path,
+            &paint_of([168, 161, 178, 255]),
+            &stroke,
+            Transform::from_scale(scale, scale),
+            None,
+        );
     }
 }
 
@@ -1025,8 +1494,15 @@ mod tests {
 
     #[test]
     fn grows_with_its_words_but_stops_at_a_limit() {
-        let short = card_with(Content { answer: "441".into(), ..Content::default() }).height;
-        let mut long = card_with(Content { answer: "Many words here. ".repeat(400), ..Content::default() });
+        let short = card_with(Content {
+            answer: "441".into(),
+            ..Content::default()
+        })
+        .height;
+        let mut long = card_with(Content {
+            answer: "Many words here. ".repeat(400),
+            ..Content::default()
+        });
         assert!(short < 120.0);
         assert!(long.height > TALLEST_TALK && long.height < TALLEST_TALK + 80.0);
         long.scrolled(99999.0);
@@ -1036,7 +1512,11 @@ mod tests {
 
     #[test]
     fn earlier_messages_are_above_the_current_question() {
-        let said = |n: usize| (0..n).map(|i| (format!("Question {i}"), "Some words. ".repeat(20))).collect::<Vec<_>>();
+        let said = |n: usize| {
+            (0..n)
+                .map(|i| (format!("Question {i}"), "Some words. ".repeat(20)))
+                .collect::<Vec<_>>()
+        };
         let content = |n: usize, answer: &str| Content {
             past: Rc::new(said(n)),
             asked: "Now?".into(),
@@ -1048,11 +1528,19 @@ mod tests {
         card.content = content(9, "Yes.");
         card.lay_out(1.0);
         let (area, full) = card.talk.unwrap();
-        assert_eq!((area.h, card.scroll), (TALLEST_TALK, full - TALLEST_TALK), "the newest is seen");
+        assert_eq!(
+            (area.h, card.scroll),
+            (TALLEST_TALK, full - TALLEST_TALK),
+            "the newest is seen"
+        );
         assert_eq!(card.past.said.len(), 18);
         card.content = content(9, &"Long answer. ".repeat(400));
         card.lay_out(1.0);
-        assert_eq!(card.scroll, card.asked.as_ref().unwrap().bubble.y, "a long answer starts with its question");
+        assert_eq!(
+            card.scroll,
+            card.asked.as_ref().unwrap().bubble.y,
+            "a long answer starts with its question"
+        );
         card.scrolled(-99999.0);
         card.content.answer.push_str("more");
         card.lay_out(1.0);
@@ -1060,7 +1548,10 @@ mod tests {
         card.scroll_to_top();
         card.lay_out(1.0);
         assert!(card.scroll > 0.0);
-        card.content = Content { answer: "New".into(), ..Content::default() };
+        card.content = Content {
+            answer: "New".into(),
+            ..Content::default()
+        };
         card.lay_out(1.0);
         assert!(card.height < 120.0 && card.scroll == 0.0);
     }
@@ -1068,14 +1559,20 @@ mod tests {
     #[test]
     #[ignore]
     fn speed_of_the_card() {
-        let paragraph = "Rain **softens** the edges of the day, and `drips` from every leaf in the garden. ".repeat(4);
+        let paragraph =
+            "Rain **softens** the edges of the day, and `drips` from every leaf in the garden. "
+                .repeat(4);
         for (name, answer) in [
             ("empty box", String::new()),
             ("short answer", "It is 42.".to_owned()),
             ("300 words", vec![paragraph.clone(); 5].join("\n\n")),
             ("2000 words", vec![paragraph.clone(); 33].join("\n\n")),
         ] {
-            let mut card = card_with(Content { answer, typing: true, ..Content::default() });
+            let mut card = card_with(Content {
+                answer,
+                typing: true,
+                ..Content::default()
+            });
             card.insert("typed");
             crate::tests::speed(&format!("card laid out, {name}"), 60, || {
                 card.lay_out(1.0);
@@ -1095,7 +1592,10 @@ mod tests {
 
     #[test]
     fn typing_deleting_and_selecting() {
-        let mut card = card_with(Content { typing: true, ..Content::default() });
+        let mut card = card_with(Content {
+            typing: true,
+            ..Content::default()
+        });
         card.insert("hello big world");
         card.delete_word();
         assert_eq!(card.typed(), "hello big");
@@ -1109,7 +1609,10 @@ mod tests {
 
     #[test]
     fn clicking_a_button_reports_it() {
-        let mut card = card_with(Content { buttons: vec![Button::new("Yes", Press::Yes)], ..Content::default() });
+        let mut card = card_with(Content {
+            buttons: vec![Button::new("Yes", Press::Yes)],
+            ..Content::default()
+        });
         let area = card.buttons[0].0;
         card.mouse_moved(Some((area.x + 4.0, area.y + 4.0)));
         assert_eq!(card.mouse_down(), Some(Press::Yes));
@@ -1118,7 +1621,9 @@ mod tests {
     }
 
     fn long_command() -> Vec<Line> {
-        (0..40).map(|i| Line::new(&format!("rm old-file-{i}"), Shade::Plain)).collect()
+        (0..40)
+            .map(|i| Line::new(&format!("rm old-file-{i}"), Shade::Plain))
+            .collect()
     }
 
     #[test]
@@ -1126,16 +1631,25 @@ mod tests {
         let lines = long_command();
         let mut card = Card::new();
         assert!(!card.has_shown_all(&lines), "not on the card yet");
-        card = card_with(Content { detail: lines.clone(), ..Content::default() });
+        card = card_with(Content {
+            detail: lines.clone(),
+            ..Content::default()
+        });
         assert!(card.has_more_detail() && !card.has_shown_all(&lines));
         card.scrolled(99999.0);
-        assert!(!card.has_shown_all(&lines), "one move cannot jump over lines");
+        assert!(
+            !card.has_shown_all(&lines),
+            "one move cannot jump over lines"
+        );
         for _ in 0..5 {
             card.scrolled(300.0);
         }
         assert!(card.has_shown_all(&lines));
         card.scrolled(-300.0);
-        assert!(card.has_shown_all(&lines), "scrolling back up does not lock it again");
+        assert!(
+            card.has_shown_all(&lines),
+            "scrolling back up does not lock it again"
+        );
         let other = plain_lines("rm something-else");
         assert!(!card.has_shown_all(&other), "another command starts over");
     }
@@ -1143,12 +1657,22 @@ mod tests {
     #[test]
     fn a_short_command_needs_no_scrolling() {
         let lines = plain_lines("ls");
-        assert!(card_with(Content { detail: lines.clone(), ..Content::default() }).has_shown_all(&lines));
+        assert!(
+            card_with(Content {
+                detail: lines.clone(),
+                ..Content::default()
+            })
+            .has_shown_all(&lines)
+        );
     }
 
     #[test]
     fn clicking_the_dash_folds_it() {
-        let mut card = card_with(Content { asked: "Hello".into(), can_fold: true, ..Content::default() });
+        let mut card = card_with(Content {
+            asked: "Hello".into(),
+            can_fold: true,
+            ..Content::default()
+        });
         let fold = card.fold.unwrap();
         card.mouse_moved(Some((fold.x + 15.0, fold.y + 15.0)));
         assert_eq!(card.mouse_down(), Some(Press::Fold));
@@ -1156,8 +1680,16 @@ mod tests {
 
     #[test]
     fn clicking_a_choice_picks_it() {
-        let option = |label: &str| Opt { label: label.into(), about: "Why".into(), mark: Mark::Dot, lit: false };
-        let mut card = card_with(Content { options: vec![option("A"), option("B")], ..Content::default() });
+        let option = |label: &str| Opt {
+            label: label.into(),
+            about: "Why".into(),
+            mark: Mark::Dot,
+            lit: false,
+        };
+        let mut card = card_with(Content {
+            options: vec![option("A"), option("B")],
+            ..Content::default()
+        });
         let area = card.options[1].0;
         card.mouse_moved(Some((area.x + 200.0, area.y + 20.0)));
         assert!(card.over_button());
@@ -1167,12 +1699,32 @@ mod tests {
     /// `CARD_SHEET=/some/file.png cargo test --release draws_every_card` saves a picture to check by eye.
     #[test]
     fn draws_every_card() {
-        let yes = || Button { main: true, ..Button::new("Yes", Press::Yes) };
+        let yes = || Button {
+            main: true,
+            ..Button::new("Yes", Press::Yes)
+        };
         let no = || Button::new("No", Press::No);
-        let option = |label: &str, about: &str, mark, lit| Opt { label: label.into(), about: about.into(), mark, lit };
-        let enter = |label: &str| Button { key: "Enter", main: true, ..Button::new(label, Press::Confirm) };
-        let empty = Content { typing: true, ..Content::default() };
-        let row = |label: &str, state, shade| Row { number: 1, label: label.into(), state, shade };
+        let option = |label: &str, about: &str, mark, lit| Opt {
+            label: label.into(),
+            about: about.into(),
+            mark,
+            lit,
+        };
+        let enter = |label: &str| Button {
+            key: "Enter",
+            main: true,
+            ..Button::new(label, Press::Confirm)
+        };
+        let empty = Content {
+            typing: true,
+            ..Content::default()
+        };
+        let row = |label: &str, state, shade| Row {
+            number: 1,
+            label: label.into(),
+            state,
+            shade,
+        };
         let cards = [
             Content { buttons: vec![Button::new("Open in terminal", Press::OpenTerminal)], ..empty.clone() },
             Content {
@@ -1301,8 +1853,16 @@ mod tests {
                 ..Content::default()
             },
         ];
-        let steps = [Step::Assistant, Step::Owner, Step::Listening, Step::Mode, Step::Done];
-        let cards = cards.into_iter().chain(steps.map(|step| at(step).content("Assistant")));
+        let steps = [
+            Step::Assistant,
+            Step::Owner,
+            Step::Listening,
+            Step::Mode,
+            Step::Done,
+        ];
+        let cards = cards
+            .into_iter()
+            .chain(steps.map(|step| at(step).content("Assistant")));
         let scale = 1.5;
         let width = (WIDTH * scale) as u32 + 24;
         let mut sheet = Pixmap::new(width * 3 + 24, 4200).unwrap();
@@ -1310,16 +1870,27 @@ mod tests {
         let mut bottoms = [24; 3];
         for (i, content) in cards.enumerate() {
             let mut card = Card::new();
-            card.content = Content { can_fold: content.headline != "Done", ..content };
+            card.content = Content {
+                can_fold: content.headline != "Done",
+                ..content
+            };
             card.has_keyboard = true;
             if i == 2 {
                 card.insert("what about a free trial?");
             }
             let height = card.lay_out(scale);
-            let mut one = Pixmap::new((WIDTH * scale) as u32, (height as f32 * scale) as u32).unwrap();
+            let mut one =
+                Pixmap::new((WIDTH * scale) as u32, (height as f32 * scale) as u32).unwrap();
             card.draw(&mut one.as_mut());
             let (x, y) = (24 + (i % 3) as i32 * width as i32, bottoms[i % 3]);
-            sheet.as_mut().draw_pixmap(x, y, one.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+            sheet.as_mut().draw_pixmap(
+                x,
+                y,
+                one.as_ref(),
+                &PixmapPaint::default(),
+                Transform::identity(),
+                None,
+            );
             bottoms[i % 3] += one.height() as i32 + 24;
         }
         if let Ok(path) = std::env::var("CARD_SHEET") {

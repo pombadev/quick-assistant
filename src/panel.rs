@@ -36,10 +36,26 @@ pub struct Quiet;
 pub struct ScaleOf(WlSurface);
 
 impl Dispatch2<WpViewporter, App> for Quiet {
-    fn event(&self, _: &mut App, _: &WpViewporter, _: wp_viewporter::Event, _: &Connection, _: &QueueHandle<App>) {}
+    fn event(
+        &self,
+        _: &mut App,
+        _: &WpViewporter,
+        _: wp_viewporter::Event,
+        _: &Connection,
+        _: &QueueHandle<App>,
+    ) {
+    }
 }
 impl Dispatch2<WpViewport, App> for Quiet {
-    fn event(&self, _: &mut App, _: &WpViewport, _: wp_viewport::Event, _: &Connection, _: &QueueHandle<App>) {}
+    fn event(
+        &self,
+        _: &mut App,
+        _: &WpViewport,
+        _: wp_viewport::Event,
+        _: &Connection,
+        _: &QueueHandle<App>,
+    ) {
+    }
 }
 impl Dispatch2<WpFractionalScaleManagerV1, App> for Quiet {
     fn event(
@@ -77,10 +93,13 @@ pub struct Screen {
 
 impl Screen {
     pub fn new(globals: &GlobalList, qh: &QueueHandle<App>) -> Result<Self, String> {
-        let missing = |what: &str| format!("This desktop does not offer {what}, which the assistant needs to float.");
+        let missing = |what: &str| {
+            format!("This desktop does not offer {what}, which the assistant needs to float.")
+        };
         Ok(Self {
             compositor: CompositorState::bind(globals, qh).map_err(|_| missing("windows"))?,
-            layers: LayerShell::bind(globals, qh).map_err(|_| missing("floating windows (layer shell)"))?,
+            layers: LayerShell::bind(globals, qh)
+                .map_err(|_| missing("floating windows (layer shell)"))?,
             shm: Shm::bind(globals, qh).map_err(|_| missing("shared memory"))?,
             viewporter: globals.bind(qh, 1..=1, Quiet).ok(),
             scales: globals.bind(qh, 1..=1, Quiet).ok(),
@@ -129,13 +148,22 @@ impl Panel {
         touch: &Touch,
     ) -> Option<Self> {
         let surface = screen.compositor.create_surface(qh);
-        let viewport = screen.viewporter.as_ref().map(|v| v.get_viewport(&surface, qh, Quiet));
+        let viewport = screen
+            .viewporter
+            .as_ref()
+            .map(|v| v.get_viewport(&surface, qh, Quiet));
         let fraction = viewport
             .is_some()
             .then_some(screen.scales.as_ref())
             .flatten()
             .map(|s| s.get_fractional_scale(&surface, qh, ScaleOf(surface.clone())));
-        let layer = screen.layers.create_layer_surface(qh, surface, Layer::Overlay, Some("quick-assistant"), output);
+        let layer = screen.layers.create_layer_surface(
+            qh,
+            surface,
+            Layer::Overlay,
+            Some("quick-assistant"),
+            output,
+        );
         layer.set_exclusive_zone(-1);
         layer.set_keyboard_interactivity(keyboard);
         let pool = SlotPool::new((size.0 * size.1 * 4) as usize, &screen.shm).ok()?;
@@ -164,7 +192,9 @@ impl Panel {
         if let Touch::Everywhere = touch {
             return surface.set_input_region(None);
         }
-        let Ok(region) = Region::new(&screen.compositor) else { return };
+        let Ok(region) = Region::new(&screen.compositor) else {
+            return;
+        };
         if let Touch::Only(left, top, width, height) = *touch {
             region.add(left, top, width, height);
         }
@@ -177,7 +207,8 @@ impl Panel {
         self.layer.set_anchor(spot.anchor);
         self.layer.set_margin(top, right, bottom, left);
         let hangs = spot.anchor.contains(Anchor::TOP);
-        self.corner.set((left as f32, if hangs { top } else { bottom } as f32, hangs));
+        self.corner
+            .set((left as f32, if hangs { top } else { bottom } as f32, hangs));
     }
 
     pub fn move_to(&self, spot: &Spot) {
@@ -192,7 +223,14 @@ impl Panel {
     /// Its top left corner on a screen of this size.
     pub fn corner_on(&self, screen: (f32, f32)) -> (f32, f32) {
         let (left, away, hangs) = self.corner.get();
-        (left, if hangs { away } else { screen.1 - away - self.height() })
+        (
+            left,
+            if hangs {
+                away
+            } else {
+                screen.1 - away - self.height()
+            },
+        )
     }
 
     pub fn height(&self) -> f32 {
@@ -207,7 +245,8 @@ impl Panel {
     }
 
     pub fn share_keyboard(&self) {
-        self.layer.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
+        self.layer
+            .set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
         self.layer.commit();
     }
 
@@ -218,7 +257,8 @@ impl Panel {
     }
 
     pub fn refuse_keyboard(&self) {
-        self.layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+        self.layer
+            .set_keyboard_interactivity(KeyboardInteractivity::None);
         self.layer.commit();
     }
 
@@ -233,19 +273,28 @@ impl Panel {
     pub fn show(&mut self, qh: &QueueHandle<App>, draw: impl FnOnce(&mut PixmapMut, f32)) {
         let width = (self.size.0 as f32 * self.scale).round() as i32;
         let height = (self.size.1 as f32 * self.scale).round() as i32;
-        self.buffers.retain(|b| b.height() == height && b.stride() == width * 4);
-        let free = self.buffers.iter().position(|b| b.canvas(&mut self.pool).is_some());
+        self.buffers
+            .retain(|b| b.height() == height && b.stride() == width * 4);
+        let free = self
+            .buffers
+            .iter()
+            .position(|b| b.canvas(&mut self.pool).is_some());
         let at = match free {
             Some(at) => at,
             None => {
-                let Ok((buffer, _)) = self.pool.create_buffer(width, height, width * 4, Format::Argb8888) else {
+                let Ok((buffer, _)) =
+                    self.pool
+                        .create_buffer(width, height, width * 4, Format::Argb8888)
+                else {
                     return;
                 };
                 self.buffers.push(buffer);
                 self.buffers.len() - 1
             }
         };
-        let Some(bytes) = self.buffers[at].canvas(&mut self.pool) else { return };
+        let Some(bytes) = self.buffers[at].canvas(&mut self.pool) else {
+            return;
+        };
         if let Some(mut canvas) = PixmapMut::from_bytes(bytes, width as u32, height as u32) {
             canvas.fill(Color::TRANSPARENT);
             draw(&mut canvas, self.scale);

@@ -1,5 +1,6 @@
 use cosmic_text::{
-    Attrs, Buffer, Color, Family, FontSystem, Metrics, Shaping, SwashCache, SwashContent, SwashImage, Weight, Wrap,
+    Attrs, Buffer, Color, Family, FontSystem, Metrics, Shaping, SwashCache, SwashContent,
+    SwashImage, Weight, Wrap,
 };
 use tiny_skia::PixmapMut;
 
@@ -22,18 +23,29 @@ pub struct Writer {
 
 impl Writer {
     pub fn new() -> Self {
-        let mut writer = Self { fonts: FontSystem::new(), cache: SwashCache::new(), family: None };
+        let mut writer = Self {
+            fonts: FontSystem::new(),
+            cache: SwashCache::new(),
+            family: None,
+        };
         writer.family = writer.first_installed(&PREFERRED_FONTS);
         writer
     }
 
     pub fn first_installed(&self, names: &[&'static str]) -> Option<&'static str> {
-        let has = |name: &&str| self.fonts.db().faces().any(|face| face.families.iter().any(|(family, _)| family == name));
+        let has = |name: &&str| {
+            self.fonts
+                .db()
+                .faces()
+                .any(|face| face.families.iter().any(|(family, _)| family == name))
+        };
         names.iter().copied().find(has)
     }
 
     pub fn attrs(&self, weight: u16) -> Attrs<'static> {
-        Attrs::new().family(self.family.map_or(Family::SansSerif, Family::Name)).weight(Weight(weight))
+        Attrs::new()
+            .family(self.family.map_or(Family::SansSerif, Family::Name))
+            .weight(Weight(weight))
     }
 
     pub fn lay_out(&mut self, pieces: &Pieces, size: f32, weight: u16, width: f32) -> Buffer {
@@ -63,7 +75,8 @@ impl Writer {
             (text.as_str(), attrs)
         });
         buffer.set_rich_text(spans, &normal, Shaping::Advanced, None);
-        let is_alike = |old: &Buffer| old.metrics() == buffer.metrics() && old.size() == buffer.size();
+        let is_alike =
+            |old: &Buffer| old.metrics() == buffer.metrics() && old.size() == buffer.size();
         if let Some(earlier) = earlier.filter(is_alike) {
             for (line, finished) in buffer.lines.iter_mut().zip(earlier.lines) {
                 if line.text() == finished.text() && line.attrs_list() == finished.attrs_list() {
@@ -77,7 +90,9 @@ impl Writer {
 }
 
 pub fn size_of(buffer: &Buffer) -> (f32, f32) {
-    buffer.layout_runs().fold((0.0, 0.0), |(w, _), run| (f32::max(w, run.line_w), run.line_top + run.line_height))
+    buffer.layout_runs().fold((0.0, 0.0), |(w, _), run| {
+        (f32::max(w, run.line_w), run.line_top + run.line_height)
+    })
 }
 
 /// Only rows between `top` and `bottom` are touched, so scrolled text stays inside its box.
@@ -88,18 +103,28 @@ pub struct Window {
     pub bottom: f32,
 }
 
-pub fn paint(canvas: &mut PixmapMut, window: &Window, x: i32, y: i32, w: u32, h: u32, color: Color) {
+pub fn paint(
+    canvas: &mut PixmapMut,
+    window: &Window,
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
+    color: Color,
+) {
     let (width, height) = (canvas.width() as i32, canvas.height() as i32);
     let left = window.x as i32 + x;
     let top = window.y as i32 + y;
-    let rows = top.max(window.top as i32).max(0)..(top + h as i32).min(window.bottom as i32).min(height);
+    let rows =
+        top.max(window.top as i32).max(0)..(top + h as i32).min(window.bottom as i32).min(height);
     let columns = left.max(0)..(left + w as i32).min(width);
     let [r, g, b, a] = color.as_rgba();
     let pixels = canvas.data_mut();
     if a == 255 && !columns.is_empty() {
         for row in rows {
             let from = (row * width) as usize;
-            let row = &mut pixels[(from + columns.start as usize) * 4..(from + columns.end as usize) * 4];
+            let row =
+                &mut pixels[(from + columns.start as usize) * 4..(from + columns.end as usize) * 4];
             row.as_chunks_mut::<4>().0.fill([r, g, b, 255]);
         }
         return;
@@ -112,7 +137,13 @@ pub fn paint(canvas: &mut PixmapMut, window: &Window, x: i32, y: i32, w: u32, h:
     }
 }
 
-pub fn write(canvas: &mut PixmapMut, writer: &mut Writer, buffer: &mut Buffer, window: &Window, color: Color) {
+pub fn write(
+    canvas: &mut PixmapMut,
+    writer: &mut Writer,
+    buffer: &mut Buffer,
+    window: &Window,
+    color: Color,
+) {
     buffer.shape_until_scroll(&mut writer.fonts, false);
     for run in buffer.layout_runs() {
         // Letters may reach a little out of their own line.
@@ -132,7 +163,14 @@ pub fn write(canvas: &mut PixmapMut, writer: &mut Writer, buffer: &mut Buffer, w
     }
 }
 
-fn stamp(canvas: &mut PixmapMut, window: &Window, image: &SwashImage, x: i32, y: i32, color: Color) {
+fn stamp(
+    canvas: &mut PixmapMut,
+    window: &Window,
+    image: &SwashImage,
+    x: i32,
+    y: i32,
+    color: Color,
+) {
     let (x, y) = (x + image.placement.left, y - image.placement.top);
     let (across, down) = (image.placement.width as i32, image.placement.height as i32);
     if image.content != SwashContent::Mask {
@@ -144,7 +182,8 @@ fn stamp(canvas: &mut PixmapMut, window: &Window, image: &SwashImage, x: i32, y:
     }
     let (width, height) = (canvas.width() as i32, canvas.height() as i32);
     let (left, top) = (window.x as i32 + x, window.y as i32 + y);
-    let rows = top.max(window.top as i32).max(0)..(top + down).min(window.bottom as i32).min(height);
+    let rows =
+        top.max(window.top as i32).max(0)..(top + down).min(window.bottom as i32).min(height);
     let columns = left.max(0)..(left + across).min(width);
     if columns.is_empty() {
         return;
@@ -164,14 +203,19 @@ fn stamp(canvas: &mut PixmapMut, window: &Window, image: &SwashImage, x: i32, y:
 
 fn blend(under: [u8; 4], ink: [u8; 4], alpha: u8) -> [u8; 4] {
     let alpha = u32::from(alpha);
-    let mix = |i: usize| ((u32::from(ink[i]) * alpha + u32::from(under[i]) * (255 - alpha) + 127) / 255) as u8;
+    let mix = |i: usize| {
+        ((u32::from(ink[i]) * alpha + u32::from(under[i]) * (255 - alpha) + 127) / 255) as u8
+    };
     [mix(0), mix(1), mix(2), mix(3)]
 }
 
 /// The first line without the marks for bold and the like.
 pub fn first_line(text: &str) -> String {
     let line = text.trim().lines().next().unwrap_or_default().to_owned();
-    read_marks(&line).into_iter().map(|(words, _)| words).collect()
+    read_marks(&line)
+        .into_iter()
+        .map(|(words, _)| words)
+        .collect()
 }
 
 pub fn read_marks(markdown: &str) -> Pieces {
@@ -189,7 +233,10 @@ pub fn read_marks(markdown: &str) -> Pieces {
         let indent = &line[..line.len() - line.trim_start().len()];
         let body = line.trim_start();
         if let Some(heading) = body.strip_prefix('#') {
-            pieces.push((heading.trim_start_matches('#').trim().to_owned(), Look::Strong));
+            pieces.push((
+                heading.trim_start_matches('#').trim().to_owned(),
+                Look::Strong,
+            ));
         } else if let Some(item) = body.strip_prefix("- ").or(body.strip_prefix("* ")) {
             pieces.push((format!("{indent}•  "), Look::Normal));
             read_line(item, &mut pieces);
@@ -219,7 +266,9 @@ fn read_line(line: &str, pieces: &mut Pieces) {
                 (end > inside).then_some((start, inside, end, end + mark.len(), look))
             })
             .min_by_key(|found| found.0);
-        let Some((start, inside, end, after, look)) = next else { break };
+        let Some((start, inside, end, after, look)) = next else {
+            break;
+        };
         pieces.push((without_link(&rest[..start]), Look::Normal));
         pieces.push((rest[inside..end].to_owned(), look));
         rest = &rest[after..];
@@ -231,7 +280,10 @@ fn without_link(text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
     while let Some(middle) = rest.find("](") {
-        let (Some(open), Some(close)) = (rest[..middle].rfind('['), rest[middle..].find(')')) else { break };
+        let (Some(open), Some(close)) = (rest[..middle].rfind('['), rest[middle..].find(')'))
+        else {
+            break;
+        };
         out.push_str(&rest[..open]);
         out.push_str(&rest[open + 1..middle]);
         rest = &rest[middle + close + 1..];
@@ -271,6 +323,9 @@ mod tests {
 
     #[test]
     fn links_show_only_their_words() {
-        assert_eq!(without_link("see [the page](https://a.b) now"), "see the page now");
+        assert_eq!(
+            without_link("see [the page](https://a.b) now"),
+            "see the page now"
+        );
     }
 }

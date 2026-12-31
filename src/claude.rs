@@ -1,4 +1,4 @@
-use crate::ai::{Ai, RunningAi, Reply, said_instead};
+use crate::ai::{Ai, Reply, RunningAi, said_instead};
 use crate::asking::{Ask, Question};
 use crate::changes::{Before, compare, file_name, file_now, path_line, plain_lines};
 use crate::settings::Settings;
@@ -55,11 +55,36 @@ impl Claude {
         std::fs::create_dir_all(pictures)?;
         let mut command = Command::new("claude");
         command
-            .args(["-p", "--input-format", "stream-json", "--output-format", "stream-json"])
-            .args(["--verbose", "--include-partial-messages", "--permission-prompt-tool", "stdio"])
-            .args(["--permission-mode", "default", "--model", "sonnet", "--effort", "low"])
+            .args([
+                "-p",
+                "--input-format",
+                "stream-json",
+                "--output-format",
+                "stream-json",
+            ])
+            .args([
+                "--verbose",
+                "--include-partial-messages",
+                "--permission-prompt-tool",
+                "stdio",
+            ])
+            .args([
+                "--permission-mode",
+                "default",
+                "--model",
+                "sonnet",
+                "--effort",
+                "low",
+            ])
             .args(["--setting-sources", "", "--strict-mcp-config", "--chrome"])
-            .args(["--append-system-prompt", &format!("{INSTRUCTIONS}{ABOUT_CHROME}{}{}", settings.for_ai(), notes::for_ai())])
+            .args([
+                "--append-system-prompt",
+                &format!(
+                    "{INSTRUCTIONS}{ABOUT_CHROME}{}{}",
+                    settings.for_ai(),
+                    notes::for_ai()
+                ),
+            ])
             .arg("--add-dir")
             .arg(pictures)
             .arg("--allowedTools")
@@ -81,11 +106,17 @@ impl Claude {
         let stderr = child.stderr.take().expect("stderr is piped");
 
         let complaints = std::thread::spawn(move || {
-            BufReader::new(stderr).lines().map_while(Result::ok).last().unwrap_or_default()
+            BufReader::new(stderr)
+                .lines()
+                .map_while(Result::ok)
+                .last()
+                .unwrap_or_default()
         });
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                let Ok(message) = serde_json::from_str::<Value>(&line) else { continue };
+                let Ok(message) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
                 for reply in understand(&message) {
                     if events.send(Event::Ai(number, reply)).is_err() {
                         return;
@@ -95,7 +126,12 @@ impl Claude {
             let last_words = complaints.join().unwrap_or_default();
             let _ = events.send(Event::Ai(number, Reply::Gone(last_words)));
         });
-        Ok(Self { child, stdin, number, requests: 0 })
+        Ok(Self {
+            child,
+            stdin,
+            number,
+            requests: 0,
+        })
     }
 
     fn send(&mut self, message: Value) -> std::io::Result<()> {
@@ -131,11 +167,17 @@ impl RunningAi for Claude {
     }
 
     fn allow(&mut self, question: &Question) -> std::io::Result<()> {
-        self.answer(&question.id, json!({"behavior": "allow", "updatedInput": question.input}))
+        self.answer(
+            &question.id,
+            json!({"behavior": "allow", "updatedInput": question.input}),
+        )
     }
 
     fn refuse(&mut self, question: &Question, instead: Option<&str>) -> std::io::Result<()> {
-        self.refuse_because(question, &instead.map_or("The user said no.".to_owned(), said_instead))
+        self.refuse_because(
+            question,
+            &instead.map_or("The user said no.".to_owned(), said_instead),
+        )
     }
 
     fn refuse_because(&mut self, question: &Question, why: &str) -> std::io::Result<()> {
@@ -145,8 +187,14 @@ impl RunningAi for Claude {
     fn answer_all(&mut self, question: &Question, answers: &[String]) -> std::io::Result<()> {
         let mut input = question.input.clone();
         let asked = question.asks.iter().map(|ask| ask.text.clone());
-        input["answers"] = asked.zip(answers).map(|(asked, answer)| (asked, json!(answer))).collect();
-        self.answer(&question.id, json!({"behavior": "allow", "updatedInput": input}))
+        input["answers"] = asked
+            .zip(answers)
+            .map(|(asked, answer)| (asked, json!(answer)))
+            .collect();
+        self.answer(
+            &question.id,
+            json!({"behavior": "allow", "updatedInput": input}),
+        )
     }
 }
 
@@ -159,12 +207,18 @@ impl Drop for Claude {
 
 /// Whether this is one of the commands above and nothing more. Anything with a meaning to the shell counts as more.
 pub fn never_asks_for(command: &str) -> bool {
-    const HAS_A_MEANING_TO_THE_SHELL: [char; 18] =
-        ['$', '`', ';', '&', '|', '<', '>', '(', ')', '{', '}', '[', '*', '?', '~', '#', '!', '\\'];
-    let is_plain = !command.contains(HAS_A_MEANING_TO_THE_SHELL) && !command.contains(char::is_control);
-    let rules = NEVER_ASKS_FOR.iter().filter_map(|rule| rule.strip_prefix("Bash(")?.strip_suffix(')'));
+    const HAS_A_MEANING_TO_THE_SHELL: [char; 18] = [
+        '$', '`', ';', '&', '|', '<', '>', '(', ')', '{', '}', '[', '*', '?', '~', '#', '!', '\\',
+    ];
+    let is_plain =
+        !command.contains(HAS_A_MEANING_TO_THE_SHELL) && !command.contains(char::is_control);
+    let rules = NEVER_ASKS_FOR
+        .iter()
+        .filter_map(|rule| rule.strip_prefix("Bash(")?.strip_suffix(')'));
     let fits = |rule: &str| match rule.strip_suffix(":*") {
-        Some(start) => command.strip_prefix(start).is_some_and(|rest| rest.is_empty() || rest.starts_with(' ')),
+        Some(start) => command
+            .strip_prefix(start)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(' ')),
         None => command == rule,
     };
     is_plain && rules.into_iter().any(fits)
@@ -181,7 +235,9 @@ pub fn forget_outer_claude(command: &mut Command) {
 }
 
 pub fn path_with_this_program() -> std::ffi::OsString {
-    let here = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf));
+    let here = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
     let usual = std::env::var_os("PATH").unwrap_or_default();
     std::env::join_paths(here.into_iter().chain(std::env::split_paths(&usual))).unwrap_or(usual)
 }
@@ -193,7 +249,9 @@ fn text(value: &Value) -> String {
 fn understand(message: &Value) -> Vec<Reply> {
     match message["type"].as_str() {
         Some("system") if message["subtype"] == "init" => {
-            vec![Reply::Started { chat: text(&message["session_id"]) }]
+            vec![Reply::Started {
+                chat: text(&message["session_id"]),
+            }]
         }
         Some("stream_event") => match message["event"]["type"].as_str() {
             Some("message_start") => vec![Reply::NewMessage],
@@ -211,7 +269,11 @@ fn understand(message: &Value) -> Vec<Reply> {
             .collect(),
         Some("control_request") if message["request"]["subtype"] == "can_use_tool" => {
             let request = &message["request"];
-            vec![Reply::Asks(question(&text(&message["request_id"]), &text(&request["tool_name"]), &request["input"]))]
+            vec![Reply::Asks(question(
+                &text(&message["request_id"]),
+                &text(&request["tool_name"]),
+                &request["input"],
+            ))]
         }
         Some("control_cancel_request") => vec![Reply::NoLongerAsks(text(&message["request_id"]))],
         Some("result") => {
@@ -234,9 +296,16 @@ pub fn doing(tool: &str, input: &Value) -> String {
         "WebFetch" => "Reading a web page".into(),
         "Bash" if command.starts_with("quick-assistant look") => "Looking at your screen".into(),
         "Bash" if command.starts_with("quick-assistant point") => "Showing you where".into(),
-        "Bash" if command.starts_with("quick-assistant chats") => "Looking through old chats".into(),
-        "Bash" => input["description"].as_str().unwrap_or("Running a command").to_owned(),
-        "Read" if text(&input["file_path"]).ends_with("screen.png") => "Looking at your screen".into(),
+        "Bash" if command.starts_with("quick-assistant chats") => {
+            "Looking through old chats".into()
+        }
+        "Bash" => input["description"]
+            .as_str()
+            .unwrap_or("Running a command")
+            .to_owned(),
+        "Read" if text(&input["file_path"]).ends_with("screen.png") => {
+            "Looking at your screen".into()
+        }
         "Read" | "Glob" | "Grep" => "Looking through files".into(),
         "Edit" | "Write" => "Changing a file".into(),
         "AskUserQuestion" => "One question".into(),
@@ -256,7 +325,12 @@ pub fn question(id: &str, tool: &str, input: &Value) -> Question {
     };
     match tool {
         "AskUserQuestion" => {
-            question.asks = input["questions"].as_array().into_iter().flatten().map(Ask::read).collect();
+            question.asks = input["questions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(Ask::read)
+                .collect();
         }
         "Bash" => {
             let title = input["description"].as_str().unwrap_or("Run this command");
@@ -279,19 +353,25 @@ pub fn question(id: &str, tool: &str, input: &Value) -> Question {
         }
         _ if tool.starts_with(CHROME) => {
             question.title = "Use Chrome for this request?".into();
-            question.note = "Yes lasts until this request is done. Sending a file asks again.".into();
+            question.note =
+                "Yes lasts until this request is done. Sending a file asks again.".into();
             question.yes_covers_request = true;
             if let Some(url) = input["url"].as_str() {
                 question.detail = plain_lines(&format!("Open {url}"));
             }
         }
-        _ => question.detail = plain_lines(&serde_json::to_string_pretty(input).unwrap_or_default()),
+        _ => {
+            question.detail = plain_lines(&serde_json::to_string_pretty(input).unwrap_or_default())
+        }
     }
     question
 }
 
 fn show_file_change(question: &mut Question, tool: &str, input: &Value) {
-    let path = input["file_path"].as_str().or(input["notebook_path"].as_str()).unwrap_or_default();
+    let path = input["file_path"]
+        .as_str()
+        .or(input["notebook_path"].as_str())
+        .unwrap_or_default();
     let mut verb = "Change";
     let changes = match tool {
         "Edit" => {
@@ -309,7 +389,8 @@ fn show_file_change(question: &mut Question, tool: &str, input: &Value) {
                     compare("", &new)
                 }
                 Before::Unreadable => {
-                    question.note = "This replaces everything in it. I can't show what is there now.".into();
+                    question.note =
+                        "This replaces everything in it. I can't show what is there now.".into();
                     compare("", &new)
                 }
             }
@@ -318,7 +399,9 @@ fn show_file_change(question: &mut Question, tool: &str, input: &Value) {
             if input["edit_mode"] == "delete" {
                 question.note = "This deletes one part of the notebook.".into();
             } else if input["edit_mode"] != "insert" {
-                question.note = "This replaces one part of the notebook. I can't show what is there now.".into();
+                question.note =
+                    "This replaces one part of the notebook. I can't show what is there now."
+                        .into();
             }
             compare("", &text(&input["new_source"]))
         }
@@ -339,7 +422,9 @@ mod tests {
         let message = json!({"type": "control_request", "request_id": "7", "request": {
             "subtype": "can_use_tool", "tool_name": "Bash",
             "input": {"command": "pkexec pacman -S obs-studio", "description": "Install OBS."}}});
-        let Reply::Asks(question) = understand(&message).remove(0) else { panic!("not a question") };
+        let Reply::Asks(question) = understand(&message).remove(0) else {
+            panic!("not a question")
+        };
         assert_eq!(question.title, "Install OBS. Okay?");
         assert_eq!(question.detail, plain_lines("pkexec pacman -S obs-studio"));
         assert!(question.asks.is_empty());
@@ -350,9 +435,15 @@ mod tests {
         let message = json!({"type": "control_request", "request_id": "8", "request": {
             "subtype": "can_use_tool", "tool_name": "AskUserQuestion",
             "input": {"questions": [{"question": "Tea?", "options": [{"label": "Yes"}, {"label": "Later"}]}]}}});
-        let Reply::Asks(question) = understand(&message).remove(0) else { panic!("not a question") };
+        let Reply::Asks(question) = understand(&message).remove(0) else {
+            panic!("not a question")
+        };
         assert_eq!(question.asks[0].text, "Tea?");
-        let labels: Vec<&str> = question.asks[0].choices.iter().map(|choice| choice.label.as_str()).collect();
+        let labels: Vec<&str> = question.asks[0]
+            .choices
+            .iter()
+            .map(|choice| choice.label.as_str())
+            .collect();
         assert_eq!(labels, ["Yes", "Later"]);
     }
 
@@ -369,13 +460,22 @@ mod tests {
     fn a_file_change_shows_what_goes_and_what_comes() {
         let ask = |tool: &str, input: Value| question("1", tool, &input);
         let shown = |question: &Question| {
-            question.detail.iter().skip(1).map(|line| line.text.clone()).collect::<Vec<_>>()
+            question
+                .detail
+                .iter()
+                .skip(1)
+                .map(|line| line.text.clone())
+                .collect::<Vec<_>>()
         };
-        let edit = ask("Edit", json!({"file_path": "/x/wez.lua", "old_string": "size = 11", "new_string": "size = 13"}));
+        let edit = ask(
+            "Edit",
+            json!({"file_path": "/x/wez.lua", "old_string": "size = 11", "new_string": "size = 13"}),
+        );
         assert_eq!(edit.title, "Change wez.lua. Okay?");
         assert_eq!(shown(&edit), ["- size = 11", "+ size = 13"]);
 
-        let file = std::env::temp_dir().join(format!("quick-assistant-change-{}", std::process::id()));
+        let file =
+            std::env::temp_dir().join(format!("quick-assistant-change-{}", std::process::id()));
         let path = file.to_str().unwrap();
         let new = ask("Write", json!({"file_path": path, "content": "one\n"}));
         assert!(new.title.starts_with("Create ") && shown(&new) == ["+ one"]);
@@ -394,7 +494,12 @@ mod tests {
 
     #[test]
     fn only_harmless_commands_go_without_asking() {
-        for fine in ["quick-assistant look", "quick-assistant point 5 7", "quick-assistant chats 'tax form'", "pacman -Ss obs"] {
+        for fine in [
+            "quick-assistant look",
+            "quick-assistant point 5 7",
+            "quick-assistant chats 'tax form'",
+            "pacman -Ss obs",
+        ] {
             assert!(never_asks_for(fine), "{fine}");
         }
         for not_fine in [
@@ -415,6 +520,11 @@ mod tests {
     #[test]
     fn a_failed_turn_says_why() {
         let message = json!({"type": "result", "is_error": true, "result": "Limit reached"});
-        assert_eq!(understand(&message), [Reply::Finished { error: Some("Limit reached".into()) }]);
+        assert_eq!(
+            understand(&message),
+            [Reply::Finished {
+                error: Some("Limit reached".into())
+            }]
+        );
     }
 }

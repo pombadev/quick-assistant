@@ -1,5 +1,5 @@
 //! Talks to an AI through the Agent Client Protocol, which many of them share.
-use crate::ai::{Ai, RunningAi, Reply, said_instead};
+use crate::ai::{Ai, Reply, RunningAi, said_instead};
 use crate::asking::{Ask, Question};
 use crate::claude::{self, INSTRUCTIONS};
 use crate::settings::Settings;
@@ -7,12 +7,14 @@ use crate::{Event, notes};
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
-    CancelNotification, ClientCapabilities, ContentBlock, CreateElicitationRequest, CreateElicitationResponse,
-    ElicitationAcceptAction, ElicitationAction, ElicitationCapabilities, ElicitationContentValue,
-    ElicitationFormCapabilities, ErrorCode, Implementation, InitializeRequest, MessageId, NewSessionRequest,
-    PermissionOption, PermissionOptionKind, PromptRequest, PromptResponse, RequestPermissionOutcome,
-    RequestPermissionRequest, RequestPermissionResponse, ResumeSessionRequest, SelectedPermissionOutcome, SessionId,
-    SessionNotification, SessionUpdate, SetSessionConfigOptionRequest, SetSessionModeRequest, StopReason, TextContent,
+    CancelNotification, ClientCapabilities, ContentBlock, CreateElicitationRequest,
+    CreateElicitationResponse, ElicitationAcceptAction, ElicitationAction, ElicitationCapabilities,
+    ElicitationContentValue, ElicitationFormCapabilities, ErrorCode, Implementation,
+    InitializeRequest, MessageId, NewSessionRequest, PermissionOption, PermissionOptionKind,
+    PromptRequest, PromptResponse, RequestPermissionOutcome, RequestPermissionRequest,
+    RequestPermissionResponse, ResumeSessionRequest, SelectedPermissionOutcome, SessionId,
+    SessionNotification, SessionUpdate, SetSessionConfigOptionRequest, SetSessionModeRequest,
+    StopReason, TextContent,
 };
 use agent_client_protocol::{AcpAgent, AcpAgentConfig, Agent, Client, Error, Responder, V1};
 use serde_json::{Value, json};
@@ -64,7 +66,10 @@ struct State {
 
 /// A question the AI is waiting on.
 enum Open {
-    Permission(Responder<RequestPermissionResponse, V1>, Vec<PermissionOption>),
+    Permission(
+        Responder<RequestPermissionResponse, V1>,
+        Vec<PermissionOption>,
+    ),
     Form(Responder<CreateElicitationResponse, V1>, Vec<Field>),
 }
 
@@ -105,10 +110,19 @@ impl Acp {
         let start = Start {
             home: home.to_owned(),
             pictures: pictures.to_owned(),
-            instructions: format!("{INSTRUCTIONS}{ABOUT_ANTIGRAVITY}{}{}", settings.for_ai(), notes::for_ai()),
+            instructions: format!(
+                "{INSTRUCTIONS}{ABOUT_ANTIGRAVITY}{}{}",
+                settings.for_ai(),
+                notes::for_ai()
+            ),
             earlier: earlier.map(str::to_owned),
         };
-        let line = Line { ai, number, events, state: Arc::default() };
+        let line = Line {
+            ai,
+            number,
+            events,
+            state: Arc::default(),
+        };
         let listener = line.clone();
         std::thread::spawn(move || {
             let ended = wait_for(listener.clone().listen(AcpAgent::new(program), start));
@@ -130,7 +144,8 @@ impl Acp {
 
     fn turn_down(&self, question: &Question, refusal: Refusal) -> std::io::Result<()> {
         self.line.state().refusal = Some(refusal);
-        self.take_open(question).map_or(Ok(()), |open| done(open.refuse()))
+        self.take_open(question)
+            .map_or(Ok(()), |open| done(open.refuse()))
     }
 }
 
@@ -167,20 +182,36 @@ impl RunningAi for Acp {
     }
 
     fn allow(&mut self, question: &Question) -> std::io::Result<()> {
-        self.take_open(question).map_or(Ok(()), |open| done(open.allow()))
+        self.take_open(question)
+            .map_or(Ok(()), |open| done(open.allow()))
     }
 
     fn refuse(&mut self, question: &Question, instead: Option<&str>) -> std::io::Result<()> {
-        let no = || "The user said no. Do not look for a way around it. Say in one short sentence what was left out.".to_owned();
-        self.turn_down(question, Refusal { why: instead.map_or_else(no, said_instead), must_be_told: instead.is_some() })
+        let no = || {
+            "The user said no. Do not look for a way around it. Say in one short sentence what was left out.".to_owned()
+        };
+        self.turn_down(
+            question,
+            Refusal {
+                why: instead.map_or_else(no, said_instead),
+                must_be_told: instead.is_some(),
+            },
+        )
     }
 
     fn refuse_because(&mut self, question: &Question, why: &str) -> std::io::Result<()> {
-        self.turn_down(question, Refusal { why: why.to_owned(), must_be_told: false })
+        self.turn_down(
+            question,
+            Refusal {
+                why: why.to_owned(),
+                must_be_told: false,
+            },
+        )
     }
 
     fn answer_all(&mut self, question: &Question, answers: &[String]) -> std::io::Result<()> {
-        self.take_open(question).map_or(Ok(()), |open| done(open.answer(answers)))
+        self.take_open(question)
+            .map_or(Ok(()), |open| done(open.answer(answers)))
     }
 }
 
@@ -219,16 +250,22 @@ impl Line {
                 agent_client_protocol::on_receive_notification!(),
             )
             .on_receive_request(
-                async move |request: RequestPermissionRequest, responder, _| permissions.ask_permission(request, responder),
+                async move |request: RequestPermissionRequest, responder, _| {
+                    permissions.ask_permission(request, responder)
+                },
                 agent_client_protocol::on_receive_request!(),
             )
             .on_receive_request(
-                async move |request: CreateElicitationRequest, responder, _| forms.ask_choices(&request, responder),
+                async move |request: CreateElicitationRequest, responder, _| {
+                    forms.ask_choices(&request, responder)
+                },
                 agent_client_protocol::on_receive_request!(),
             )
             .connect_with(agent, async move |connection: ConnectionTo<Agent>| {
                 let talk = async {
-                    let Some(chat) = self.open_chat(&connection, start).await? else { return Ok(()) };
+                    let Some(chat) = self.open_chat(&connection, start).await? else {
+                        return Ok(());
+                    };
                     self.state().chat = Some((connection.clone(), chat));
                     self.send_next()?;
                     connection.incoming_closed().await;
@@ -253,18 +290,27 @@ impl Line {
         .await
     }
 
-    async fn open_chat(&self, connection: &ConnectionTo<Agent>, start: Start) -> Result<Option<SessionId>> {
+    async fn open_chat(
+        &self,
+        connection: &ConnectionTo<Agent>,
+        start: Start,
+    ) -> Result<Option<SessionId>> {
         let forms = ElicitationCapabilities::new().form(ElicitationFormCapabilities::new());
         let hello = InitializeRequest::new(ProtocolVersion::V1)
             .client_capabilities(ClientCapabilities::new().elicitation(forms))
-            .client_info(Implementation::new("quick-assistant", env!("CARGO_PKG_VERSION")));
+            .client_info(Implementation::new(
+                "quick-assistant",
+                env!("CARGO_PKG_VERSION"),
+            ));
         connection.send_request(hello).block_task().await?;
 
         let extra = json!({"antigravity": {"systemPrompt": {"append": start.instructions}}});
         let extra = extra.as_object().cloned();
         let folders = vec![start.pictures];
         let (chat, modes, options) = if let Some(earlier) = start.earlier {
-            let resume = ResumeSessionRequest::new(earlier.clone(), start.home).additional_directories(folders).meta(extra);
+            let resume = ResumeSessionRequest::new(earlier.clone(), start.home)
+                .additional_directories(folders)
+                .meta(extra);
             match connection.send_request(resume).block_task().await {
                 Ok(chat) => (earlier.into(), chat.modes, chat.config_options),
                 Err(error) if error.code == ErrorCode::AuthRequired => return Err(error),
@@ -274,12 +320,17 @@ impl Line {
                 }
             }
         } else {
-            let new = NewSessionRequest::new(start.home).additional_directories(folders).meta(extra);
+            let new = NewSessionRequest::new(start.home)
+                .additional_directories(folders)
+                .meta(extra);
             let chat = connection.send_request(new).block_task().await?;
             (chat.session_id, chat.modes, chat.config_options)
         };
         if modes.is_some_and(|modes| *modes.current_mode_id.0 != *ASKS_FIRST) {
-            connection.send_request(SetSessionModeRequest::new(chat.clone(), ASKS_FIRST)).block_task().await?;
+            connection
+                .send_request(SetSessionModeRequest::new(chat.clone(), ASKS_FIRST))
+                .block_task()
+                .await?;
         }
         if let Some(thinking) = quick_thinking(&json!(options)) {
             let quick = SetSessionConfigOptionRequest::new(chat.clone(), thinking, "low");
@@ -294,15 +345,23 @@ impl Line {
         if state.is_answering {
             return Ok(());
         }
-        let Some((connection, chat)) = state.chat.clone() else { return Ok(()) };
-        let Some(words) = state.unsent.pop_front() else { return Ok(()) };
+        let Some((connection, chat)) = state.chat.clone() else {
+            return Ok(());
+        };
+        let Some(words) = state.unsent.pop_front() else {
+            return Ok(());
+        };
         state.is_answering = true;
         state.refusal = None;
         drop(state);
-        self.tell(Reply::Started { chat: self.ai.chat_named(&chat.0) });
+        self.tell(Reply::Started {
+            chat: self.ai.chat_named(&chat.0),
+        });
         let line = self.clone();
         let message = PromptRequest::new(chat, vec![ContentBlock::Text(TextContent::new(words))]);
-        connection.send_request(message).on_receiving_result(async move |answer| line.answered(answer))
+        connection
+            .send_request(message)
+            .on_receiving_result(async move |answer| line.answered(answer))
     }
 
     fn answered(&self, answer: Result<PromptResponse>) -> Result<()> {
@@ -314,7 +373,11 @@ impl Line {
         let error = match answer {
             Ok(answer) => match answer.stop_reason {
                 StopReason::EndTurn => {
-                    if let Some(refusal) = state.refusal.take().filter(|_| state.reminders < MOST_REMINDERS) {
+                    if let Some(refusal) = state
+                        .refusal
+                        .take()
+                        .filter(|_| state.reminders < MOST_REMINDERS)
+                    {
                         state.reminders += 1;
                         state.unsent.push_front(refusal.why);
                         drop(state);
@@ -323,9 +386,15 @@ impl Line {
                     None
                 }
                 StopReason::Cancelled => None,
-                StopReason::MaxTokens => Some("The answer got too long, so it was cut off.".to_owned()),
-                StopReason::MaxTurnRequests => Some("It took too many steps and stopped.".to_owned()),
-                StopReason::Refusal => Some(format!("{} does not want to answer this.", self.ai.name())),
+                StopReason::MaxTokens => {
+                    Some("The answer got too long, so it was cut off.".to_owned())
+                }
+                StopReason::MaxTurnRequests => {
+                    Some("It took too many steps and stopped.".to_owned())
+                }
+                StopReason::Refusal => {
+                    Some(format!("{} does not want to answer this.", self.ai.name()))
+                }
                 _ => Some("It stopped for an unknown reason.".to_owned()),
             },
             Err(error) => Some(in_words(self.ai, &error)),
@@ -338,7 +407,9 @@ impl Line {
     fn hear(&self, update: SessionUpdate) {
         match update {
             SessionUpdate::AgentMessageChunk(part) => {
-                let ContentBlock::Text(words) = part.content else { return };
+                let ContentBlock::Text(words) = part.content else {
+                    return;
+                };
                 let mut state = self.state();
                 if state.message != part.message_id {
                     state.message = part.message_id;
@@ -362,10 +433,18 @@ impl Line {
         id
     }
 
-    fn ask_permission(&self, request: RequestPermissionRequest, responder: Responder<RequestPermissionResponse, V1>) -> Result<()> {
+    fn ask_permission(
+        &self,
+        request: RequestPermissionRequest,
+        responder: Responder<RequestPermissionResponse, V1>,
+    ) -> Result<()> {
         let (tool, input) = in_claudes_terms(&json!(request.tool_call));
         let open = Open::Permission(responder, request.options);
-        if tool == "Bash" && input["command"].as_str().is_some_and(claude::never_asks_for) {
+        if tool == "Bash"
+            && input["command"]
+                .as_str()
+                .is_some_and(claude::never_asks_for)
+        {
             return open.allow();
         }
         let mut question = claude::question(&self.keep_open(open), &tool, &input);
@@ -376,7 +455,11 @@ impl Line {
         Ok(())
     }
 
-    fn ask_choices(&self, request: &CreateElicitationRequest, responder: Responder<CreateElicitationResponse, V1>) -> Result<()> {
+    fn ask_choices(
+        &self,
+        request: &CreateElicitationRequest,
+        responder: Responder<CreateElicitationResponse, V1>,
+    ) -> Result<()> {
         let request = json!(request);
         let fields = Field::all(&request["requestedSchema"]["properties"]);
         if fields.is_empty() {
@@ -384,7 +467,12 @@ impl Line {
         }
         let asks = fields.iter().map(|field| field.ask.clone()).collect();
         let id = self.keep_open(Open::Form(responder, fields));
-        self.tell(Reply::Asks(Question { id, tool: "AskUserQuestion".into(), asks, ..Question::default() }));
+        self.tell(Reply::Asks(Question {
+            id,
+            tool: "AskUserQuestion".into(),
+            asks,
+            ..Question::default()
+        }));
         Ok(())
     }
 }
@@ -395,11 +483,15 @@ impl Open {
             Self::Permission(responder, options) => {
                 let option = options.into_iter().find(|option| option.kind == kind);
                 let outcome = option.map_or(RequestPermissionOutcome::Cancelled, |option| {
-                    RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(option.option_id))
+                    RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(
+                        option.option_id,
+                    ))
                 });
                 responder.respond(RequestPermissionResponse::new(outcome))
             }
-            Self::Form(responder, _) => responder.respond(CreateElicitationResponse::new(ElicitationAction::Decline)),
+            Self::Form(responder, _) => {
+                responder.respond(CreateElicitationResponse::new(ElicitationAction::Decline))
+            }
         }
     }
 
@@ -413,18 +505,28 @@ impl Open {
 
     fn give_up(self) -> Result<()> {
         match self {
-            Self::Permission(responder, _) => {
-                responder.respond(RequestPermissionResponse::new(RequestPermissionOutcome::Cancelled))
+            Self::Permission(responder, _) => responder.respond(RequestPermissionResponse::new(
+                RequestPermissionOutcome::Cancelled,
+            )),
+            Self::Form(responder, _) => {
+                responder.respond(CreateElicitationResponse::new(ElicitationAction::Cancel))
             }
-            Self::Form(responder, _) => responder.respond(CreateElicitationResponse::new(ElicitationAction::Cancel)),
         }
     }
 
     fn answer(self, answers: &[String]) -> Result<()> {
-        let Self::Form(responder, fields) = self else { return self.refuse() };
-        let filled: BTreeMap<_, _> = fields.iter().zip(answers).flat_map(|(field, answer)| field.fill(answer)).collect();
+        let Self::Form(responder, fields) = self else {
+            return self.refuse();
+        };
+        let filled: BTreeMap<_, _> = fields
+            .iter()
+            .zip(answers)
+            .flat_map(|(field, answer)| field.fill(answer))
+            .collect();
         let accept = ElicitationAcceptAction::new().content(filled);
-        responder.respond(CreateElicitationResponse::new(ElicitationAction::Accept(accept)))
+        responder.respond(CreateElicitationResponse::new(ElicitationAction::Accept(
+            accept,
+        )))
     }
 }
 
@@ -441,26 +543,50 @@ struct Field {
 
 impl Field {
     fn all(properties: &Value) -> Vec<Self> {
-        let Some(properties) = properties.as_object() else { return vec![] };
-        let is_other = |name: &str| name.strip_suffix("_other").is_some_and(|name| properties.contains_key(name));
-        properties.iter().filter(|(name, _)| !is_other(name)).map(|(name, field)| Self::read(name, field, properties)).collect()
+        let Some(properties) = properties.as_object() else {
+            return vec![];
+        };
+        let is_other = |name: &str| {
+            name.strip_suffix("_other")
+                .is_some_and(|name| properties.contains_key(name))
+        };
+        properties
+            .iter()
+            .filter(|(name, _)| !is_other(name))
+            .map(|(name, field)| Self::read(name, field, properties))
+            .collect()
     }
 
     fn read(name: &str, field: &Value, all: &serde_json::Map<String, Value>) -> Self {
         let several = field["type"] == "array";
         let list = if several { &field["items"] } else { field };
-        let named = ["oneOf", "anyOf"].iter().find_map(|key| list[*key].as_array());
+        let named = ["oneOf", "anyOf"]
+            .iter()
+            .find_map(|key| list[*key].as_array());
         let options: Vec<Value> = match (named, list["enum"].as_array()) {
             (Some(named), _) => named.clone(),
-            (None, Some(bare)) => bare.iter().map(|value| json!({"const": value, "title": value})).collect(),
+            (None, Some(bare)) => bare
+                .iter()
+                .map(|value| json!({"const": value, "title": value}))
+                .collect(),
             (None, None) => vec![],
         };
-        let labels = options.iter().map(|option| json!({"label": option["title"], "description": option["description"]}));
-        let text = field["title"].as_str().or(field["description"].as_str()).unwrap_or(name);
+        let labels = options
+            .iter()
+            .map(|option| json!({"label": option["title"], "description": option["description"]}));
+        let text = field["title"]
+            .as_str()
+            .or(field["description"].as_str())
+            .unwrap_or(name);
         let other = format!("{name}_other");
         Self {
-            ask: Ask::read(&json!({"question": text, "multiSelect": several, "options": labels.collect::<Vec<_>>()})),
-            values: options.iter().map(|option| option["const"].as_str().unwrap_or_default().to_owned()).collect(),
+            ask: Ask::read(
+                &json!({"question": text, "multiSelect": several, "options": labels.collect::<Vec<_>>()}),
+            ),
+            values: options
+                .iter()
+                .map(|option| option["const"].as_str().unwrap_or_default().to_owned())
+                .collect(),
             other: all.contains_key(&other).then_some(other),
             name: name.to_owned(),
         }
@@ -471,18 +597,32 @@ impl Field {
         let mut picked = vec![];
         let mut rest = answer;
         for (choice, value) in self.ask.choices.iter().zip(&self.values) {
-            let after = rest.strip_prefix(choice.label.as_str()).filter(|_| self.ask.several || picked.is_empty());
-            if let Some(after) = after.and_then(|after| if after.is_empty() { Some(after) } else { after.strip_prefix(", ") }) {
+            let after = rest
+                .strip_prefix(choice.label.as_str())
+                .filter(|_| self.ask.several || picked.is_empty());
+            if let Some(after) = after.and_then(|after| {
+                if after.is_empty() {
+                    Some(after)
+                } else {
+                    after.strip_prefix(", ")
+                }
+            }) {
                 picked.push(value.clone());
                 rest = after;
             }
         }
         let mut filled = vec![];
         if !rest.is_empty() {
-            filled.push((self.other.as_ref().unwrap_or(&self.name).clone(), ElicitationContentValue::String(rest.to_owned())));
+            filled.push((
+                self.other.as_ref().unwrap_or(&self.name).clone(),
+                ElicitationContentValue::String(rest.to_owned()),
+            ));
         }
         if self.ask.several && !picked.is_empty() {
-            filled.push((self.name.clone(), ElicitationContentValue::StringArray(picked)));
+            filled.push((
+                self.name.clone(),
+                ElicitationContentValue::StringArray(picked),
+            ));
         } else if let Some(value) = picked.pop() {
             filled.push((self.name.clone(), ElicitationContentValue::String(value)));
         }
@@ -496,13 +636,20 @@ pub const SEVERAL_FILES: &str = "Files";
 fn in_claudes_terms(call: &Value) -> (String, Value) {
     let given = &call["rawInput"];
     let word = |names: [&str; 2]| names.iter().find_map(|name| given[*name].as_str());
-    let changes: Vec<&Value> =
-        call["content"].as_array().into_iter().flatten().filter(|part| part["type"] == "diff").collect();
-    let path = call["locations"][0]["path"].as_str().or(word(["Path", "path"]));
+    let changes: Vec<&Value> = call["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|part| part["type"] == "diff")
+        .collect();
+    let path = call["locations"][0]["path"]
+        .as_str()
+        .or(word(["Path", "path"]));
     match (call["kind"].as_str(), changes.as_slice()) {
-        (Some("execute"), _) if let Some(command) = word(["CommandLine", "command"]) => {
-            ("Bash".into(), json!({"command": command, "description": word(["toolSummary", "description"])}))
-        }
+        (Some("execute"), _) if let Some(command) = word(["CommandLine", "command"]) => (
+            "Bash".into(),
+            json!({"command": command, "description": word(["toolSummary", "description"])}),
+        ),
         (Some("edit"), [change]) => match change["oldText"].as_str() {
             Some(old) => {
                 let input = json!({
@@ -513,21 +660,41 @@ fn in_claudes_terms(call: &Value) -> (String, Value) {
                 });
                 ("Edit".into(), input)
             }
-            None => ("Write".into(), json!({"file_path": change["path"], "content": change["newText"]})),
+            None => (
+                "Write".into(),
+                json!({"file_path": change["path"], "content": change["newText"]}),
+            ),
         },
         (Some("edit" | "delete" | "move"), _) => {
-            let places = call["locations"].as_array().into_iter().flatten().chain(changes.iter().copied());
+            let places = call["locations"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .chain(changes.iter().copied());
             let paths: Vec<&Value> = places.map(|place| &place["path"]).collect();
-            (SEVERAL_FILES.into(), json!({"paths": paths, "changes": changes, "asked": given, "title": call["title"]}))
+            (
+                SEVERAL_FILES.into(),
+                json!({"paths": paths, "changes": changes, "asked": given, "title": call["title"]}),
+            )
         }
         (Some("read"), _) if path.is_some() => ("Read".into(), json!({"file_path": path})),
-        _ => (call["name"].as_str().or(call["title"].as_str()).unwrap_or("a tool").to_owned(), given.clone()),
+        _ => (
+            call["name"]
+                .as_str()
+                .or(call["title"].as_str())
+                .unwrap_or("a tool")
+                .to_owned(),
+            given.clone(),
+        ),
     }
 }
 
 /// Its edits change every place with the same text.
 fn is_there_twice(path: &Value, text: &str) -> bool {
-    let now = path.as_str().and_then(|path| std::fs::read_to_string(path).ok()).unwrap_or_default();
+    let now = path
+        .as_str()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .unwrap_or_default();
     !text.is_empty() && now.matches(text).nth(1).is_some()
 }
 
@@ -547,15 +714,25 @@ fn doing(call: &Value) -> String {
 
 /// The name of the setting for how long it thinks, if that can be made short.
 fn quick_thinking(options: &Value) -> Option<String> {
-    let option = options.as_array()?.iter().find(|option| option["category"] == "thought_level")?;
-    let has_low = option["options"].as_array()?.iter().any(|choice| choice["value"] == "low");
+    let option = options
+        .as_array()?
+        .iter()
+        .find(|option| option["category"] == "thought_level")?;
+    let has_low = option["options"]
+        .as_array()?
+        .iter()
+        .any(|choice| choice["value"] == "low");
     let is_low = option["currentValue"] == "low";
     (has_low && !is_low).then(|| option["id"].as_str().map(str::to_owned))?
 }
 
 fn in_words(ai: Ai, error: &Error) -> String {
     if error.code == ErrorCode::AuthRequired {
-        return format!("{} is not signed in. Run `{} login` in a terminal, then ask again.", ai.name(), ai.program());
+        return format!(
+            "{} is not signed in. Run `{} login` in a terminal, then ask again.",
+            ai.name(),
+            ai.program()
+        );
     }
     match &error.data {
         Some(Value::String(more)) => format!("{}: {more}", error.message),
@@ -590,8 +767,14 @@ mod tests {
         let call = json!({"kind": "execute", "title": "rm a", "name": "run_command",
             "rawInput": {"CommandLine": "rm /x/a", "WaitMsBeforeAsync": 5000, "toolSummary": "Delete a"}});
         let (tool, input) = in_claudes_terms(&call);
-        assert_eq!((tool.as_str(), &input["command"]), ("Bash", &json!("rm /x/a")));
-        assert_eq!(claude::question("1", &tool, &input).title, "Delete a. Okay?");
+        assert_eq!(
+            (tool.as_str(), &input["command"]),
+            ("Bash", &json!("rm /x/a"))
+        );
+        assert_eq!(
+            claude::question("1", &tool, &input).title,
+            "Delete a. Okay?"
+        );
         assert_eq!(doing(&call), "Delete a");
     }
 
@@ -604,8 +787,15 @@ mod tests {
             in_claudes_terms(&json!({"kind": "edit", "content": [part]}))
         };
         let (tool, input) = change(Some("aa"));
-        assert_eq!((tool.as_str(), &input["replace_all"]), ("Edit", &json!(true)));
-        assert!(claude::question("1", &tool, &input).note.contains("every place"));
+        assert_eq!(
+            (tool.as_str(), &input["replace_all"]),
+            ("Edit", &json!(true))
+        );
+        assert!(
+            claude::question("1", &tool, &input)
+                .note
+                .contains("every place")
+        );
         assert_eq!(change(Some("bb")).1["replace_all"], false);
         assert_eq!(change(None).0, "Write");
         std::fs::remove_file(file).unwrap();
@@ -618,14 +808,25 @@ mod tests {
         let question = claude::question("1", &tool, &input);
         assert_eq!(question.title, "Use Send mail. Okay?");
         assert!(question.detail.iter().any(|line| line.text.contains("Sam")));
-        let (tool, input) = in_claudes_terms(&json!({"kind": "delete", "locations": [{"path": "/x/a"}, {"path": "/x/b"}]}));
-        assert_eq!((tool.as_str(), &input["paths"]), (SEVERAL_FILES, &json!(["/x/a", "/x/b"])));
+        let (tool, input) = in_claudes_terms(
+            &json!({"kind": "delete", "locations": [{"path": "/x/a"}, {"path": "/x/b"}]}),
+        );
+        assert_eq!(
+            (tool.as_str(), &input["paths"]),
+            (SEVERAL_FILES, &json!(["/x/a", "/x/b"]))
+        );
     }
 
     #[test]
     fn answers_go_into_the_right_fields() {
         let named = |names: [&str; 2]| {
-            json!(names.iter().enumerate().map(|(i, name)| json!({"const": (i + 1).to_string(), "title": name})).collect::<Vec<_>>())
+            json!(
+                names
+                    .iter()
+                    .enumerate()
+                    .map(|(i, name)| json!({"const": (i + 1).to_string(), "title": name}))
+                    .collect::<Vec<_>>()
+            )
         };
         let form = json!({
             "q1": {"type": "array", "title": "Which fruits?", "items": {"anyOf": named(["Apple", "Pear"])}},
@@ -634,15 +835,32 @@ mod tests {
             "q2_other": {"type": "string", "title": "Other"},
         });
         let fields = Field::all(&form);
-        assert_eq!(fields.iter().map(|field| field.name.as_str()).collect::<Vec<_>>(), ["q1", "q2"]);
+        assert_eq!(
+            fields
+                .iter()
+                .map(|field| field.name.as_str())
+                .collect::<Vec<_>>(),
+            ["q1", "q2"]
+        );
         assert!(fields[0].ask.several && !fields[1].ask.several && fields[1].ask.final_step);
-        let text = |name: &str, words: &str| (name.to_owned(), ElicitationContentValue::String(words.into()));
+        let text = |name: &str, words: &str| {
+            (
+                name.to_owned(),
+                ElicitationContentValue::String(words.into()),
+            )
+        };
         let list = |values: &[&str]| {
             let values = values.iter().map(|value| (*value).to_owned()).collect();
-            ("q1".to_owned(), ElicitationContentValue::StringArray(values))
+            (
+                "q1".to_owned(),
+                ElicitationContentValue::StringArray(values),
+            )
         };
         assert_eq!(fields[0].fill("Apple, Pear"), [list(&["1", "2"])]);
-        assert_eq!(fields[0].fill("Pear, and figs, dates"), [text("q1_other", "and figs, dates"), list(&["2"])]);
+        assert_eq!(
+            fields[0].fill("Pear, and figs, dates"),
+            [text("q1_other", "and figs, dates"), list(&["2"])]
+        );
         assert_eq!(fields[1].fill("Yes, send"), [text("q2", "1")]);
         assert_eq!(fields[1].fill("Not now"), [text("q2_other", "Not now")]);
         assert_eq!(fields[1].fill(""), []);
@@ -650,9 +868,14 @@ mod tests {
 
     #[test]
     fn thinks_only_briefly_if_it_can() {
-        let options = |now: &str| json!([{"id": "thought_level", "category": "thought_level", "currentValue": now,
-            "options": [{"value": "low"}, {"value": "high"}]}]);
-        assert_eq!(quick_thinking(&options("high")).as_deref(), Some("thought_level"));
+        let options = |now: &str| {
+            json!([{"id": "thought_level", "category": "thought_level", "currentValue": now,
+            "options": [{"value": "low"}, {"value": "high"}]}])
+        };
+        assert_eq!(
+            quick_thinking(&options("high")).as_deref(),
+            Some("thought_level")
+        );
         assert_eq!(quick_thinking(&options("low")), None);
         assert_eq!(quick_thinking(&Value::Null), None);
     }

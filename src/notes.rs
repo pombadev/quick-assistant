@@ -6,9 +6,13 @@ const LIMIT: usize = 2000;
 const TITLE: &str = "# What Quick Assistant knows about you\n\nEdit or delete anything here. It is read at the start of every chat.\n\n";
 
 pub fn file() -> PathBuf {
-    let config = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|path| path.is_absolute());
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute());
     let usual = || PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config");
-    config.unwrap_or_else(usual).join("quick-assistant/about-you.md")
+    config
+        .unwrap_or_else(usual)
+        .join("quick-assistant/about-you.md")
 }
 
 fn read() -> String {
@@ -49,10 +53,17 @@ fn with_note(notes: &str, note: &str) -> Result<String, String> {
         return Err("There is nothing to remember.".into());
     }
     let line = format!("- {note}");
-    if notes.lines().any(|old| old.trim().eq_ignore_ascii_case(&line)) {
+    if notes
+        .lines()
+        .any(|old| old.trim().eq_ignore_ascii_case(&line))
+    {
         return Err("That is already in the notes.".into());
     }
-    let mut all = if notes.trim().is_empty() { TITLE.to_owned() } else { format!("{}\n", notes.trim_end()) };
+    let mut all = if notes.trim().is_empty() {
+        TITLE.to_owned()
+    } else {
+        format!("{}\n", notes.trim_end())
+    };
     if all == TITLE.trim_end().to_owned() + "\n" {
         all.push('\n');
     }
@@ -71,14 +82,27 @@ fn with_note(notes: &str, note: &str) -> Result<String, String> {
 fn without_note(notes: &str, part: &str) -> Result<(String, String), String> {
     let part = part.trim().to_lowercase();
     let is_match = |line: &str| line.starts_with("- ") && line.to_lowercase().contains(&part);
-    let found: Vec<&str> = notes.lines().filter(|line| !part.is_empty() && is_match(line)).collect();
+    let found: Vec<&str> = notes
+        .lines()
+        .filter(|line| !part.is_empty() && is_match(line))
+        .collect();
     match found.as_slice() {
-        [] => Err(format!("No note says that. They say:\n{}", notes.trim_start_matches(TITLE))),
+        [] => Err(format!(
+            "No note says that. They say:\n{}",
+            notes.trim_start_matches(TITLE)
+        )),
         [one] => {
-            let rest: String = notes.lines().filter(|line| line != one).map(|line| format!("{line}\n")).collect();
+            let rest: String = notes
+                .lines()
+                .filter(|line| line != one)
+                .map(|line| format!("{line}\n"))
+                .collect();
             Ok((rest, one.trim_start_matches("- ").to_owned()))
         }
-        several => Err(format!("Several notes say that. Use more words from one of them:\n{}", several.join("\n"))),
+        several => Err(format!(
+            "Several notes say that. Use more words from one of them:\n{}",
+            several.join("\n")
+        )),
     }
 }
 
@@ -103,11 +127,25 @@ mod tests {
         let notes = with_note(&with_note("", "Likes tea").unwrap(), "Likes rain").unwrap();
         assert!(with_note(&notes, "likes TEA").is_err(), "already there");
         assert!(with_note(&notes, "  ").is_err());
-        assert!(with_note(&notes, &"x".repeat(LIMIT)).unwrap_err().contains("full"));
-        assert!(without_note(&notes, "likes").unwrap_err().contains("Several"));
+        assert!(
+            with_note(&notes, &"x".repeat(LIMIT))
+                .unwrap_err()
+                .contains("full")
+        );
+        assert!(
+            without_note(&notes, "likes")
+                .unwrap_err()
+                .contains("Several")
+        );
         assert!(without_note(&notes, "coffee").is_err());
-        assert!(without_note(&notes, "").is_err(), "nothing named, nothing removed");
-        assert!(without_note(&notes, "edit or delete").is_err(), "only notes can be removed");
+        assert!(
+            without_note(&notes, "").is_err(),
+            "nothing named, nothing removed"
+        );
+        assert!(
+            without_note(&notes, "edit or delete").is_err(),
+            "only notes can be removed"
+        );
     }
 
     #[test]

@@ -32,7 +32,9 @@ impl State {
     fn now(path: &Path) -> Result<Self> {
         let about = match std::fs::symlink_metadata(path) {
             Ok(about) => about,
-            Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            Err(error)
+                if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) =>
+            {
                 return Ok(Self::Missing);
             }
             Err(error) => return Err(error),
@@ -42,7 +44,10 @@ impl State {
         } else if about.is_symlink() {
             Ok(Self::Link(std::fs::read_link(path)?))
         } else if about.is_file() {
-            Ok(Self::File(Stamp(about.len(), about.mtime(), about.mtime_nsec(), about.mode()), None))
+            Ok(Self::File(
+                Stamp(about.len(), about.mtime(), about.mtime_nsec(), about.mode()),
+                None,
+            ))
         } else {
             Err(Error::other("neither a file nor a folder"))
         }
@@ -80,7 +85,11 @@ pub fn touched_by(tool: &str, input: &Value, base: &Path) -> Touched {
         "Edit" | "Write" => (path("file_path").into_iter().collect(), false, false),
         "NotebookEdit" => (path("notebook_path").into_iter().collect(), false, false),
         SEVERAL_FILES => {
-            let paths = input["paths"].as_array().into_iter().flatten().filter_map(|path| path.as_str());
+            let paths = input["paths"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|path| path.as_str());
             (paths.map(|path| base.join(path)).collect(), false, false)
         }
         "Bash" => {
@@ -90,7 +99,11 @@ pub fn touched_by(tool: &str, input: &Value, base: &Path) -> Touched {
         _ => return Touched::default(),
     };
     let mut paths: Vec<PathBuf> = vec![];
-    for path in named.iter().flat_map(|path| [Some(path.clone()), path.canonicalize().ok()]).flatten() {
+    for path in named
+        .iter()
+        .flat_map(|path| [Some(path.clone()), path.canonicalize().ok()])
+        .flatten()
+    {
         if let Some(path) = first_missing(&path).filter(|path| is_kept_safe(path, base)) {
             paths.push(path);
         }
@@ -98,15 +111,24 @@ pub fn touched_by(tool: &str, input: &Value, base: &Path) -> Touched {
     paths.sort();
     // A folder comes right before what is in it.
     paths.dedup_by(|inner, outer| inner.starts_with(outer));
-    Touched { paths, by_command, unsure }
+    Touched {
+        paths,
+        by_command,
+        unsure,
+    }
 }
 
 /// The path itself or, if the folder it is in is missing too, the outermost missing folder.
 fn first_missing(path: &Path) -> Option<PathBuf> {
     let path: PathBuf = path.components().collect();
     let ancestors: Vec<&Path> = path.ancestors().collect();
-    let missing = ancestors.iter().rev().find(|path| std::fs::symlink_metadata(path).is_err());
-    let has_dots = path.components().any(|part| part == std::path::Component::ParentDir);
+    let missing = ancestors
+        .iter()
+        .rev()
+        .find(|path| std::fs::symlink_metadata(path).is_err());
+    let has_dots = path
+        .components()
+        .any(|part| part == std::path::Component::ParentDir);
     if has_dots {
         let parent = path.parent()?.canonicalize().ok()?;
         return Some(parent.join(path.file_name()?));
@@ -116,12 +138,23 @@ fn first_missing(path: &Path) -> Option<PathBuf> {
 
 /// Only the user's own files, and never a folder so wide that it holds the copies as well.
 fn is_kept_safe(path: &Path, base: &Path) -> bool {
-    let owner = |path: &Path| std::fs::symlink_metadata(path).map(|about| about.uid()).ok();
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let owner = |path: &Path| {
+        std::fs::symlink_metadata(path)
+            .map(|about| about.uid())
+            .ok()
+    };
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default();
     let owner_here = owner(path).or_else(|| owner(path.parent()?));
-    let me = std::fs::metadata("/proc/self").map(|about| about.uid()).ok();
+    let me = std::fs::metadata("/proc/self")
+        .map(|about| about.uid())
+        .ok();
     let is_mine = me.is_some() && owner_here == me;
-    is_mine && !home.starts_with(path) && !base.starts_with(path) && !path.starts_with(base.join(FOLDER))
+    is_mine
+        && !home.starts_with(path)
+        && !base.starts_with(path)
+        && !path.starts_with(base.join(FOLDER))
 }
 
 /// The files and folders a command names, and whether it may name more than could be worked out.
@@ -131,9 +164,14 @@ fn named_in(command: &str, base: &Path) -> (Vec<PathBuf>, bool) {
     for part in split_command(command) {
         let mut words = part.into_iter();
         let mut is_first = true;
-        while let Some(Word { mut text, quoted_from }) = words.next() {
+        while let Some(Word {
+            mut text,
+            quoted_from,
+        }) = words.next()
+        {
             if let Some((option, value)) = text.split_once('=').filter(|_| quoted_from != Some(0))
-                && (option.starts_with('-') || option.chars().all(|c| c.is_alphanumeric() || c == '_'))
+                && (option.starts_with('-')
+                    || option.chars().all(|c| c.is_alphanumeric() || c == '_'))
             {
                 text = value.to_owned();
             }
@@ -148,7 +186,11 @@ fn named_in(command: &str, base: &Path) -> (Vec<PathBuf>, bool) {
             if std::mem::take(&mut is_first) && text == "cd" {
                 match words.next() {
                     Some(to) if !to.text.contains(['$', '`', '*']) => {
-                        let to = if quoted_from.is_none() && to.text.starts_with('~') { format!("{home}{}", &to.text[1..]) } else { to.text };
+                        let to = if quoted_from.is_none() && to.text.starts_with('~') {
+                            format!("{home}{}", &to.text[1..])
+                        } else {
+                            to.text
+                        };
                         folder = folder.join(to.replace("$HOME", &home));
                     }
                     _ => unsure = true,
@@ -189,7 +231,10 @@ pub fn split_command(command: &str) -> Vec<Vec<Word>> {
     };
     while let Some(letter) = letters.next() {
         let current = |word: &mut Option<Word>, letter: Option<char>, is_quoted: bool| {
-            let word = word.get_or_insert(Word { text: String::new(), quoted_from: None });
+            let word = word.get_or_insert(Word {
+                text: String::new(),
+                quoted_from: None,
+            });
             if is_quoted && word.quoted_from.is_none() {
                 word.quoted_from = Some(word.text.len());
             }
@@ -205,8 +250,19 @@ pub fn split_command(command: &str) -> Vec<Vec<Word>> {
             '"' => {
                 current(&mut word, None, true);
                 while let Some(letter) = letters.next().filter(|letter| *letter != '"') {
-                    let escaped = letter == '\\' && letters.peek().is_some_and(|next| ['"', '\\', '$', '`'].contains(next));
-                    current(&mut word, if escaped { letters.next() } else { Some(letter) }, true);
+                    let escaped = letter == '\\'
+                        && letters
+                            .peek()
+                            .is_some_and(|next| ['"', '\\', '$', '`'].contains(next));
+                    current(
+                        &mut word,
+                        if escaped {
+                            letters.next()
+                        } else {
+                            Some(letter)
+                        },
+                        true,
+                    );
                 }
             }
             '\\' => match letters.next() {
@@ -230,7 +286,11 @@ fn matches(folder: &Path, pattern: &str) -> Option<Vec<PathBuf>> {
     if pattern.contains(['[', '{']) || pattern.contains("**") {
         return None;
     }
-    let mut found = vec![if pattern.starts_with('/') { PathBuf::from("/") } else { folder.to_owned() }];
+    let mut found = vec![if pattern.starts_with('/') {
+        PathBuf::from("/")
+    } else {
+        folder.to_owned()
+    }];
     for part in pattern.split('/').filter(|part| !part.is_empty()) {
         if !part.contains(['*', '?']) {
             found.iter_mut().for_each(|path| path.push(part));
@@ -254,7 +314,8 @@ fn matches(folder: &Path, pattern: &str) -> Option<Vec<PathBuf>> {
 }
 
 fn fits(name: &str, pattern: &str) -> bool {
-    let (name, pattern): (Vec<char>, Vec<char>) = (name.chars().collect(), pattern.chars().collect());
+    let (name, pattern): (Vec<char>, Vec<char>) =
+        (name.chars().collect(), pattern.chars().collect());
     let (mut at, mut in_pattern, mut star) = (0, 0, None);
     while at < name.len() {
         match pattern.get(in_pattern) {
@@ -262,9 +323,13 @@ fn fits(name: &str, pattern: &str) -> bool {
                 star = Some((in_pattern, at));
                 in_pattern += 1;
             }
-            Some(letter) if *letter == '?' || *letter == name[at] => (at, in_pattern) = (at + 1, in_pattern + 1),
+            Some(letter) if *letter == '?' || *letter == name[at] => {
+                (at, in_pattern) = (at + 1, in_pattern + 1)
+            }
             _ => {
-                let Some((star_at, from)) = star else { return false };
+                let Some((star_at, from)) = star else {
+                    return false;
+                };
                 star = Some((star_at, from + 1));
                 (at, in_pattern) = (from + 1, star_at + 1);
             }
@@ -284,12 +349,18 @@ impl Store {
     fn new(inside: &Path) -> Self {
         static MADE: AtomicU64 = AtomicU64::new(0);
         let number = MADE.fetch_add(1, Ordering::Relaxed);
-        Self { folder: inside.join(format!("{}-{number}", std::process::id())), used: 0 }
+        Self {
+            folder: inside.join(format!("{}-{number}", std::process::id())),
+            used: 0,
+        }
     }
 
     fn keep(&mut self, file: &Path) -> Result<PathBuf> {
         if self.used == 0 {
-            std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&self.folder)?;
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&self.folder)?;
         }
         self.used += 1;
         let copy = self.folder.join(self.used.to_string());
@@ -314,8 +385,13 @@ pub fn forget_old_copies(home: &Path) {
 /// On some disks this takes no time and no room, however large the file is.
 fn clone_file(from: &Path, to: &Path) -> bool {
     let mut cp = Command::new("cp");
-    cp.args(["--reflink=always", "--preserve=mode,timestamps", "--"]).arg(from).arg(to);
-    cp.stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|status| status.success())
+    cp.args(["--reflink=always", "--preserve=mode,timestamps", "--"])
+        .arg(from)
+        .arg(to);
+    cp.stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
 }
 
 fn copy_file(from: &Path, to: &Path) -> Result<()> {
@@ -325,9 +401,19 @@ fn copy_file(from: &Path, to: &Path) -> Result<()> {
     }
     std::fs::copy(from, to)?;
     // A copy of a file that may not be written still gets its time.
-    let keep_time = || std::fs::File::options().write(true).open(to)?.set_modified(about.modified()?);
+    let keep_time = || {
+        std::fs::File::options()
+            .write(true)
+            .open(to)?
+            .set_modified(about.modified()?)
+    };
     if keep_time().is_err() {
-        let _ = Command::new("touch").arg("-r").arg(from).arg("--").arg(to).status();
+        let _ = Command::new("touch")
+            .arg("-r")
+            .arg(from)
+            .arg("--")
+            .arg(to)
+            .status();
     }
     Ok(())
 }
@@ -339,22 +425,39 @@ struct Budget {
 
 impl Budget {
     fn full() -> Self {
-        Self { things: MOST_THINGS, bytes: MOST_BYTES }
+        Self {
+            things: MOST_THINGS,
+            bytes: MOST_BYTES,
+        }
     }
 }
 
 /// Everything at this place. With a store, files are copied as well.
-fn look_through(path: &Path, budget: &mut Budget, store: &mut Option<&mut Store>, found: &mut Things) -> Result<()> {
-    budget.things = budget.things.checked_sub(1).ok_or(Error::other("too many files"))?;
+fn look_through(
+    path: &Path,
+    budget: &mut Budget,
+    store: &mut Option<&mut Store>,
+    found: &mut Things,
+) -> Result<()> {
+    budget.things = budget
+        .things
+        .checked_sub(1)
+        .ok_or(Error::other("too many files"))?;
     let mut state = State::now(path)?;
     if let (State::File(Stamp(size, ..), copy), Some(store)) = (&mut state, store.as_mut()) {
         if *size <= LARGE_FILE {
-            budget.bytes = budget.bytes.checked_sub(*size).ok_or(Error::other("too large"))?;
+            budget.bytes = budget
+                .bytes
+                .checked_sub(*size)
+                .ok_or(Error::other("too large"))?;
             *copy = Some(store.keep(path)?);
         } else {
             let place = store.keep(Path::new("/dev/null"))?;
             if !clone_file(path, &place) {
-                budget.bytes = budget.bytes.checked_sub(*size).ok_or(Error::other("too large"))?;
+                budget.bytes = budget
+                    .bytes
+                    .checked_sub(*size)
+                    .ok_or(Error::other("too large"))?;
                 copy_file(path, &place)?;
             }
             *copy = Some(place);
@@ -381,10 +484,16 @@ pub struct Kept {
 
 impl Kept {
     pub fn copy(touched: Touched, inside: &Path) -> Self {
-        let mut kept = Self { paths: vec![], before: Things::new(), store: Store::new(inside), unsure: touched.unsure };
+        let mut kept = Self {
+            paths: vec![],
+            before: Things::new(),
+            store: Store::new(inside),
+            unsure: touched.unsure,
+        };
         let mut budget = Budget::full();
         // A folder that turns out to be too large must not cost the single files their copies.
-        let (folders, files): (Vec<_>, Vec<_>) = touched.paths.into_iter().partition(|path| path.is_dir());
+        let (folders, files): (Vec<_>, Vec<_>) =
+            touched.paths.into_iter().partition(|path| path.is_dir());
         for path in files.into_iter().chain(folders) {
             let mut found = Things::new();
             budget.things = budget.things.max(MOST_THINGS);
@@ -437,14 +546,19 @@ impl Undo {
             for (path, state) in kept.before {
                 // Something new in a place that was looked at earlier was made by this request.
                 let was_seen = paths.iter().any(|seen| path.starts_with(seen));
-                before.entry(path).or_insert(if was_seen { State::Missing } else { state });
+                before
+                    .entry(path)
+                    .or_insert(if was_seen { State::Missing } else { state });
             }
             paths.extend(kept.paths);
             stores.push(kept.store);
             unsure |= kept.unsure;
         }
         let mut after = Things::new();
-        let mut budget = Budget { things: MOST_THINGS * 2, bytes: 0 };
+        let mut budget = Budget {
+            things: MOST_THINGS * 2,
+            bytes: 0,
+        };
         for path in &paths {
             unsure |= look_through(path, &mut budget, &mut None, &mut after).is_err();
         }
@@ -457,13 +571,22 @@ impl Undo {
         for (path, after) in after {
             let before = before.remove(&path).unwrap_or(State::Missing);
             if !before.is_like(&after) {
-                list.push(Change { path, before, after });
+                list.push(Change {
+                    path,
+                    before,
+                    after,
+                });
             } else if let State::File(_, Some(copy)) = before {
                 let _ = std::fs::remove_file(copy);
             }
         }
         if !list.is_empty() {
-            self.last = Changes { list, stores, unsure, are_undone: false };
+            self.last = Changes {
+                list,
+                stores,
+                unsure,
+                are_undone: false,
+            };
         }
     }
 
@@ -486,10 +609,16 @@ impl Undo {
             inside: usize,
             changed_since: bool,
         }
-        let direction = |change: &Change| (matches!(change.before, State::Missing), matches!(change.after, State::Missing));
+        let direction = |change: &Change| {
+            (
+                matches!(change.before, State::Missing),
+                matches!(change.after, State::Missing),
+            )
+        };
         let mut entries: Vec<Entry> = vec![];
         for change in &self.last.list {
-            let changed_since = State::now(&change.path).is_ok_and(|now| !now.is_like(&change.after));
+            let changed_since =
+                State::now(&change.path).is_ok_and(|now| !now.is_like(&change.after));
             // The list is in order, so what is in a folder follows right after it.
             match entries.last_mut() {
                 Some(outer)
@@ -500,7 +629,11 @@ impl Undo {
                     outer.inside += 1;
                     outer.changed_since |= changed_since;
                 }
-                _ => entries.push(Entry { change, inside: 0, changed_since }),
+                _ => entries.push(Entry {
+                    change,
+                    inside: 0,
+                    changed_since,
+                }),
             }
         }
         let line = |entry: Entry| {
@@ -516,7 +649,11 @@ impl Undo {
                 _ if self.last.are_undone => (" ", "is changed again", Shade::Plain),
                 _ => (" ", "goes back to how it was", Shade::Plain),
             };
-            let since = if entry.changed_since { ". It was changed since, and that is lost too" } else { "" };
+            let since = if entry.changed_since {
+                ". It was changed since, and that is lost too"
+            } else {
+                ""
+            };
             Line::new(&format!("{sign} {name}{count} {what}{since}"), shade)
         };
         entries.into_iter().map(line).collect()
@@ -542,8 +679,12 @@ impl Undo {
         };
         // What goes away comes first, from the inside out. Then folders come back before what is in them.
         old.sort_by(|a, b| a.path.cmp(&b.path));
-        let (gone, back): (Vec<_>, Vec<_>) = old.into_iter().partition(|change| matches!(change.before, State::Missing));
-        gone.into_iter().rev().for_each(|change| put(change, &mut failed));
+        let (gone, back): (Vec<_>, Vec<_>) = old
+            .into_iter()
+            .partition(|change| matches!(change.before, State::Missing));
+        gone.into_iter()
+            .rev()
+            .for_each(|change| put(change, &mut failed));
         back.into_iter().for_each(|change| put(change, &mut failed));
         list.sort_by(|a, b| a.path.cmp(&b.path));
         self.last.list = list;
@@ -553,7 +694,11 @@ impl Undo {
     }
 
     fn store_place(&self) -> PathBuf {
-        let place = self.last.stores.first().and_then(|store| store.folder.parent());
+        let place = self
+            .last
+            .stores
+            .first()
+            .and_then(|store| store.folder.parent());
         place.map_or_else(std::env::temp_dir, Path::to_path_buf)
     }
 }
@@ -603,7 +748,10 @@ impl Change {
 /// Whether these words mean only "undo", as in "undo that".
 pub fn is_asked_for(words: &str) -> bool {
     let words = words.to_lowercase();
-    matches!(words.trim().trim_end_matches(['.', '!']), "undo" | "undo that" | "undo it" | "undo this" | "undo the last thing")
+    matches!(
+        words.trim().trim_end_matches(['.', '!']),
+        "undo" | "undo that" | "undo it" | "undo this" | "undo the last thing"
+    )
 }
 
 #[cfg(test)]
@@ -617,7 +765,10 @@ mod tests {
     impl Place {
         fn new(name: &str) -> Self {
             // Not in the shared /tmp itself: only things in the user's own folders are kept.
-            let place = std::env::temp_dir().canonicalize().unwrap().join(format!("quick-assistant-{name}-{}", std::process::id()));
+            let place = std::env::temp_dir()
+                .canonicalize()
+                .unwrap()
+                .join(format!("quick-assistant-{name}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&place);
             fs::create_dir_all(place.join("chats")).unwrap();
             fs::create_dir_all(place.join("files")).unwrap();
@@ -645,12 +796,26 @@ mod tests {
             undo.ran_a_command = true;
             undo.add(Kept::copy(touched, &chats.join(FOLDER)));
             let shell = std::env::var("SHELL").unwrap();
-            assert!(Command::new(shell).arg("-c").arg(command).current_dir(chats).status().unwrap().success());
+            assert!(
+                Command::new(shell)
+                    .arg("-c")
+                    .arg(command)
+                    .current_dir(chats)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
         }
 
         fn everything(&self) -> Things {
             let mut found = Things::new();
-            look_through(&self.0.join("files"), &mut Budget::full(), &mut None, &mut found).unwrap();
+            look_through(
+                &self.0.join("files"),
+                &mut Budget::full(),
+                &mut None,
+                &mut found,
+            )
+            .unwrap();
             found
         }
     }
@@ -662,9 +827,17 @@ mod tests {
     }
 
     fn assert_alike(one: &Things, other: &Things) {
-        assert_eq!(one.keys().collect::<Vec<_>>(), other.keys().collect::<Vec<_>>());
+        assert_eq!(
+            one.keys().collect::<Vec<_>>(),
+            other.keys().collect::<Vec<_>>()
+        );
         for (path, state) in one {
-            assert!(state.is_like(&other[path]), "{} is {state:?}, not {:?}", path.display(), other[path]);
+            assert!(
+                state.is_like(&other[path]),
+                "{} is {state:?}, not {:?}",
+                path.display(),
+                other[path]
+            );
         }
     }
 
@@ -714,7 +887,10 @@ mod tests {
         let before = place.everything();
         let mut undo = Undo::default();
         place.run(&mut undo, "echo two > DIR/a.txt");
-        place.run(&mut undo, "echo three > DIR/a.txt; mkdir DIR/new; echo x > DIR/new/x");
+        place.run(
+            &mut undo,
+            "echo three > DIR/a.txt; mkdir DIR/new; echo x > DIR/new/x",
+        );
         place.run(&mut undo, "echo y > DIR/new/x; mv DIR/new DIR/newer");
         undo.settle();
         undo.swap();
@@ -731,7 +907,11 @@ mod tests {
         undo.settle();
         place.write("mine.txt", "mine");
         place.write("new/mine.txt", "mine too");
-        assert_eq!(undo.swap().len(), 1, "a folder with something of the user in it stays");
+        assert_eq!(
+            undo.swap().len(),
+            1,
+            "a folder with something of the user in it stays"
+        );
         assert_eq!(place.read("a.txt").as_deref(), Some("one"));
         assert_eq!(place.read("mine.txt").as_deref(), Some("mine"));
         assert_eq!(place.read("new/mine.txt").as_deref(), Some("mine too"));
@@ -744,13 +924,20 @@ mod tests {
         place.write("b.txt", "bee");
         place.write("deep/c.txt", "sea");
         let mut undo = Undo::default();
-        place.run(&mut undo, "rm -r DIR/deep; echo x > DIR/a.txt; echo n > DIR/new.txt");
+        place.run(
+            &mut undo,
+            "rm -r DIR/deep; echo x > DIR/a.txt; echo n > DIR/new.txt",
+        );
         undo.settle();
         place.write("a.txt", "changed by the user");
         let plan: Vec<String> = undo.plan().into_iter().map(|line| line.text).collect();
         assert_eq!(plan.len(), 3);
-        assert!(plan[0].ends_with("a.txt goes back to how it was. It was changed since, and that is lost too"));
-        assert!(plan[1].starts_with("+ ") && plan[1].ends_with("deep and 1 thing in it comes back"));
+        assert!(plan[0].ends_with(
+            "a.txt goes back to how it was. It was changed since, and that is lost too"
+        ));
+        assert!(
+            plan[1].starts_with("+ ") && plan[1].ends_with("deep and 1 thing in it comes back")
+        );
         assert!(plan[2].starts_with("- ") && plan[2].ends_with("new.txt goes away"));
         assert!(undo.may_miss_some());
     }
@@ -770,7 +957,11 @@ mod tests {
         let copies = place.0.join("chats").join(FOLDER);
         assert!(fs::read_dir(&copies).unwrap().count() > 0);
         drop(undo);
-        assert_eq!(fs::read_dir(&copies).unwrap().count(), 0, "copies go away with the chat");
+        assert_eq!(
+            fs::read_dir(&copies).unwrap().count(),
+            0,
+            "copies go away with the chat"
+        );
     }
 
     #[test]
@@ -778,7 +969,11 @@ mod tests {
         let place = Place::new("undo-edit");
         place.write("real.txt", "one");
         std::os::unix::fs::symlink("real.txt", place.file("link.txt")).unwrap();
-        let touched = touched_by("Edit", &json!({"file_path": place.file("link.txt")}), &place.0.join("chats"));
+        let touched = touched_by(
+            "Edit",
+            &json!({"file_path": place.file("link.txt")}),
+            &place.0.join("chats"),
+        );
         assert!(!touched.by_command && !touched.is_nothing());
         let mut undo = Undo::default();
         undo.add(Kept::copy(touched, &place.0.join("chats").join(FOLDER)));
@@ -797,7 +992,11 @@ mod tests {
         }
         let small = place.0.join("small.txt");
         fs::write(&small, "x").unwrap();
-        let command = format!("grep -r x {} > {}", place.file("").display(), small.display());
+        let command = format!(
+            "grep -r x {} > {}",
+            place.file("").display(),
+            small.display()
+        );
         let touched = touched_by("Bash", &json!({"command": command}), &place.0.join("chats"));
         let kept = Kept::copy(touched, &place.0.join("chats").join(FOLDER));
         assert!(kept.unsure && !kept.before.contains_key(&place.file("1")));
@@ -810,15 +1009,29 @@ mod tests {
         let home = std::env::var("HOME").unwrap();
         let named = |command: &str| {
             let (paths, unsure) = named_in(command, base);
-            (paths.iter().map(|path| path.display().to_string()).collect::<Vec<_>>(), unsure)
+            (
+                paths
+                    .iter()
+                    .map(|path| path.display().to_string())
+                    .collect::<Vec<_>>(),
+                unsure,
+            )
         };
         let expect = |command: &str, paths: &[&str], unsure: bool| {
             let paths = paths.iter().map(|path| path.replace('~', &home)).collect();
             assert_eq!(named(command), (paths, unsure), "{command}");
         };
-        expect("/bin/rm -rf ~/a \"$HOME/b c\"", &["/bin/rm", "~/a", "~/b c"], false);
+        expect(
+            "/bin/rm -rf ~/a \"$HOME/b c\"",
+            &["/bin/rm", "~/a", "~/b c"],
+            false,
+        );
         expect("cd ~/x && /bin/rm y>/z", &["/bin/rm", "~/x/y", "/z"], false);
-        expect("/bin/curl --output=~/f 'a b'\\ c", &["/bin/curl", "~/f", "/nowhere/chats/a b c"], false);
+        expect(
+            "/bin/curl --output=~/f 'a b'\\ c",
+            &["/bin/curl", "~/f", "/nowhere/chats/a b c"],
+            false,
+        );
         expect("/bin/rm $FILE", &["/bin/rm"], true);
         expect("/bin/rm /x/{a,b}", &["/bin/rm"], true);
         expect("/bin/rm '/x/*'", &["/bin/rm", "/x/*"], false);
@@ -828,14 +1041,26 @@ mod tests {
     fn never_touches_folders_that_are_too_wide_or_not_ours() {
         let home = std::env::var("HOME").unwrap();
         let base = PathBuf::from(&home).join(".local/state/quick-assistant");
-        for path in ["/", "/etc/passwd", "/usr/bin/new-thing", &home, &format!("{home}/.local"), "/dev/null"] {
+        for path in [
+            "/",
+            "/etc/passwd",
+            "/usr/bin/new-thing",
+            &home,
+            &format!("{home}/.local"),
+            "/dev/null",
+        ] {
             assert!(!is_kept_safe(Path::new(path), &base), "{path}");
         }
     }
 
     #[test]
     fn patterns() {
-        assert!(fits("a.txt", "*.txt") && fits("abc", "a?c") && fits("abc", "*") && fits("aXbXc", "a*b*c"));
+        assert!(
+            fits("a.txt", "*.txt")
+                && fits("abc", "a?c")
+                && fits("abc", "*")
+                && fits("aXbXc", "a*b*c")
+        );
         assert!(!fits("a.txt.old", "*.txt") && !fits("ac", "a?c"));
         assert!(is_asked_for("Undo that.") && !is_asked_for("undo the rename"));
     }

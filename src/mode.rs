@@ -39,9 +39,13 @@ impl Mode {
     pub fn about(self) -> &'static str {
         match self {
             Self::AskMe => "Shows a question and waits for you",
-            Self::AlwaysYes => "Runs commands and changes files without asking. Buying, sending or deleting online still asks",
+            Self::AlwaysYes => {
+                "Runs commands and changes files without asking. Buying, sending or deleting online still asks"
+            }
             Self::AlwaysNo => "Turns down everything that needs your permission",
-            Self::Away => "No pop-ups. Skips what needs your permission and lists it for when you are back",
+            Self::Away => {
+                "No pop-ups. Skips what needs your permission and lists it for when you are back"
+            }
         }
     }
 
@@ -77,7 +81,11 @@ mod tests {
     use crate::asking::Ask;
 
     fn question(asks: Vec<Ask>, sends_a_file: bool) -> Question {
-        Question { asks, sends_a_file, ..Question::default() }
+        Question {
+            asks,
+            sends_a_file,
+            ..Question::default()
+        }
     }
 
     #[test]
@@ -85,14 +93,36 @@ mod tests {
         let command = question(vec![], false);
         let upload = question(vec![], true);
         let choice = question(vec![Ask::default()], false);
-        let buying = question(vec![Ask { final_step: true, ..Ask::default() }], false);
+        let buying = question(
+            vec![Ask {
+                final_step: true,
+                ..Ask::default()
+            }],
+            false,
+        );
         let all = [&command, &upload, &choice, &buying];
         let decide = |mode: Mode| all.map(|question| mode.decide(question));
         use Decision::{Allow, Refuse, Show};
         assert_eq!(decide(Mode::AskMe), [Show, Show, Show, Show]);
         assert_eq!(decide(Mode::AlwaysYes), [Allow, Show, Show, Show]);
-        assert_eq!(decide(Mode::AlwaysNo), [Refuse(ALWAYS_NO), Refuse(ALWAYS_NO), Show, Refuse(ALWAYS_NO)]);
-        assert_eq!(decide(Mode::Away), [Refuse(AWAY), Refuse(AWAY), Refuse(AWAY_CHOICE), Refuse(AWAY)]);
+        assert_eq!(
+            decide(Mode::AlwaysNo),
+            [
+                Refuse(ALWAYS_NO),
+                Refuse(ALWAYS_NO),
+                Show,
+                Refuse(ALWAYS_NO)
+            ]
+        );
+        assert_eq!(
+            decide(Mode::Away),
+            [
+                Refuse(AWAY),
+                Refuse(AWAY),
+                Refuse(AWAY_CHOICE),
+                Refuse(AWAY)
+            ]
+        );
     }
 
     #[test]

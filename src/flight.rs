@@ -49,14 +49,34 @@ impl Flight {
         let top = corner.1.min(head.1 - ROOM_AROUND_HEAD).floor();
         let right = (corner.0 + size.0).max(head.0 + ROOM_AROUND_HEAD).ceil();
         let bottom = (corner.1 + size.1).max(head.1 + ROOM_AROUND_HEAD).ceil();
-        let spot = Spot { anchor: Anchor::TOP | Anchor::LEFT, margin: (top as i32, 0, 0, left as i32) };
+        let spot = Spot {
+            anchor: Anchor::TOP | Anchor::LEFT,
+            margin: (top as i32, 0, 0, left as i32),
+        };
         let window = ((right - left) as u32, (bottom - top) as u32);
-        let mut panel =
-            Panel::open(screen, qh, Some(output), window, &spot, KeyboardInteractivity::None, &Touch::Nowhere)?;
+        let mut panel = Panel::open(
+            screen,
+            qh,
+            Some(output),
+            window,
+            &spot,
+            KeyboardInteractivity::None,
+            &Touch::Nowhere,
+        )?;
         panel.scale = scale;
         let inside = |(x, y): (f32, f32)| (x - left, y - top);
-        let route = Route { corner: inside(corner), head: inside(head), ..route };
-        Some(Self { panel, way: route.way, picture, route, began: None })
+        let route = Route {
+            corner: inside(corner),
+            head: inside(head),
+            ..route
+        };
+        Some(Self {
+            panel,
+            way: route.way,
+            picture,
+            route,
+            began: None,
+        })
     }
 
     pub fn has_begun(&self) -> bool {
@@ -76,7 +96,11 @@ impl Flight {
         self.panel.show(qh, |canvas, scale| {
             let zoom = size * scale / pixels_per_unit;
             let place = Transform::from_row(zoom, 0.0, 0.0, zoom, left * scale, top * scale);
-            let paint = PixmapPaint { opacity, quality: FilterQuality::Bilinear, ..PixmapPaint::default() };
+            let paint = PixmapPaint {
+                opacity,
+                quality: FilterQuality::Bilinear,
+                ..PixmapPaint::default()
+            };
             canvas.draw_pixmap(0, 0, picture.as_ref(), &paint, place, None);
         });
     }
@@ -107,11 +131,19 @@ mod tests {
     #[test]
     fn goes_from_its_place_into_the_head_and_back() {
         for (way, at_box, at_head) in [(Way::IntoHead, 0.0, 1.0), (Way::OutOfHead, 1.0, 0.0)] {
-            let route = Route { corner: (10.0, 200.0), size: (540.0, 100.0), head: (620.0, 60.0), way };
+            let route = Route {
+                corner: (10.0, 200.0),
+                size: (540.0, 100.0),
+                head: (620.0, 60.0),
+                way,
+            };
             assert_eq!(route.at(at_box), (1.0, (10.0, 200.0), 1.0));
             let (size, (left, top), opacity) = route.at(at_head);
             let middle = (left + 270.0 * size, top + 50.0 * size);
-            assert!((middle.0 - 620.0).abs() < 0.01 && (middle.1 - 60.0).abs() < 0.01, "{middle:?}");
+            assert!(
+                (middle.0 - 620.0).abs() < 0.01 && (middle.1 - 60.0).abs() < 0.01,
+                "{middle:?}"
+            );
             assert!(size < 0.06 && opacity == 0.0);
         }
     }

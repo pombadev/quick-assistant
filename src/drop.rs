@@ -11,7 +11,8 @@ use smithay_client_toolkit::{
         Connection, QueueHandle,
         globals::GlobalList,
         protocol::{
-            wl_data_device::WlDataDevice, wl_data_device_manager::DndAction, wl_seat::WlSeat, wl_surface::WlSurface,
+            wl_data_device::WlDataDevice, wl_data_device_manager::DndAction, wl_seat::WlSeat,
+            wl_surface::WlSurface,
         },
     },
 };
@@ -26,7 +27,10 @@ pub struct Drops {
 
 impl Drops {
     pub fn new(globals: &GlobalList, qh: &QueueHandle<App>) -> Option<Self> {
-        Some(Self { manager: DataDeviceManagerState::bind(globals, qh).ok()?, device: None })
+        Some(Self {
+            manager: DataDeviceManagerState::bind(globals, qh).ok()?,
+            device: None,
+        })
     }
 
     pub fn listen(&mut self, seat: &WlSeat, qh: &QueueHandle<App>) {
@@ -34,7 +38,9 @@ impl Drops {
     }
 
     fn offer(&self) -> Option<DragOffer> {
-        self.device.as_ref()?.data().drag_offer().filter(|offer| offer.with_mime_types(|kinds| kinds.iter().any(|kind| kind == FILE_LIST)))
+        self.device.as_ref()?.data().drag_offer().filter(|offer| {
+            offer.with_mime_types(|kinds| kinds.iter().any(|kind| kind == FILE_LIST))
+        })
     }
 }
 
@@ -45,7 +51,15 @@ impl App {
 }
 
 impl DataDeviceHandler for App {
-    fn enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice, _: f64, _: f64, _: &WlSurface) {
+    fn enter(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlDataDevice,
+        _: f64,
+        _: f64,
+        _: &WlSurface,
+    ) {
         if let Some(offer) = self.dragged_files() {
             offer.accept_mime_type(offer.serial, Some(FILE_LIST.into()));
             offer.set_actions(DndAction::Copy, DndAction::Copy);
@@ -63,8 +77,12 @@ impl DataDeviceHandler for App {
 
     fn drop_performed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {
         self.dropping = false;
-        let Some(offer) = self.dragged_files() else { return };
-        let Ok(mut pipe) = offer.receive(FILE_LIST.into()) else { return offer.destroy() };
+        let Some(offer) = self.dragged_files() else {
+            return;
+        };
+        let Ok(mut pipe) = offer.receive(FILE_LIST.into()) else {
+            return offer.destroy();
+        };
         let events = self.events.clone();
         std::thread::spawn(move || {
             let mut list = vec![];
@@ -73,12 +91,28 @@ impl DataDeviceHandler for App {
                 offer.finish();
             }
             offer.destroy();
-            let _ = events.send(Event::Dropped(dropped_files(&String::from_utf8_lossy(&list))));
+            let _ = events.send(Event::Dropped(dropped_files(&String::from_utf8_lossy(
+                &list,
+            ))));
         });
     }
 }
 
 impl DataOfferHandler for App {
-    fn source_actions(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &mut DragOffer, _: DndAction) {}
-    fn selected_action(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &mut DragOffer, _: DndAction) {}
+    fn source_actions(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &mut DragOffer,
+        _: DndAction,
+    ) {
+    }
+    fn selected_action(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &mut DragOffer,
+        _: DndAction,
+    ) {
+    }
 }

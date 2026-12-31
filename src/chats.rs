@@ -22,32 +22,50 @@ pub struct Unfinished {
 pub fn write_private(file: &Path, text: &str) -> std::io::Result<()> {
     let fresh = file.with_extension("new");
     let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true).mode(0o600).open(&fresh)?.write_all(text.as_bytes())?;
+    options
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&fresh)?
+        .write_all(text.as_bytes())?;
     std::fs::rename(fresh, file)
 }
 
 fn seconds_now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_secs())
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |time| time.as_secs())
 }
 
 fn local_time() -> String {
     let date = Command::new("date").arg("+%Y-%m-%d %H:%M").output();
-    date.map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned()).unwrap_or_default()
+    date.map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+        .unwrap_or_default()
 }
 
 pub fn record(folder: &Path, chat: &str, asked: &str, answer: &str) {
-    let entry = json!({"when": local_time(), "chat": chat, "asked": asked, "answer": answer.trim()});
+    let entry =
+        json!({"when": local_time(), "chat": chat, "asked": asked, "answer": answer.trim()});
     let mut options = std::fs::OpenOptions::new();
     // The first line break keeps this entry whole even if the one before was cut off by a crash.
-    let file = options.append(true).create(true).mode(0o600).open(folder.join(RECORD));
-    if let Err(error) = file.and_then(|mut file| file.write_all(format!("\n{entry}\n").as_bytes())) {
+    let file = options
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .open(folder.join(RECORD));
+    if let Err(error) = file.and_then(|mut file| file.write_all(format!("\n{entry}\n").as_bytes()))
+    {
         eprintln!("Could not save this answer for later searches: {error}");
     }
 }
 
 fn entries(folder: &Path) -> Vec<Value> {
     let text = std::fs::read(folder.join(RECORD)).unwrap_or_default();
-    String::from_utf8_lossy(&text).lines().filter_map(|line| serde_json::from_str(line).ok()).collect()
+    String::from_utf8_lossy(&text)
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect()
 }
 
 pub fn search(folder: &Path, words: &str) -> String {
@@ -56,9 +74,20 @@ pub fn search(folder: &Path, words: &str) -> String {
         .into_iter()
         .rev()
         .map(|entry| {
-            let text = format!("{} {} {}", part(&entry, "when"), part(&entry, "asked"), part(&entry, "answer"));
+            let text = format!(
+                "{} {} {}",
+                part(&entry, "when"),
+                part(&entry, "asked"),
+                part(&entry, "answer")
+            );
             let text = text.to_lowercase();
-            (words.iter().filter(|word| text.contains(word.as_str())).count(), entry)
+            (
+                words
+                    .iter()
+                    .filter(|word| text.contains(word.as_str()))
+                    .count(),
+                entry,
+            )
         })
         .filter(|(matches, _)| words.is_empty() || *matches > 0)
         .collect();
@@ -71,11 +100,19 @@ pub fn search(folder: &Path, words: &str) -> String {
         .take(MOST_SHOWN)
         .map(|(_, entry)| {
             let answer = shortened(part(entry, "answer"));
-            format!("[{}]\nUser: {}\nYou: {answer}", part(entry, "when"), shortened(part(entry, "asked")))
+            format!(
+                "[{}]\nUser: {}\nYou: {answer}",
+                part(entry, "when"),
+                shortened(part(entry, "asked"))
+            )
         })
         .collect();
     let more = found.len().saturating_sub(MOST_SHOWN);
-    let more = if more > 0 { format!("\n\n({more} more; use other words to narrow it down)") } else { String::new() };
+    let more = if more > 0 {
+        format!("\n\n({more} more; use other words to narrow it down)")
+    } else {
+        String::new()
+    };
     format!("{}{more}", shown.join("\n\n"))
 }
 
@@ -100,8 +137,17 @@ pub fn close(folder: &Path) {
 
 /// Every question of a chat with its answer, the oldest first. Nothing if it was never held here.
 pub fn talk(folder: &Path, chat: &str) -> Vec<(String, String)> {
-    let words = |entry: Value| (part(&entry, "asked").to_owned(), part(&entry, "answer").to_owned());
-    entries(folder).into_iter().filter(|entry| entry["chat"] == chat).map(words).collect()
+    let words = |entry: Value| {
+        (
+            part(&entry, "asked").to_owned(),
+            part(&entry, "answer").to_owned(),
+        )
+    };
+    entries(folder)
+        .into_iter()
+        .filter(|entry| entry["chat"] == chat)
+        .map(words)
+        .collect()
 }
 
 pub fn unfinished(folder: &Path, kept_for: Duration) -> Option<Unfinished> {
@@ -111,7 +157,11 @@ pub fn unfinished(folder: &Path, kept_for: Duration) -> Option<Unfinished> {
     if age > kept_for {
         return None;
     }
-    Some(Unfinished { chat: chat.to_owned(), age, talk: talk(folder, chat) })
+    Some(Unfinished {
+        chat: chat.to_owned(),
+        age,
+        talk: talk(folder, chat),
+    })
 }
 
 #[cfg(test)]
@@ -119,7 +169,8 @@ mod tests {
     use super::*;
 
     fn folder(name: &str) -> std::path::PathBuf {
-        let folder = std::env::temp_dir().join(format!("quick-assistant-{name}-{}", std::process::id()));
+        let folder =
+            std::env::temp_dir().join(format!("quick-assistant-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         folder
     }
@@ -127,15 +178,35 @@ mod tests {
     #[test]
     fn finds_old_answers_best_match_first() {
         let folder = folder("search");
-        assert_eq!(search(&folder, "anything"), "Nothing found in earlier chats.");
-        record(&folder, "a", "What app cuts video?", "Kdenlive is a good video editor.");
+        assert_eq!(
+            search(&folder, "anything"),
+            "Nothing found in earlier chats."
+        );
+        record(
+            &folder,
+            "a",
+            "What app cuts video?",
+            "Kdenlive is a good video editor.",
+        );
         record(&folder, "a", "What is 2 + 2?", "4");
-        record(&folder, "b", "How long is the video?", "Ten minutes.\nNot more.");
-        std::fs::write(folder.join(RECORD), std::fs::read_to_string(folder.join(RECORD)).unwrap() + "half a li").unwrap();
+        record(
+            &folder,
+            "b",
+            "How long is the video?",
+            "Ten minutes.\nNot more.",
+        );
+        std::fs::write(
+            folder.join(RECORD),
+            std::fs::read_to_string(folder.join(RECORD)).unwrap() + "half a li",
+        )
+        .unwrap();
         let found = search(&folder, "VIDEO editor");
         assert!(found.find("Kdenlive").unwrap() < found.find("Ten minutes").unwrap());
         assert!(!found.contains("2 + 2"));
-        assert!(search(&folder, "").find("Ten minutes").unwrap() < search(&folder, "").find("Kdenlive").unwrap());
+        assert!(
+            search(&folder, "").find("Ten minutes").unwrap()
+                < search(&folder, "").find("Kdenlive").unwrap()
+        );
         for i in 0..20 {
             record(&folder, "c", &format!("video {i}"), &"é".repeat(2000));
         }
@@ -153,8 +224,12 @@ mod tests {
         record(&folder, "abc", "Bye", "See you");
         keep_open(&folder, "abc");
         let chat = unfinished(&folder, half_an_hour).unwrap();
-        let talk = [("Hi", "Hello"), ("Bye", "See you")].map(|(asked, answer)| (asked.to_owned(), answer.to_owned()));
-        assert_eq!((chat.chat.as_str(), chat.talk.as_slice()), ("abc", talk.as_slice()));
+        let talk = [("Hi", "Hello"), ("Bye", "See you")]
+            .map(|(asked, answer)| (asked.to_owned(), answer.to_owned()));
+        assert_eq!(
+            (chat.chat.as_str(), chat.talk.as_slice()),
+            ("abc", talk.as_slice())
+        );
         std::fs::write(folder.join(LAST), format!("abc {}", seconds_now() - 1801)).unwrap();
         assert!(unfinished(&folder, half_an_hour).is_none());
         keep_open(&folder, "abc");

@@ -56,13 +56,20 @@ fn address() -> PathBuf {
 }
 
 pub fn send(words: &[&str]) -> Result<String, String> {
-    let not_running = "The assistant is not running. Start it with: systemctl --user start quick-assistant";
+    let not_running =
+        "The assistant is not running. Start it with: systemctl --user start quick-assistant";
     let mut stream = UnixStream::connect(address()).map_err(|_| not_running.to_owned())?;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
-    stream.write_all(words.join(BETWEEN_WORDS).as_bytes()).map_err(|e| e.to_string())?;
-    stream.shutdown(Shutdown::Write).map_err(|e| e.to_string())?;
+    stream
+        .write_all(words.join(BETWEEN_WORDS).as_bytes())
+        .map_err(|e| e.to_string())?;
+    stream
+        .shutdown(Shutdown::Write)
+        .map_err(|e| e.to_string())?;
     let mut answer = String::new();
-    stream.read_to_string(&mut answer).map_err(|_| "The assistant did not answer.".to_owned())?;
+    stream
+        .read_to_string(&mut answer)
+        .map_err(|_| "The assistant did not answer.".to_owned())?;
     Ok(answer)
 }
 
@@ -98,7 +105,9 @@ fn serve(mut stream: UnixStream, events: &Sender<Event>) -> Option<()> {
         Some(order) => {
             let (reply, answer) = mpsc::channel();
             events.send(Event::Order(order, reply)).ok()?;
-            answer.recv_timeout(Duration::from_secs(10)).unwrap_or_default()
+            answer
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap_or_default()
         }
         None => "I don't know that order.".to_owned(),
     };
@@ -112,11 +121,20 @@ mod tests {
     #[test]
     fn reads_orders() {
         assert_eq!(Order::read(&["type"]), Some(Order::Type));
-        assert_eq!(Order::read(&["point", "10", "20.5"]), Some(Order::Point(10.0, 20.5)));
-        assert_eq!(Order::read(&["ask", "what", "time"]), Some(Order::Ask("what time".into())));
+        assert_eq!(
+            Order::read(&["point", "10", "20.5"]),
+            Some(Order::Point(10.0, 20.5))
+        );
+        assert_eq!(
+            Order::read(&["ask", "what", "time"]),
+            Some(Order::Ask("what time".into()))
+        );
         assert_eq!(Order::read(&["point", "ten"]), None);
         assert_eq!(Order::read(&[]), None);
-        assert_eq!(Order::read(&["mode", "always", "no"]), Some(Order::Mode(Some(Mode::AlwaysNo))));
+        assert_eq!(
+            Order::read(&["mode", "always", "no"]),
+            Some(Order::Mode(Some(Mode::AlwaysNo)))
+        );
         assert_eq!(Order::read(&["mode", "whatever"]), None);
         assert_eq!(Order::read(&["wake", "on"]), Some(Order::Wake(Some(true))));
         assert_eq!(Order::read(&["wake", "maybe"]), None);
@@ -126,10 +144,17 @@ mod tests {
     fn keeps_every_line_of_a_question() {
         let (mut mine, theirs) = UnixStream::pair().unwrap();
         let (events, inbox) = smithay_client_toolkit::reexports::calloop::channel::channel();
-        mine.write_all(["ask", "a list:\n- one\n- two", "how many?"].join(BETWEEN_WORDS).as_bytes()).unwrap();
+        mine.write_all(
+            ["ask", "a list:\n- one\n- two", "how many?"]
+                .join(BETWEEN_WORDS)
+                .as_bytes(),
+        )
+        .unwrap();
         mine.shutdown(Shutdown::Write).unwrap();
         let server = std::thread::spawn(move || serve(theirs, &events));
-        let Ok(Event::Order(order, reply)) = inbox.recv() else { panic!("no order came") };
+        let Ok(Event::Order(order, reply)) = inbox.recv() else {
+            panic!("no order came")
+        };
         assert_eq!(order, Order::Ask("a list:\n- one\n- two how many?".into()));
         reply.send("fine".into()).unwrap();
         server.join().unwrap();

@@ -1,7 +1,7 @@
 //! One request and the chat it belongs to. Several can run at the same time, and only one of them is in the box.
+use crate::ai::{Reply, RunningAi};
 use crate::asking::{Asking, Question};
 use crate::attach::{Attached, may_read};
-use crate::ai::{RunningAi, Reply};
 use crate::mode::{Decision, Mode};
 use crate::undo::{self, Kept, Undo};
 use crate::{Event, chat_folder, chats};
@@ -102,7 +102,11 @@ impl Job {
     }
 
     pub fn asking(&self) -> Option<&Asking> {
-        if let Phase::Asking(asking) = &self.phase { Some(asking) } else { None }
+        if let Phase::Asking(asking) = &self.phase {
+            Some(asking)
+        } else {
+            None
+        }
     }
 
     /// Nothing was asked here yet.
@@ -117,7 +121,11 @@ impl Job {
         if before.is_empty() && answer.is_empty() {
             return;
         }
-        let answer = if answer.trim().is_empty() { self.problem.take().unwrap_or_default() } else { answer };
+        let answer = if answer.trim().is_empty() {
+            self.problem.take().unwrap_or_default()
+        } else {
+            answer
+        };
         let earlier = Rc::make_mut(&mut self.earlier);
         earlier.push((before, answer));
         if earlier.len() > MOST_EARLIER {
@@ -195,8 +203,14 @@ impl Job {
                 let name = self.ai.take().map_or("The AI", |ai| ai.ai().name());
                 self.turns = 0;
                 if !self.is_idle() {
-                    let why = if why.is_empty() { "no reason given".to_owned() } else { why };
-                    self.finish(Some(format!("{name} stopped by itself ({why}). Ask again to restart it.")));
+                    let why = if why.is_empty() {
+                        "no reason given".to_owned()
+                    } else {
+                        why
+                    };
+                    self.finish(Some(format!(
+                        "{name} stopped by itself ({why}). Ask again to restart it."
+                    )));
                     return Told::Finished;
                 }
             }
@@ -212,8 +226,14 @@ impl Job {
     /// Settles waiting questions that need nobody, until one does.
     pub fn next_question(&mut self, mode: Mode, events: &Sender<Event>) -> Told {
         while matches!(self.phase, Phase::Working | Phase::Idle) {
-            let Some(question) = self.waiting.pop_front() else { break };
-            let decision = if self.is_settled(&question) { Decision::Allow } else { mode.decide(&question) };
+            let Some(question) = self.waiting.pop_front() else {
+                break;
+            };
+            let decision = if self.is_settled(&question) {
+                Decision::Allow
+            } else {
+                mode.decide(&question)
+            };
             match decision {
                 Decision::Allow => self.allow(question, events),
                 Decision::Refuse(why) => self.tell_ai(|ai| ai.refuse_because(&question, why)),
@@ -233,7 +253,11 @@ impl Job {
         if touched.is_nothing() {
             return self.tell_ai(|ai| ai.allow(&question));
         }
-        let (number, events, store) = (self.number, events.clone(), chat_folder().join(undo::FOLDER));
+        let (number, events, store) = (
+            self.number,
+            events.clone(),
+            chat_folder().join(undo::FOLDER),
+        );
         std::thread::spawn(move || {
             let kept = Kept::copy(touched, &store);
             let _ = events.send(Event::Kept(number, Box::new((question, kept))));
@@ -252,7 +276,11 @@ impl Job {
         }
         self.status.clear();
         self.undo.settle();
-        self.problem = if std::mem::take(&mut self.stopped) { Some("Stopped.".into()) } else { error };
+        self.problem = if std::mem::take(&mut self.stopped) {
+            Some("Stopped.".into())
+        } else {
+            error
+        };
         if self.problem.is_none() && self.answer.trim().is_empty() {
             self.answer = "Done.".into();
         }
@@ -280,7 +308,11 @@ mod tests {
     }
 
     fn choice(id: &str) -> Question {
-        Question { id: id.into(), asks: vec![Ask::default()], ..Question::default() }
+        Question {
+            id: id.into(),
+            asks: vec![Ask::default()],
+            ..Question::default()
+        }
     }
 
     #[test]
@@ -289,18 +321,35 @@ mod tests {
         job.ask("Second".into());
         job.answer = "2".into();
         job.ask("Third".into());
-        let said = [("Something slow", ""), ("Second", "2")].map(|(asked, answer)| (asked.to_owned(), answer.to_owned()));
-        assert_eq!((job.earlier.as_slice(), job.asked.as_str(), job.answer.as_str()), (said.as_slice(), "Third", ""));
+        let said = [("Something slow", ""), ("Second", "2")]
+            .map(|(asked, answer)| (asked.to_owned(), answer.to_owned()));
+        assert_eq!(
+            (
+                job.earlier.as_slice(),
+                job.asked.as_str(),
+                job.answer.as_str()
+            ),
+            (said.as_slice(), "Third", "")
+        );
         job.show_talk(said.to_vec());
-        assert_eq!((job.earlier.len(), job.asked.as_str(), job.answer.as_str()), (1, "Second", "2"));
+        assert_eq!(
+            (job.earlier.len(), job.asked.as_str(), job.answer.as_str()),
+            (1, "Second", "2")
+        );
     }
 
     #[test]
     fn questions_come_one_at_a_time() {
         let (events, _inbox) = channel();
         let mut job = working();
-        assert_eq!(job.hear(Reply::Asks(choice("a")), Mode::AskMe, &events), Told::Asks);
-        assert_eq!(job.hear(Reply::Asks(choice("b")), Mode::AskMe, &events), Told::Nothing);
+        assert_eq!(
+            job.hear(Reply::Asks(choice("a")), Mode::AskMe, &events),
+            Told::Asks
+        );
+        assert_eq!(
+            job.hear(Reply::Asks(choice("b")), Mode::AskMe, &events),
+            Told::Nothing
+        );
         assert_eq!(job.asking().unwrap().question.id, "a");
         job.hear(Reply::NoLongerAsks("a".into()), Mode::AskMe, &events);
         assert_eq!(job.next_question(Mode::AskMe, &events), Told::Asks);
@@ -312,7 +361,10 @@ mod tests {
         let (events, _inbox) = channel();
         let mut job = working();
         job.phase = Phase::Listening;
-        assert_eq!(job.hear(Reply::Asks(choice("a")), Mode::AskMe, &events), Told::Nothing);
+        assert_eq!(
+            job.hear(Reply::Asks(choice("a")), Mode::AskMe, &events),
+            Told::Nothing
+        );
         job.back_from_listening();
         assert_eq!(job.next_question(Mode::AskMe, &events), Told::Asks);
     }
@@ -322,9 +374,15 @@ mod tests {
         let (events, _inbox) = channel();
         let mut job = working();
         job.turns = 2;
-        assert_eq!(job.hear(Reply::Finished { error: None }, Mode::AskMe, &events), Told::Nothing);
+        assert_eq!(
+            job.hear(Reply::Finished { error: None }, Mode::AskMe, &events),
+            Told::Nothing
+        );
         job.hear(Reply::Words("42".into()), Mode::AskMe, &events);
-        assert_eq!(job.hear(Reply::Finished { error: None }, Mode::AskMe, &events), Told::Finished);
+        assert_eq!(
+            job.hear(Reply::Finished { error: None }, Mode::AskMe, &events),
+            Told::Finished
+        );
         assert!(job.is_idle() && !job.is_busy() && job.answer == "42");
     }
 }

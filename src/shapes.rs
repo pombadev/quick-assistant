@@ -82,13 +82,19 @@ impl Placed {
         let (cos, sin) = (self.turned.cos().abs(), self.turned.sin().abs());
         let around = |w: f32, h: f32| {
             let (w, h) = (w * cos + h * sin, w * sin + h * cos);
-            ((self.at.0 - w, self.at.1 - h), (self.at.0 + w, self.at.1 + h))
+            (
+                (self.at.0 - w, self.at.1 - h),
+                (self.at.0 + w, self.at.1 + h),
+            )
         };
         match &self.form {
             Form::Oval(w, h) | Form::FlatOval(w, h) | Form::Rounded(w, h, _) => around(*w, *h),
             Form::Outline(edge) => {
                 let (left, top) = (edge.left as f32, self.at.1 + edge.top);
-                ((left, top), (left + edge.width as f32, top + edge.height as f32 - 1.0))
+                (
+                    (left, top),
+                    (left + edge.width as f32, top + edge.height as f32 - 1.0),
+                )
             }
         }
     }
@@ -127,10 +133,17 @@ impl Placed {
                 let part = (row - above as f32).min(1.0);
                 let first = (columns[0] - 0.5) as i32 - edge.left;
                 let from = above * edge.width + first.max(0) as usize;
-                let (above, below) = (&edge.distances[from..], &edge.distances[from + edge.width..]);
+                let (above, below) = (
+                    &edge.distances[from..],
+                    &edge.distances[from + edge.width..],
+                );
                 for ((out, above), below) in out.iter_mut().zip(above).zip(below) {
                     let distance = above + (below - above) * part;
-                    *out = if is_first { distance } else { out.min(distance) };
+                    *out = if is_first {
+                        distance
+                    } else {
+                        out.min(distance)
+                    };
                 }
             }
         }
@@ -155,17 +168,25 @@ fn from_flat_oval(x: f32, y: f32, w: f32, h: f32) -> f32 {
     let (across, down) = nearer(nearer(nearer(start, x, y, w, h), x, y, w, h), x, y, w, h);
     let (off_x, off_y) = (x - w * across, y - h * down);
     let distance = (off_x * off_x + off_y * off_y).sqrt();
-    if (x / w) * (x / w) + (y / h) * (y / h) < 1.0 { -distance } else { distance }
+    if (x / w) * (x / w) + (y / h) * (y / h) < 1.0 {
+        -distance
+    } else {
+        distance
+    }
 }
 
 /// One step along the oval toward the point on it that is nearest to x, y.
 #[inline(always)]
 fn nearer((across, down): Spot, x: f32, y: f32, w: f32, h: f32) -> Spot {
     let apart = w * w - h * h;
-    let (middle_x, middle_y) = (apart * across * across * across / w, -apart * down * down * down / h);
+    let (middle_x, middle_y) = (
+        apart * across * across * across / w,
+        -apart * down * down * down / h,
+    );
     let (edge_x, edge_y) = (w * across - middle_x, h * down - middle_y);
     let (way_x, way_y) = (x - middle_x, y - middle_y);
-    let longer = ((edge_x * edge_x + edge_y * edge_y) / (way_x * way_x + way_y * way_y + 1e-9)).sqrt();
+    let longer =
+        ((edge_x * edge_x + edge_y * edge_y) / (way_x * way_x + way_y * way_y + 1e-9)).sqrt();
     let across = ((way_x * longer + middle_x) / w).max(0.0).min(1.0);
     let down = ((way_y * longer + middle_y) / h).max(0.0).min(1.0);
     let long = (across * across + down * down + 1e-9).sqrt();
@@ -187,11 +208,21 @@ impl Shape {
         let (mut from, mut to) = ((f32::MAX, f32::MAX), (f32::MIN, f32::MIN));
         for form in forms.iter().flatten() {
             let (low, high) = form.reach();
-            let grown = if let Form::Outline(_) = form.form { 0.0 } else { grown };
+            let grown = if let Form::Outline(_) = form.form {
+                0.0
+            } else {
+                grown
+            };
             from = (from.0.min(low.0 - grown), from.1.min(low.1 - grown));
             to = (to.0.max(high.0 + grown), to.1.max(high.1 + grown));
         }
-        Self { forms, layers, above_hole_only: false, from, to }
+        Self {
+            forms,
+            layers,
+            above_hole_only: false,
+            from,
+            to,
+        }
     }
 
     pub fn above_hole_only(mut self, only: bool) -> Self {
@@ -204,7 +235,12 @@ impl Picture {
     pub fn new(pixels: Pixmap) -> Self {
         let (width, height) = (pixels.width() as usize, pixels.height() as usize);
         let (mut from, mut to) = ((width, height), (0, 0));
-        for (at, _) in pixels.pixels().iter().enumerate().filter(|(_, pixel)| pixel.alpha() > 0) {
+        for (at, _) in pixels
+            .pixels()
+            .iter()
+            .enumerate()
+            .filter(|(_, pixel)| pixel.alpha() > 0)
+        {
             let (x, y) = (at % width, at / width);
             from = (from.0.min(x), from.1.min(y));
             to = (to.0.max(x + 1), to.1.max(y + 1));
@@ -222,9 +258,20 @@ impl Outline {
         let top = (bounds.top() - room).floor();
         let width = ((bounds.right() + room).ceil() as i32 - left) as usize;
         let height = (bounds.bottom() + room - top).ceil() as usize + 1;
-        let spots = (0..width * height).map(|at| (left as f32 + (at % width) as f32 + 0.5, top + (at / width) as f32));
+        let spots = (0..width * height).map(|at| {
+            (
+                left as f32 + (at % width) as f32 + 0.5,
+                top + (at / width) as f32,
+            )
+        });
         let distances = spots.map(|spot| distance_to_lines(spot, &lines)).collect();
-        Self { left, top, width, height, distances }
+        Self {
+            left,
+            top,
+            width,
+            height,
+            distances,
+        }
     }
 }
 
@@ -252,12 +299,18 @@ fn straight_lines(path: &Path) -> Vec<(Spot, Spot)> {
             }
             PathSegment::QuadTo(a, to) => bend(&|t, from| {
                 let (u, v, w) = ((1.0 - t) * (1.0 - t), 2.0 * t * (1.0 - t), t * t);
-                (u * from.0 + v * a.x + w * to.x, u * from.1 + v * a.y + w * to.y)
+                (
+                    u * from.0 + v * a.x + w * to.x,
+                    u * from.1 + v * a.y + w * to.y,
+                )
             }),
             PathSegment::CubicTo(a, b, to) => bend(&|t, from| {
                 let s = 1.0 - t;
                 let (u, v, w, z) = (s * s * s, 3.0 * s * s * t, 3.0 * s * t * t, t * t * t);
-                (u * from.0 + v * a.x + w * b.x + z * to.x, u * from.1 + v * a.y + w * b.y + z * to.y)
+                (
+                    u * from.0 + v * a.x + w * b.x + z * to.x,
+                    u * from.1 + v * a.y + w * b.y + z * to.y,
+                )
             }),
             PathSegment::Close => {
                 lines.push((pen, start));
@@ -272,14 +325,20 @@ fn distance_to_lines((x, y): Spot, lines: &[(Spot, Spot)]) -> f32 {
     let (mut nearest, mut is_inside) = (f32::MAX, false);
     for ((ax, ay), (bx, by)) in lines.iter().copied() {
         let (along_x, along_y, to_x, to_y) = (bx - ax, by - ay, x - ax, y - ay);
-        let part = ((to_x * along_x + to_y * along_y) / (along_x * along_x + along_y * along_y).max(1e-9)).clamp(0.0, 1.0);
+        let part = ((to_x * along_x + to_y * along_y)
+            / (along_x * along_x + along_y * along_y).max(1e-9))
+        .clamp(0.0, 1.0);
         let (off_x, off_y) = (to_x - along_x * part, to_y - along_y * part);
         nearest = nearest.min(off_x * off_x + off_y * off_y);
         if (ay > y) != (by > y) && x < along_x * (y - ay) / along_y + ax {
             is_inside = !is_inside;
         }
     }
-    if is_inside { -nearest.sqrt() } else { nearest.sqrt() }
+    if is_inside {
+        -nearest.sqrt()
+    } else {
+        nearest.sqrt()
+    }
 }
 
 /// Red, green, blue and see-through values of one row.
@@ -356,14 +415,26 @@ impl Row {
         }
     }
 
-    fn fill(&mut self, shape: &Shape, sky: &Sky, columns: &[f32], (from, to): (usize, usize), y: f32, is_clipped: bool) {
+    fn fill(
+        &mut self,
+        shape: &Shape,
+        sky: &Sky,
+        columns: &[f32],
+        (from, to): (usize, usize),
+        y: f32,
+        is_clipped: bool,
+    ) {
         let distances = &mut self.distances[from..to];
         for (i, form) in shape.forms.iter().flatten().enumerate() {
             form.distances(&columns[from..to], y, distances, i == 0);
         }
         let cover = &mut self.cover[from..to];
         for (grow, ink) in &shape.layers {
-            let strength = if let Ink::Plain([.., alpha]) = ink { f32::from(*alpha) / 255.0 } else { 1.0 };
+            let strength = if let Ink::Plain([.., alpha]) = ink {
+                f32::from(*alpha) / 255.0
+            } else {
+                1.0
+            };
             for (cover, distance) in cover.iter_mut().zip(&*distances) {
                 *cover = (grow + 0.5 - distance).clamp(0.0, 1.0) * strength;
             }
@@ -382,9 +453,18 @@ impl Row {
                     }
                 }
                 Ink::Sky(darkened) => {
-                    look_up(sky, &columns[from..to], y, darkened, &mut self.sky_line, &mut self.sky);
+                    look_up(
+                        sky,
+                        &columns[from..to],
+                        y,
+                        darkened,
+                        &mut self.sky_line,
+                        &mut self.sky,
+                    );
                     for (under, sky) in self.inks.iter_mut().zip(&self.sky) {
-                        for ((under, cover), ink) in under[from..to].iter_mut().zip(&*cover).zip(sky) {
+                        for ((under, cover), ink) in
+                            under[from..to].iter_mut().zip(&*cover).zip(sky)
+                        {
                             *under += (ink - *under) * cover;
                         }
                     }
@@ -398,7 +478,12 @@ impl Row {
 
     fn write(&mut self, out: &mut [[u8; 4]], from: usize, to: usize) {
         let [r, g, b, a] = &mut self.inks;
-        let (r, g, b, a) = (&mut r[from..to], &mut g[from..to], &mut b[from..to], &mut a[from..to]);
+        let (r, g, b, a) = (
+            &mut r[from..to],
+            &mut g[from..to],
+            &mut b[from..to],
+            &mut a[from..to],
+        );
         for ((((out, r), g), b), a) in out.iter_mut().zip(&*r).zip(&*g).zip(&*b).zip(&*a) {
             let [r, g, b, a] = [r, g, b, a].map(|ink| (ink + LAST_BITS_ARE_WHOLE).to_bits() & 255);
             *out = (r | g << 8 | b << 16 | a << 24).to_le_bytes();
@@ -410,7 +495,14 @@ impl Row {
 }
 
 /// The sky goes on forever: past its edge it is mirrored.
-fn look_up(sky: &Sky, columns: &[f32], y: f32, darkened: f32, line: &mut Vec<[f32; 4]>, out: &mut [Vec<f32>; 3]) {
+fn look_up(
+    sky: &Sky,
+    columns: &[f32],
+    y: f32,
+    darkened: f32,
+    line: &mut Vec<[f32; 4]>,
+    out: &mut [Vec<f32>; 3],
+) {
     const NIGHT: [f32; 4] = [5.0, 6.0, 26.0, 255.0];
     let (width, height) = (sky.picture.width() as i32, sky.picture.height() as i32);
     let mirrored = |at: i32, size: i32| if at < size { at } else { 2 * size - 1 - at };
@@ -446,7 +538,8 @@ fn look_up(sky: &Sky, columns: &[f32], y: f32, darkened: f32, line: &mut Vec<[f3
         let left = at as usize;
         let part = at - left as f32;
         let (left, right) = (line[left], line[left + 1]);
-        let mixed: [f32; 4] = std::array::from_fn(|ink| left[ink] + (right[ink] - left[ink]) * part);
+        let mixed: [f32; 4] =
+            std::array::from_fn(|ink| left[ink] + (right[ink] - left[ink]) * part);
         [*red, *green, *blue, _] = mixed;
     }
 }

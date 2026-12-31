@@ -8,8 +8,26 @@ use std::time::{Duration, Instant};
 pub const TOO_SOON_TO_CLICK: Duration = Duration::from_millis(400);
 const FINAL_STEP: &str = "final step";
 const FINAL_WORDS: [&str; 20] = [
-    "buy", "purchase", "pay", "order", "book", "send", "post", "reply", "submit", "publish", "share", "transfer",
-    "delete", "remove", "erase", "cancel", "subscribe", "sign", "signup", "checkout",
+    "buy",
+    "purchase",
+    "pay",
+    "order",
+    "book",
+    "send",
+    "post",
+    "reply",
+    "submit",
+    "publish",
+    "share",
+    "transfer",
+    "delete",
+    "remove",
+    "erase",
+    "cancel",
+    "subscribe",
+    "sign",
+    "signup",
+    "checkout",
 ];
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -47,14 +65,29 @@ impl Ask {
         let choice = |option: &Value| {
             let (label, about) = (text(&option["label"]), text(&option["description"]));
             let says_more = plain(&about) != plain(&label);
-            Choice { about: if says_more { about } else { String::new() }, label }
+            Choice {
+                about: if says_more { about } else { String::new() },
+                label,
+            }
         };
-        let choices: Vec<Choice> = asked["options"].as_array().into_iter().flatten().map(choice).collect();
+        let choices: Vec<Choice> = asked["options"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(choice)
+            .collect();
         let labels = choices.iter().map(|choice| choice.label.as_str());
-        let said = labels.chain([asked["question"].as_str().unwrap_or_default()]).collect::<Vec<_>>().join(" ");
-        let has_final_word = plain(&said).split(' ').any(|word| FINAL_WORDS.contains(&word));
+        let said = labels
+            .chain([asked["question"].as_str().unwrap_or_default()])
+            .collect::<Vec<_>>()
+            .join(" ");
+        let has_final_word = plain(&said)
+            .split(' ')
+            .any(|word| FINAL_WORDS.contains(&word));
         Self {
-            final_step: has_final_word || plain(&text(&asked["question"])).starts_with(FINAL_STEP) || text(&asked["header"]).to_lowercase() == FINAL_STEP,
+            final_step: has_final_word
+                || plain(&text(&asked["question"])).starts_with(FINAL_STEP)
+                || text(&asked["header"]).to_lowercase() == FINAL_STEP,
             text: asked["question"].as_str().unwrap_or_default().to_owned(),
             several: asked["multiSelect"] == true,
             choices,
@@ -64,11 +97,16 @@ impl Ask {
     /// "How many?" is better answered with a number than with the number of a choice.
     pub fn numbers_pick(&self) -> bool {
         let has_digit = |choice: &Choice| choice.label.chars().any(|c| c.is_ascii_digit());
-        !self.choices.iter().any(has_digit) && !plain(&self.text).split(' ').any(|word| word == "how")
+        !self.choices.iter().any(has_digit)
+            && !plain(&self.text).split(' ').any(|word| word == "how")
     }
 
     fn only_choice(&self, fits: impl Fn(&str) -> bool) -> Option<usize> {
-        let mut found = self.choices.iter().enumerate().filter(|(_, choice)| fits(&plain(&choice.label)));
+        let mut found = self
+            .choices
+            .iter()
+            .enumerate()
+            .filter(|(_, choice)| fits(&plain(&choice.label)));
         let first = found.next()?.0;
         found.next().is_none().then_some(first)
     }
@@ -91,7 +129,9 @@ impl Ask {
 
 fn plain(text: &str) -> String {
     let text = text.to_lowercase().replace(['\'', '’'], "");
-    let words = text.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty());
+    let words = text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty());
     words.collect::<Vec<_>>().join(" ")
 }
 
@@ -110,8 +150,13 @@ fn is_no(label: &str) -> bool {
 
 /// The place in the list, and whether it can only mean a place in the list.
 fn number_in(words: &str) -> Option<(usize, bool)> {
-    let bare = words.trim_start_matches("the ").trim_end_matches(" one").trim_end_matches(" please");
-    let named = bare.strip_prefix("number ").or(bare.strip_prefix("option "));
+    let bare = words
+        .trim_start_matches("the ")
+        .trim_end_matches(" one")
+        .trim_end_matches(" please");
+    let named = bare
+        .strip_prefix("number ")
+        .or(bare.strip_prefix("option "));
     let place = |list: [&str; 4], word: &str| list.iter().position(|one| *one == word);
     if let Some(at) = place(["first", "second", "third", "fourth"], bare) {
         return Some((at, true));
@@ -158,7 +203,10 @@ pub struct Asking {
 
 impl Asking {
     pub fn new(question: Question) -> Self {
-        let picks = question.asks.iter().map(|ask| Picks { ticked: vec![false; ask.choices.len()], ..Picks::default() });
+        let picks = question.asks.iter().map(|ask| Picks {
+            ticked: vec![false; ask.choices.len()],
+            ..Picks::default()
+        });
         Self {
             picks: picks.collect(),
             question,
@@ -185,7 +233,11 @@ impl Asking {
     /// "2 of 3", or nothing for a single question.
     pub fn step(&self) -> String {
         let all = self.question.asks.len();
-        if all > 1 { format!("{} of {all}", self.at + 1) } else { String::new() }
+        if all > 1 {
+            format!("{} of {all}", self.at + 1)
+        } else {
+            String::new()
+        }
     }
 
     pub fn is_first(&self) -> bool {
@@ -197,35 +249,63 @@ impl Asking {
     }
 
     pub fn earlier_answers(&self) -> Vec<(String, String)> {
-        (0..self.at).map(|at| (self.question.asks[at].text.clone(), self.answer(at).unwrap_or_default())).collect()
+        (0..self.at)
+            .map(|at| {
+                (
+                    self.question.asks[at].text.clone(),
+                    self.answer(at).unwrap_or_default(),
+                )
+            })
+            .collect()
     }
 
     pub fn is_lit(&self, choice: usize) -> bool {
-        self.picks.get(self.at).is_some_and(|picks| picks.lit == Some(choice))
+        self.picks
+            .get(self.at)
+            .is_some_and(|picks| picks.lit == Some(choice))
     }
 
     pub fn is_ticked(&self, choice: usize) -> bool {
-        self.picks.get(self.at).is_some_and(|picks| picks.ticked.get(choice) == Some(&true))
+        self.picks
+            .get(self.at)
+            .is_some_and(|picks| picks.ticked.get(choice) == Some(&true))
     }
 
     pub fn ticked(&self) -> usize {
-        self.picks.get(self.at).map_or(0, |picks| picks.ticked.iter().filter(|ticked| **ticked).count())
+        self.picks.get(self.at).map_or(0, |picks| {
+            picks.ticked.iter().filter(|ticked| **ticked).count()
+        })
     }
 
     pub fn has_pick(&self) -> bool {
-        self.ask().is_some_and(|ask| if ask.several { self.ticked() > 0 } else { self.picks[self.at].lit.is_some() })
+        self.ask().is_some_and(|ask| {
+            if ask.several {
+                self.ticked() > 0
+            } else {
+                self.picks[self.at].lit.is_some()
+            }
+        })
     }
 
     /// Buying, sending, deleting and the like need a click or a typed yes, but backing out does not.
     pub fn needs_a_clear_yes(&self) -> bool {
         let Some(ask) = self.ask() else { return true };
         let backs_out = |choice: &Choice| is_no(&plain(&choice.label));
-        let lit = self.picks[self.at].lit.filter(|_| !ask.several).map(|lit| &ask.choices[lit]);
+        let lit = self.picks[self.at]
+            .lit
+            .filter(|_| !ask.several)
+            .map(|lit| &ask.choices[lit]);
         ask.final_step && !lit.is_some_and(backs_out)
     }
 
     pub fn move_light(&mut self, by: isize) {
-        let Some(count) = self.ask().map(|ask| ask.choices.len()).filter(|count| *count > 0) else { return };
+        let Some(count) = self
+            .ask()
+            .map(|ask| ask.choices.len())
+            .filter(|count| *count > 0)
+        else {
+            return;
+        };
         let lit = &mut self.picks[self.at].lit;
         let last = count as isize - 1;
         *lit = Some(match *lit {
@@ -236,7 +316,9 @@ impl Asking {
     }
 
     pub fn pick(&mut self, choice: usize) {
-        let Some(ask) = self.ask().filter(|ask| choice < ask.choices.len()) else { return };
+        let Some(ask) = self.ask().filter(|ask| choice < ask.choices.len()) else {
+            return;
+        };
         let several = ask.several;
         let picks = &mut self.picks[self.at];
         picks.lit = Some(choice);
@@ -253,9 +335,14 @@ impl Asking {
     }
 
     pub fn pick_number(&mut self, typed: &str) -> bool {
-        let number = typed.parse::<usize>().ok().and_then(|number| number.checked_sub(1));
+        let number = typed
+            .parse::<usize>()
+            .ok()
+            .and_then(|number| number.checked_sub(1));
         let fits = |ask: &Ask, number: usize| number < ask.choices.len() && ask.numbers_pick();
-        let Some(number) = number.filter(|n| self.ask().is_some_and(|ask| fits(ask, *n))) else { return false };
+        let Some(number) = number.filter(|n| self.ask().is_some_and(|ask| fits(ask, *n))) else {
+            return false;
+        };
         let before = self.picks[self.at].clone();
         self.pick(number);
         self.just_typed_number = Some((typed.to_owned(), before));
@@ -263,7 +350,9 @@ impl Asking {
     }
 
     pub fn take_typed_number(&mut self) -> Option<TypedNumber> {
-        self.just_typed_number.take().map(|(text, before)| TypedNumber { text, before })
+        self.just_typed_number
+            .take()
+            .map(|(text, before)| TypedNumber { text, before })
     }
 
     /// The number was the start of an own answer, such as "3 days".
@@ -304,8 +393,19 @@ impl Asking {
 
     fn answer(&self, at: usize) -> Option<String> {
         let (ask, picks) = (&self.question.asks[at], &self.picks[at]);
-        let is_picked = |choice: usize| if ask.several { picks.ticked[choice] } else { picks.lit == Some(choice) };
-        let labels = ask.choices.iter().enumerate().filter(|(i, _)| is_picked(*i)).map(|(_, c)| c.label.as_str());
+        let is_picked = |choice: usize| {
+            if ask.several {
+                picks.ticked[choice]
+            } else {
+                picks.lit == Some(choice)
+            }
+        };
+        let labels = ask
+            .choices
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| is_picked(*i))
+            .map(|(_, c)| c.label.as_str());
         let own = Some(picks.own_words.trim()).filter(|own| !own.is_empty());
         let parts: Vec<&str> = labels.chain(own).collect();
         (!parts.is_empty()).then(|| parts.join(", "))
@@ -322,7 +422,11 @@ impl Asking {
             self.since = Instant::now();
             return Outcome::NextQuestion;
         }
-        Outcome::AllAnswered((0..self.picks.len()).map(|at| self.answer(at).unwrap_or_default()).collect())
+        Outcome::AllAnswered(
+            (0..self.picks.len())
+                .map(|at| self.answer(at).unwrap_or_default())
+                .collect(),
+        )
     }
 
     pub fn go_back(&mut self, own_words: &str) {
@@ -334,7 +438,10 @@ impl Asking {
     }
 
     pub fn own_words(&self) -> String {
-        self.picks.get(self.at).map(|picks| picks.own_words.clone()).unwrap_or_default()
+        self.picks
+            .get(self.at)
+            .map(|picks| picks.own_words.clone())
+            .unwrap_or_default()
     }
 }
 
@@ -349,8 +456,16 @@ mod tests {
     use serde_json::json;
 
     fn asking(questions: Value) -> Asking {
-        let asks = questions.as_array().unwrap().iter().map(Ask::read).collect();
-        Asking::new(Question { asks, ..Question::default() })
+        let asks = questions
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(Ask::read)
+            .collect();
+        Asking::new(Question {
+            asks,
+            ..Question::default()
+        })
     }
 
     fn one(text: &str, labels: &[&str], several: bool) -> Asking {
@@ -370,7 +485,10 @@ mod tests {
         tea.move_light(1);
         tea.move_light(1);
         assert_eq!(tea.settle(""), all(&["Black"]));
-        assert_eq!(one("Tea?", &["Green"], false).settle("Mint"), all(&["Mint"]));
+        assert_eq!(
+            one("Tea?", &["Green"], false).settle("Mint"),
+            all(&["Mint"])
+        );
     }
 
     #[test]
@@ -381,13 +499,23 @@ mod tests {
         let mut send = one("Send it?", &["Yes, send it", "No"], false);
         assert_eq!(send.what_is_meant("nope"), Meaning::Picked);
         assert_eq!(send.settle(""), all(&["No"]));
-        assert_eq!(one("Which?", &["Kdenlive", "Shotcut"], false).what_is_meant("yes"), Meaning::WhichOne);
-        assert_eq!(one("Which?", &["Yes, now", "Yes, later"], false).what_is_meant("yes"), Meaning::WhichOne);
+        assert_eq!(
+            one("Which?", &["Kdenlive", "Shotcut"], false).what_is_meant("yes"),
+            Meaning::WhichOne
+        );
+        assert_eq!(
+            one("Which?", &["Yes, now", "Yes, later"], false).what_is_meant("yes"),
+            Meaning::WhichOne
+        );
     }
 
     #[test]
     fn no_never_picks_a_choice_that_cancels_something() {
-        let mut end = one("Cancel your subscription?", &["Cancel subscription", "Keep it"], false);
+        let mut end = one(
+            "Cancel your subscription?",
+            &["Cancel subscription", "Keep it"],
+            false,
+        );
         assert_eq!(end.what_is_meant("no"), Meaning::OwnWords);
         end.pick(0);
         assert!(end.needs_a_clear_yes());
@@ -395,15 +523,28 @@ mod tests {
 
     #[test]
     fn names_and_numbers_pick_but_other_words_are_an_own_answer() {
-        for words in ["shotcut", "2", "two", "the second one", "number two", "Option 2"] {
+        for words in [
+            "shotcut",
+            "2",
+            "two",
+            "the second one",
+            "number two",
+            "Option 2",
+        ] {
             let mut which = one("Which?", &["Kdenlive", "Shotcut"], false);
             assert_eq!(which.what_is_meant(words), Meaning::Picked, "{words}");
             assert_eq!(which.settle(""), all(&["Shotcut"]), "{words}");
         }
         for words in ["not Shotcut", "three", "something else"] {
-            assert_eq!(one("Which?", &["Kdenlive", "Shotcut"], false).what_is_meant(words), Meaning::OwnWords);
+            assert_eq!(
+                one("Which?", &["Kdenlive", "Shotcut"], false).what_is_meant(words),
+                Meaning::OwnWords
+            );
         }
-        assert_eq!(one("How many?", &["Ten", "Twenty"], false).what_is_meant("two"), Meaning::OwnWords);
+        assert_eq!(
+            one("How many?", &["Ten", "Twenty"], false).what_is_meant("two"),
+            Meaning::OwnWords
+        );
     }
 
     #[test]
@@ -425,7 +566,10 @@ mod tests {
         }
         assert_eq!(apps.ticked(), 2);
         assert_eq!(apps.what_is_meant("ok"), Meaning::Picked);
-        assert_eq!(apps.settle("and Krita"), all(&["Firefox, Blender, and Krita"]));
+        assert_eq!(
+            apps.settle("and Krita"),
+            all(&["Firefox, Blender, and Krita"])
+        );
     }
 
     #[test]
@@ -436,12 +580,18 @@ mod tests {
         trip.pick(0);
         assert_eq!(trip.settle(""), Outcome::NextQuestion);
         assert_eq!((trip.step().as_str(), trip.has_pick()), ("2 of 2", false));
-        assert_eq!(trip.earlier_answers(), [("How far?".to_owned(), "Near".to_owned())]);
+        assert_eq!(
+            trip.earlier_answers(),
+            [("How far?".to_owned(), "Near".to_owned())]
+        );
         trip.go_back("somewhere warm");
         trip.pick(1);
         assert_eq!(trip.settle(""), Outcome::NextQuestion);
         assert_eq!(trip.own_words(), "somewhere warm");
-        assert_eq!(trip.settle("somewhere warm"), all(&["Far", "somewhere warm"]));
+        assert_eq!(
+            trip.settle("somewhere warm"),
+            all(&["Far", "somewhere warm"])
+        );
     }
 
     #[test]
@@ -452,7 +602,9 @@ mod tests {
         send.pick(1);
         assert!(!send.needs_a_clear_yes());
         assert!(!one("Which editor?", &["Zed", "Helix"], false).needs_a_clear_yes());
-        let marked = asking(json!([{"question": "Go on?", "header": "Final step", "options": [{"label": "Yes"}]}]));
+        let marked = asking(
+            json!([{"question": "Go on?", "header": "Final step", "options": [{"label": "Yes"}]}]),
+        );
         assert!(marked.needs_a_clear_yes());
     }
 }

@@ -16,7 +16,12 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { assistant: name::USUAL.into(), owner: String::new(), mode: Mode::default(), ai: Ai::default() }
+        Self {
+            assistant: name::USUAL.into(),
+            owner: String::new(),
+            mode: Mode::default(),
+            ai: Ai::default(),
+        }
     }
 }
 
@@ -36,27 +41,41 @@ impl Settings {
         Some(Self {
             assistant: word("assistant").unwrap_or_else(|| name::USUAL.into()),
             owner: word("owner").unwrap_or_default(),
-            mode: word("mode").as_deref().and_then(Mode::from_words).unwrap_or_default(),
-            ai: word("ai").as_deref().and_then(Ai::from_name).unwrap_or_default(),
+            mode: word("mode")
+                .as_deref()
+                .and_then(Mode::from_words)
+                .unwrap_or_default(),
+            ai: word("ai")
+                .as_deref()
+                .and_then(Ai::from_name)
+                .unwrap_or_default(),
         })
     }
 
     fn written(&self) -> String {
         let (mode, ai) = (self.mode.name(), self.ai.name());
-        format!("{:#}\n", json!({"assistant": self.assistant, "owner": self.owner, "mode": mode, "ai": ai}))
+        format!(
+            "{:#}\n",
+            json!({"assistant": self.assistant, "owner": self.owner, "mode": mode, "ai": ai})
+        )
     }
 
     pub fn save(&self) {
         let file = file();
         let folder = file.parent().unwrap_or(&file);
-        let done = std::fs::create_dir_all(folder).and_then(|()| chats::write_private(&file, &self.written()));
+        let done = std::fs::create_dir_all(folder)
+            .and_then(|()| chats::write_private(&file, &self.written()));
         if let Err(error) = done {
             eprintln!("Could not save the settings: {error}");
         }
     }
 
     pub fn for_ai(&self) -> String {
-        let owner = if self.owner.is_empty() { String::new() } else { format!(" The user's name is {}.", self.owner) };
+        let owner = if self.owner.is_empty() {
+            String::new()
+        } else {
+            format!(" The user's name is {}.", self.owner)
+        };
         format!("\n\nThe user calls you {}.{owner}\n", self.assistant)
     }
 }
@@ -68,7 +87,12 @@ mod tests {
     #[test]
     fn comes_back_as_it_was_saved() {
         for (mode, ai) in Mode::ALL.into_iter().zip(Ai::ALL.into_iter().cycle()) {
-            let settings = Settings { assistant: "Mr \"R\" Robot".into(), owner: "Zoë".into(), mode, ai };
+            let settings = Settings {
+                assistant: "Mr \"R\" Robot".into(),
+                owner: "Zoë".into(),
+                mode,
+                ai,
+            };
             assert_eq!(Settings::read(&settings.written()), Some(settings));
         }
         assert_eq!(Settings::read("{}"), Some(Settings::default()));
@@ -79,6 +103,13 @@ mod tests {
     fn tells_the_ai_only_the_names_it_has() {
         let nameless = Settings::default();
         assert!(!nameless.for_ai().contains("name is"));
-        assert!(Settings { owner: "Sam".into(), ..nameless }.for_ai().contains("The user's name is Sam."));
+        assert!(
+            Settings {
+                owner: "Sam".into(),
+                ..nameless
+            }
+            .for_ai()
+            .contains("The user's name is Sam.")
+        );
     }
 }

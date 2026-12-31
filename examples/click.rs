@@ -4,7 +4,10 @@ use smithay_client_toolkit::reexports::{
     client::{
         Connection, Dispatch, QueueHandle,
         globals::{GlobalListContents, registry_queue_init},
-        protocol::{wl_pointer::{Axis, ButtonState}, wl_registry::WlRegistry},
+        protocol::{
+            wl_pointer::{Axis, ButtonState},
+            wl_registry::WlRegistry,
+        },
     },
     protocols_wlr::virtual_pointer::v1::client::{
         zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1 as Manager,
@@ -50,7 +53,11 @@ fn main() {
             let (x, y) = text.split_once(',').unwrap();
             (x.parse().unwrap(), y.parse().unwrap())
         };
-        let (spot, steps) = spot.split_once('~').map_or((spot.as_str(), 0), |(spot, steps)| (spot, steps.parse().unwrap()));
+        let (spot, steps) = spot
+            .split_once('~')
+            .map_or((spot.as_str(), 0), |(spot, steps)| {
+                (spot, steps.parse().unwrap())
+            });
         let path: Vec<(u32, u32)> = spot.split(':').map(place).collect();
         let (x, y) = path[0];
         for nudge in [2, 0] {
@@ -73,7 +80,8 @@ fn main() {
             for leg in path.windows(2).filter(|_| state == ButtonState::Pressed) {
                 let ((x, y), (to_x, to_y)) = (leg[0], leg[1]);
                 for step in 1..=60 {
-                    let between = |a: u32, b: u32| (a as i64 + (b as i64 - a as i64) * step / 60) as u32;
+                    let between =
+                        |a: u32, b: u32| (a as i64 + (b as i64 - a as i64) * step / 60) as u32;
                     mouse.motion_absolute(0, between(x, to_x), between(y, to_y), width, height);
                     mouse.frame();
                     queue.roundtrip(&mut Nothing).unwrap();

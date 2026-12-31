@@ -16,10 +16,14 @@ use smithay_client_toolkit::{
         protocols::ext::{
             image_capture_source::v1::client::{
                 ext_image_capture_source_v1::{self, ExtImageCaptureSourceV1},
-                ext_output_image_capture_source_manager_v1::{self, ExtOutputImageCaptureSourceManagerV1},
+                ext_output_image_capture_source_manager_v1::{
+                    self, ExtOutputImageCaptureSourceManagerV1,
+                },
             },
             image_copy_capture::v1::client::{
-                ext_image_copy_capture_cursor_session_v1::{self, ExtImageCopyCaptureCursorSessionV1},
+                ext_image_copy_capture_cursor_session_v1::{
+                    self, ExtImageCopyCaptureCursorSessionV1,
+                },
                 ext_image_copy_capture_manager_v1::{self, ExtImageCopyCaptureManagerV1},
             },
         },
@@ -92,7 +96,13 @@ impl MouseWatch {
         self.stop();
         for screen in screens {
             let source = self.sources.create_source(&screen, qh, Quiet);
-            self.sessions.push(self.captures.create_pointer_cursor_session(&source, pointer, qh, MouseOn(screen)));
+            self.sessions
+                .push(self.captures.create_pointer_cursor_session(
+                    &source,
+                    pointer,
+                    qh,
+                    MouseOn(screen),
+                ));
             source.destroy();
         }
     }
@@ -106,8 +116,10 @@ impl MouseWatch {
 
 /// A screen's own pixels for each unit the desktop counts in.
 pub fn pixels_per_unit(mode: (i32, i32), transform: Transform, logical_width: f32) -> f32 {
-    let on_its_side =
-        matches!(transform, Transform::_90 | Transform::_270 | Transform::Flipped90 | Transform::Flipped270);
+    let on_its_side = matches!(
+        transform,
+        Transform::_90 | Transform::_270 | Transform::Flipped90 | Transform::Flipped270
+    );
     let width = if on_its_side { mode.1 } else { mode.0 };
     width as f32 / logical_width
 }
@@ -130,12 +142,18 @@ mod tests {
         let (x, y) = direction(face, (-4000.0, 1000.0));
         assert!(x < -0.99 && y == 0.0);
         let (x, y) = direction(face, (1100.0, 900.0));
-        assert!((0.3..0.7).contains(&x) && (x + y).abs() < 0.001, "turns only a little for a near mouse");
+        assert!(
+            (0.3..0.7).contains(&x) && (x + y).abs() < 0.001,
+            "turns only a little for a near mouse"
+        );
     }
 
     #[test]
     fn knows_the_scaling_of_a_screen() {
-        assert_eq!(pixels_per_unit((2880, 1800), Transform::Normal, 2304.0), 1.25);
+        assert_eq!(
+            pixels_per_unit((2880, 1800), Transform::Normal, 2304.0),
+            1.25
+        );
         assert_eq!(pixels_per_unit((2560, 1440), Transform::_90, 1440.0), 1.0);
     }
 }

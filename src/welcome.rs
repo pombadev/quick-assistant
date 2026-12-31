@@ -5,7 +5,10 @@ use crate::name;
 use std::rc::Rc;
 
 const LISTENING: [(&str, &str); 2] = [
-    ("On", "Say my name any time. The microphone stays open, but nothing leaves this computer until you say it"),
+    (
+        "On",
+        "Say my name any time. The microphone stays open, but nothing leaves this computer until you say it",
+    ),
     ("Off", "The microphone opens only when you press Super+S"),
 ];
 
@@ -18,7 +21,13 @@ pub enum Step {
     Done,
 }
 
-const STEPS: [Step; 5] = [Step::Assistant, Step::Owner, Step::Listening, Step::Mode, Step::Done];
+const STEPS: [Step; 5] = [
+    Step::Assistant,
+    Step::Owner,
+    Step::Listening,
+    Step::Mode,
+    Step::Done,
+];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Answers {
@@ -39,7 +48,12 @@ pub struct Welcome {
 
 impl Welcome {
     pub fn new(answers: Answers, draft: String) -> Self {
-        Self { step: Step::Assistant, answers, problem: None, draft }
+        Self {
+            step: Step::Assistant,
+            answers,
+            problem: None,
+            draft,
+        }
     }
 
     /// What to show in the field, if this step has one.
@@ -65,7 +79,9 @@ impl Welcome {
     }
 
     pub fn go(&mut self, by: isize) {
-        let at = (self.step as usize).saturating_add_signed(by).min(STEPS.len() - 1);
+        let at = (self.step as usize)
+            .saturating_add_signed(by)
+            .min(STEPS.len() - 1);
         self.step = STEPS[at];
         self.problem = None;
     }
@@ -112,12 +128,30 @@ impl Welcome {
 
     /// Every question that has been answered, and the answer.
     fn said(&self) -> Vec<(&'static str, String)> {
-        let Answers { assistant, owner, listens, mode } = &self.answers;
+        let Answers {
+            assistant,
+            owner,
+            listens,
+            mode,
+        } = &self.answers;
         let all = [
             ("What should I be called?", assistant.clone()),
-            ("And what should I call you?", if owner.is_empty() { "Skipped".into() } else { owner.clone() }),
-            ("Should I always listen for my name?", if *listens == Some(true) { "On" } else { "Off" }.into()),
-            ("What should I do when I need your permission?", mode.name().into()),
+            (
+                "And what should I call you?",
+                if owner.is_empty() {
+                    "Skipped".into()
+                } else {
+                    owner.clone()
+                },
+            ),
+            (
+                "Should I always listen for my name?",
+                if *listens == Some(true) { "On" } else { "Off" }.into(),
+            ),
+            (
+                "What should I do when I need your permission?",
+                mode.name().into(),
+            ),
         ];
         all.into_iter().take(self.step as usize).collect()
     }
@@ -131,15 +165,26 @@ impl Welcome {
         for (question, next) in said.drain(..) {
             past.push((std::mem::replace(&mut answer, next), question.to_owned()));
         }
-        let mut content = Content { past: Rc::new(past), asked: answer, ..Content::default() };
+        let mut content = Content {
+            past: Rc::new(past),
+            asked: answer,
+            ..Content::default()
+        };
         let call = |name: &str| name::calls(name).map(|call| format!("\u{201c}{call}\u{201d}"));
-        let next = |label: &str| Button { main: true, key: "Enter", ..Button::new(label, Press::Next) };
+        let next = |label: &str| Button {
+            main: true,
+            key: "Enter",
+            ..Button::new(label, Press::Next)
+        };
         content.buttons.push(next("Next"));
         match self.step {
             Step::Assistant => {
                 let [hey, okay] = call(&name::tidy(typed).unwrap_or_else(|| name::USUAL.into()));
                 content.headline = "Hi! What should I be called?".into();
-                content.note = format!("Keep \u{201c}{}\u{201d}, or give me a name you like.", name::USUAL);
+                content.note = format!(
+                    "Keep \u{201c}{}\u{201d}, or give me a name you like.",
+                    name::USUAL
+                );
                 content.below_field = format!("You can call me with {hey} or {okay}");
                 content.hint = name::USUAL;
             }
@@ -161,14 +206,25 @@ impl Welcome {
                 content.options = self.options(&Mode::ALL.map(|mode| (mode.name(), mode.about())));
             }
             Step::Done => {
-                let Answers { assistant, owner, listens, .. } = &self.answers;
+                let Answers {
+                    assistant,
+                    owner,
+                    listens,
+                    ..
+                } = &self.answers;
                 let [hey, _] = call(assistant);
-                content.headline = if owner.is_empty() { "All set".into() } else { format!("All set, {owner}") };
+                content.headline = if owner.is_empty() {
+                    "All set".into()
+                } else {
+                    format!("All set, {owner}")
+                };
                 let start = match listens {
                     Some(true) => format!("Say {hey}, or press Super+A to type."),
                     _ => "Press Super+A to type, or Super+S to talk.".to_owned(),
                 };
-                content.note = format!("{start} You can change all of this by right-clicking me in the top bar.");
+                content.note = format!(
+                    "{start} You can change all of this by right-clicking me in the top bar."
+                );
                 content.buttons = vec![next("Start")];
                 return content;
             }
@@ -202,7 +258,12 @@ pub mod tests {
     use super::*;
 
     pub fn at(step: Step) -> Welcome {
-        let answers = Answers { assistant: "Assistant".into(), owner: "Sam".into(), listens: None, mode: Mode::AskMe };
+        let answers = Answers {
+            assistant: "Assistant".into(),
+            owner: "Sam".into(),
+            listens: None,
+            mode: Mode::AskMe,
+        };
         let mut welcome = Welcome::new(answers, String::new());
         welcome.step = step;
         if step > Step::Listening {
@@ -228,10 +289,18 @@ pub mod tests {
         welcome.move_light(1);
         welcome.go(1);
         assert_eq!(welcome.step, Step::Done);
-        let wanted = Answers { assistant: "Luna".into(), owner: String::new(), listens: Some(true), mode: Mode::AlwaysYes };
+        let wanted = Answers {
+            assistant: "Luna".into(),
+            owner: String::new(),
+            listens: Some(true),
+            mode: Mode::AlwaysYes,
+        };
         assert_eq!(welcome.answers, wanted);
         welcome.go(-4);
-        assert_eq!((welcome.step, welcome.field()), (Step::Assistant, Some("Luna")));
+        assert_eq!(
+            (welcome.step, welcome.field()),
+            (Step::Assistant, Some("Luna"))
+        );
         welcome.keep_typed("");
         assert_eq!(welcome.answers.assistant, "Assistant");
     }
@@ -249,10 +318,21 @@ pub mod tests {
     #[test]
     fn the_talk_starts_with_the_assistant() {
         let content = at(Step::Listening).content("");
-        let past = [("", "What should I be called?"), ("Assistant", "And what should I call you?")];
-        assert_eq!(*content.past, past.map(|(asked, told)| (asked.to_owned(), told.to_owned())));
+        let past = [
+            ("", "What should I be called?"),
+            ("Assistant", "And what should I call you?"),
+        ];
+        assert_eq!(
+            *content.past,
+            past.map(|(asked, told)| (asked.to_owned(), told.to_owned()))
+        );
         assert_eq!(content.asked, "Sam");
         assert!(at(Step::Assistant).content("").past.is_empty());
-        assert!(at(Step::Assistant).content("Luna").below_field.contains("Okay Luna"));
+        assert!(
+            at(Step::Assistant)
+                .content("Luna")
+                .below_field
+                .contains("Okay Luna")
+        );
     }
 }

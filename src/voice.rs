@@ -6,10 +6,19 @@ use std::process::{Command, Stdio};
 const JUST_THE_CALL: usize = ears::RATE * 13 / 10;
 
 /// The words in a recording. If the assistant was called by this name, only those after it.
-pub fn words_in(sound: &[i16], woken_by: Option<&str>, folder: &Path) -> Result<Option<String>, String> {
+pub fn words_in(
+    sound: &[i16],
+    woken_by: Option<&str>,
+    folder: &Path,
+) -> Result<Option<String>, String> {
     let words = all_words_in(sound, &folder.join("heard.wav"))?;
-    let words = woken_by.and_then(|name| name::after_call(&words, name)).unwrap_or(&words);
-    Ok(words.chars().any(char::is_alphanumeric).then(|| words.to_owned()))
+    let words = woken_by
+        .and_then(|name| name::after_call(&words, name))
+        .unwrap_or(&words);
+    Ok(words
+        .chars()
+        .any(char::is_alphanumeric)
+        .then(|| words.to_owned()))
 }
 
 /// Whether somebody calls the assistant in this recording: "Hey" or "Okay", and its name.
@@ -27,19 +36,29 @@ pub fn is_call(sound: &[i16], name: &str, folder: &Path) -> Result<bool, String>
 fn all_words_in(sound: &[i16], file: &Path) -> Result<String, String> {
     let _ = std::fs::create_dir_all(file.parent().unwrap_or(file));
     std::fs::write(file, wav(sound)).map_err(|e| format!("I could not keep the recording: {e}"))?;
-    let done = Command::new("voxtype").arg("transcribe").arg(file).stdin(Stdio::null()).output();
+    let done = Command::new("voxtype")
+        .arg("transcribe")
+        .arg(file)
+        .stdin(Stdio::null())
+        .output();
     let _ = std::fs::remove_file(file);
     let done = done.map_err(|e| format!("I could not start voxtype: {e}"))?;
     if !done.status.success() {
         return Err("voxtype could not turn that into words.".into());
     }
-    Ok(after_progress(&String::from_utf8_lossy(&done.stdout)).trim().to_owned())
+    Ok(after_progress(&String::from_utf8_lossy(&done.stdout))
+        .trim()
+        .to_owned())
 }
 
 /// voxtype first tells what it is doing, then leaves a line empty.
 fn after_progress(told: &str) -> &str {
     let is_progress = told.starts_with("Loading audio file");
-    if is_progress { told.split_once("\n\n").map_or("", |(_, words)| words) } else { told }
+    if is_progress {
+        told.split_once("\n\n").map_or("", |(_, words)| words)
+    } else {
+        told
+    }
 }
 
 fn wav(sound: &[i16]) -> Vec<u8> {
@@ -60,23 +79,41 @@ fn wav(sound: &[i16]) -> Vec<u8> {
 
 /// What a spoken reply means when a yes or no question is open.
 pub fn yes_or_no(heard: &str) -> Option<bool> {
-    let words: String = heard.to_lowercase().chars().filter(|c| c.is_alphabetic() || *c == ' ').collect();
+    let words: String = heard
+        .to_lowercase()
+        .chars()
+        .filter(|c| c.is_alphabetic() || *c == ' ')
+        .collect();
     match words.trim() {
-        "yes" | "yeah" | "yep" | "sure" | "ok" | "okay" | "yes please" | "go ahead" | "do it" => Some(true),
+        "yes" | "yeah" | "yep" | "sure" | "ok" | "okay" | "yes please" | "go ahead" | "do it" => {
+            Some(true)
+        }
         "no" | "nope" | "no thanks" | "dont" | "stop" | "cancel" => Some(false),
         _ => None,
     }
 }
 
 pub fn clipboard_text() -> Option<String> {
-    let output = Command::new("wl-paste").args(["--no-newline", "--type", "text"]).output().ok()?;
-    output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+    let output = Command::new("wl-paste")
+        .args(["--no-newline", "--type", "text"])
+        .output()
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 /// What is selected in any app right now, without having been copied.
 pub fn selected_text() -> Option<String> {
-    let output = Command::new("wl-paste").args(["--primary", "--no-newline", "--type", "text"]).output().ok()?;
-    output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+    let output = Command::new("wl-paste")
+        .args(["--primary", "--no-newline", "--type", "text"])
+        .output()
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 pub fn copy(text: &str) {

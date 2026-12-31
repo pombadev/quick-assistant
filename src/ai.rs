@@ -26,7 +26,9 @@ impl Ai {
     }
 
     pub fn from_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|ai| ai.name().eq_ignore_ascii_case(name))
+        Self::ALL
+            .into_iter()
+            .find(|ai| ai.name().eq_ignore_ascii_case(name))
     }
 
     pub fn is_installed(self) -> bool {
@@ -36,33 +38,45 @@ impl Ai {
 
     /// The name a chat is kept under. Claude's have no mark, because they are older than the choice.
     pub fn chat_named(self, id: &str) -> String {
-        if self == Self::Claude { id.to_owned() } else { format!("{}:{id}", self.program()) }
+        if self == Self::Claude {
+            id.to_owned()
+        } else {
+            format!("{}:{id}", self.program())
+        }
     }
 
     /// Whose chat this is, and what that AI itself calls it.
     pub fn of_chat(chat: &str) -> (Self, &str) {
         let marked = chat.split_once(':').and_then(|(program, id)| {
-            Self::ALL.into_iter().find(|ai| ai.program() == program).map(|ai| (ai, id))
+            Self::ALL
+                .into_iter()
+                .find(|ai| ai.program() == program)
+                .map(|ai| (ai, id))
         });
         marked.unwrap_or((Self::Claude, chat))
     }
 
     /// A chat goes on with the AI it began with. Without one, `usual` starts a new one.
     pub fn to_carry_on(chat: Option<&str>, usual: Self) -> (Self, Option<&str>) {
-        chat.map(Self::of_chat).map_or((usual, None), |(ai, id)| (ai, Some(id)))
+        chat.map(Self::of_chat)
+            .map_or((usual, None), |(ai, id)| (ai, Some(id)))
     }
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Reply {
-    Started { chat: String },
+    Started {
+        chat: String,
+    },
     NewMessage,
     Words(String),
     Doing(String),
     Asks(Question),
     /// The question with this id no longer needs an answer.
     NoLongerAsks(String),
-    Finished { error: Option<String> },
+    Finished {
+        error: Option<String>,
+    },
     /// The chat to carry on with no longer exists.
     ChatLost,
     Gone(String),
@@ -95,7 +109,13 @@ mod tests {
             assert_eq!(Ai::of_chat(&ai.chat_named("7f-1")), (ai, "7f-1"));
             assert_eq!(Ai::from_name(ai.name()), Some(ai));
         }
-        assert_eq!(Ai::to_carry_on(Some("an-older-chat"), Ai::Antigravity), (Ai::Claude, Some("an-older-chat")));
-        assert_eq!(Ai::to_carry_on(None, Ai::Antigravity), (Ai::Antigravity, None));
+        assert_eq!(
+            Ai::to_carry_on(Some("an-older-chat"), Ai::Antigravity),
+            (Ai::Claude, Some("an-older-chat"))
+        );
+        assert_eq!(
+            Ai::to_carry_on(None, Ai::Antigravity),
+            (Ai::Antigravity, None)
+        );
     }
 }

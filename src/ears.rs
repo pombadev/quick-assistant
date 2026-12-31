@@ -55,10 +55,16 @@ pub struct Called {
 impl Called {
     pub fn new(name: &str) -> Result<Self, String> {
         if !can_listen_for_name() {
-            return Err("The part that listens for my name is missing. Run the setup again.".into());
+            return Err(
+                "The part that listens for my name is missing. Run the setup again.".into(),
+            );
         }
-        let dictionary = std::fs::read_to_string(model_folder().join(DICTIONARY)).unwrap_or_default();
-        Ok(Self { name: name.to_owned(), sounds: name::sounds(name, &dictionary)? })
+        let dictionary =
+            std::fs::read_to_string(model_folder().join(DICTIONARY)).unwrap_or_default();
+        Ok(Self {
+            name: name.to_owned(),
+            sounds: name::sounds(name, &dictionary)?,
+        })
     }
 }
 
@@ -71,7 +77,8 @@ fn model_folder() -> PathBuf {
     #[cfg(not(test))]
     {
         let data = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
-        let home = || PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share");
+        let home =
+            || PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share");
         data.unwrap_or_else(home).join("quick-assistant/wake")
     }
 }
@@ -164,7 +171,9 @@ impl Listener {
         loop {
             let input = match self.retry_at {
                 Some(at) => inbox.recv_timeout(at.saturating_duration_since(Instant::now())),
-                None => inbox.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected),
+                None => inbox
+                    .recv()
+                    .map_err(|_| mpsc::RecvTimeoutError::Disconnected),
             };
             match input {
                 Ok(input) => self.take(input),
@@ -182,7 +191,9 @@ impl Listener {
                 Ok(watch) => self.watch = Some(watch),
                 Err(error) => {
                     self.watch = None;
-                    self.say(Event::CannotHear(format!("I cannot listen for my name: {error}")));
+                    self.say(Event::CannotHear(format!(
+                        "I cannot listen for my name: {error}"
+                    )));
                 }
             },
             Input::Checked(check, was_called) => self.checked(check, was_called),
@@ -194,12 +205,16 @@ impl Listener {
             }
             Input::Finish => self.finish(),
             Input::Cancel => self.talk = None,
-            Input::Sound(microphone, sound) if microphone == self.microphones_opened => self.hear(&sound),
+            Input::Sound(microphone, sound) if microphone == self.microphones_opened => {
+                self.hear(&sound)
+            }
             Input::Closed(microphone) if microphone == self.microphones_opened => {
                 self.close_microphone();
                 self.retry_at = Some(Instant::now() + MICROPHONE_RETRY);
                 if self.talk.take().is_some() {
-                    self.say(Event::CannotHear("I lost the microphone. Try again.".into()));
+                    self.say(Event::CannotHear(
+                        "I lost the microphone. Try again.".into(),
+                    ));
                 }
             }
             Input::Sound(..) | Input::Closed(_) => {}
@@ -220,9 +235,22 @@ impl Listener {
         }
         self.retry_at = None;
         self.microphones_opened += 1;
-        let format = ["--rate", "16000", "--channels", "1", "--format", "s16", "--raw", "-"];
+        let format = [
+            "--rate",
+            "16000",
+            "--channels",
+            "1",
+            "--format",
+            "s16",
+            "--raw",
+            "-",
+        ];
         let mut command = Command::new("pw-record");
-        command.args(format).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        command
+            .args(format)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
         match command.spawn() {
             Ok(mut child) => {
                 let sound = child.stdout.take();
@@ -233,7 +261,9 @@ impl Listener {
             Err(error) => {
                 self.watch = None;
                 self.talk = None;
-                self.say(Event::CannotHear(format!("I could not open the microphone with pw-record: {error}")));
+                self.say(Event::CannotHear(format!(
+                    "I could not open the microphone with pw-record: {error}"
+                )));
             }
         }
     }
@@ -275,14 +305,20 @@ impl Listener {
         self.recent.extend(piece);
         let too_many = self.recent.len().saturating_sub(KEPT_BEFORE_NAME);
         self.recent.drain(..too_many);
-        if self.watch.as_mut().is_some_and(|watch| watch.notices_name(piece)) {
+        if self
+            .watch
+            .as_mut()
+            .is_some_and(|watch| watch.notices_name(piece))
+        {
             self.check();
         }
     }
 
     /// The name was noticed. What follows is recorded while its words are checked, so nothing is missed.
     fn check(&mut self) {
-        let Some(name) = self.watch.as_ref().map(|watch| watch.called.name.clone()) else { return };
+        let Some(name) = self.watch.as_ref().map(|watch| watch.called.name.clone()) else {
+            return;
+        };
         self.checks_started += 1;
         let sound: Vec<i16> = self.recent.drain(..).collect();
         self.talk = Some(Talk {
@@ -293,11 +329,18 @@ impl Listener {
             ..Talk::new(Until::Quiet)
         });
         let (check, folder, own) = (self.checks_started, self.folder.clone(), self.own.clone());
-        std::thread::spawn(move || own.send(Input::Checked(check, voice::is_call(&sound, &name, &folder))));
+        std::thread::spawn(move || {
+            own.send(Input::Checked(
+                check,
+                voice::is_call(&sound, &name, &folder),
+            ))
+        });
     }
 
     fn checked(&mut self, check: u64, was_called: Result<bool, String>) {
-        let Some(mut talk) = self.talk.take_if(|talk| talk.is_checked_as == Some(check)) else { return };
+        let Some(mut talk) = self.talk.take_if(|talk| talk.is_checked_as == Some(check)) else {
+            return;
+        };
         match was_called {
             Ok(true) => {
                 talk.is_checked_as = None;
@@ -306,7 +349,10 @@ impl Listener {
                 self.say(Event::Woken);
             }
             Ok(false) => {
-                let since: Vec<i16> = talk.sound.drain(talk.sound.len() - talk.heard_samples()..).collect();
+                let since: Vec<i16> = talk
+                    .sound
+                    .drain(talk.sound.len() - talk.heard_samples()..)
+                    .collect();
                 self.recent.extend(talk.sound);
                 for piece in since.as_chunks::<PIECE>().0 {
                     self.hear_piece(piece);
@@ -324,10 +370,12 @@ impl Listener {
         self.say(Event::TalkEnded);
         let (folder, events) = (self.folder.clone(), self.events.clone());
         std::thread::spawn(move || {
-            let _ = events.send(match voice::words_in(&talk.sound, talk.woken_by.as_deref(), &folder) {
-                Ok(words) => Event::Heard(words),
-                Err(problem) => Event::CannotHear(problem),
-            });
+            let _ = events.send(
+                match voice::words_in(&talk.sound, talk.woken_by.as_deref(), &folder) {
+                    Ok(words) => Event::Heard(words),
+                    Err(problem) => Event::CannotHear(problem),
+                },
+            );
         });
     }
 }
@@ -344,7 +392,12 @@ fn pass_on(sound: Option<impl Read>, number: u64, own: &mpsc::Sender<Input>) {
     while let Ok(count @ 1..) = sound.read(&mut bytes[filled..]) {
         filled += count;
         let whole = filled / 2 * 2;
-        let samples = bytes[..whole].as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).collect();
+        let samples = bytes[..whole]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| i16::from_le_bytes(*b))
+            .collect();
         bytes.copy_within(whole..filled, 0);
         filled -= whole;
         if own.send(Input::Sound(number, samples)).is_err() {
@@ -355,7 +408,11 @@ fn pass_on(sound: Option<impl Read>, number: u64, own: &mpsc::Sender<Input>) {
 }
 
 fn speech_in(detector: &mut Detector, piece: &[i16]) -> impl Iterator<Item = f32> {
-    piece.as_chunks::<FRAME>().0.iter().map(|frame| detector.predict(&frame[..]).as_f32())
+    piece
+        .as_chunks::<FRAME>()
+        .0
+        .iter()
+        .map(|frame| detector.predict(&frame[..]).as_f32())
 }
 
 /// Looks for the name, but only while somebody seems to be speaking.
@@ -379,11 +436,23 @@ impl Watch {
             ..KeywordSpotterConfig::default()
         };
         let model = &mut config.model_config;
-        (model.transducer.encoder, model.transducer.decoder, model.transducer.joiner) = (encoder, decoder, joiner);
+        (
+            model.transducer.encoder,
+            model.transducer.decoder,
+            model.transducer.joiner,
+        ) = (encoder, decoder, joiner);
         (model.tokens, model.num_threads) = (tokens, 1);
-        let spotter = KeywordSpotter::create(&config).ok_or("its files do not work. Run the setup again.")?;
+        let spotter =
+            KeywordSpotter::create(&config).ok_or("its files do not work. Run the setup again.")?;
         let stream = spotter.create_stream();
-        Ok(Self { called, spotter, stream, speech: Detector::default(), before: VecDeque::new(), looks_on_for: 0 })
+        Ok(Self {
+            called,
+            spotter,
+            stream,
+            speech: Detector::default(),
+            before: VecDeque::new(),
+            looks_on_for: 0,
+        })
     }
 
     fn forget(&mut self) {
@@ -404,12 +473,19 @@ impl Watch {
             return false;
         }
         self.looks_on_for = self.looks_on_for.saturating_sub(piece.len());
-        let sound: Vec<f32> = self.before.drain(..).map(|sample| f32::from(sample) / 32768.0).collect();
+        let sound: Vec<f32> = self
+            .before
+            .drain(..)
+            .map(|sample| f32::from(sample) / 32768.0)
+            .collect();
         self.stream.accept_waveform(RATE as i32, &sound);
         let mut is_noticed = false;
         while !is_noticed && self.spotter.is_ready(&self.stream) {
             self.spotter.decode(&self.stream);
-            is_noticed = self.spotter.get_result(&self.stream).is_some_and(|found| !found.keyword.is_empty());
+            is_noticed = self
+                .spotter
+                .get_result(&self.stream)
+                .is_some_and(|found| !found.keyword.is_empty());
         }
         if is_noticed {
             // Or the same words would be noticed again.
@@ -496,22 +572,38 @@ mod tests {
     fn gives_up_when_nobody_speaks() {
         let silence = [0; PIECE];
         let mut talk = Talk::new(Until::Quiet);
-        let pieces = (0..1000).position(|_| talk.hear(&silence) != Outcome::GoesOn).unwrap();
+        let pieces = (0..1000)
+            .position(|_| talk.hear(&silence) != Outcome::GoesOn)
+            .unwrap();
         let seconds = (pieces + 1) as f32 * PIECE as f32 / RATE as f32;
-        assert!((PATIENCE..PATIENCE + 0.2).contains(&seconds), "gave up after {seconds} s");
+        assert!(
+            (PATIENCE..PATIENCE + 0.2).contains(&seconds),
+            "gave up after {seconds} s"
+        );
     }
 
     #[test]
     fn stops_soon_after_the_last_word() {
-        let mut talk = Talk { spoken: 1.0, ..Talk::new(Until::Quiet) };
-        let pieces = (0..1000).position(|_| talk.hear(&[0; PIECE]) == Outcome::Finished).unwrap();
+        let mut talk = Talk {
+            spoken: 1.0,
+            ..Talk::new(Until::Quiet)
+        };
+        let pieces = (0..1000)
+            .position(|_| talk.hear(&[0; PIECE]) == Outcome::Finished)
+            .unwrap();
         let seconds = (pieces + 1) as f32 * PIECE as f32 / RATE as f32;
-        assert!((QUIET_AFTER_SPEECH..QUIET_AFTER_SPEECH + 0.2).contains(&seconds), "stopped after {seconds} s");
+        assert!(
+            (QUIET_AFTER_SPEECH..QUIET_AFTER_SPEECH + 0.2).contains(&seconds),
+            "stopped after {seconds} s"
+        );
     }
 
     #[test]
     fn a_held_key_does_not_end_by_itself() {
-        let mut talk = Talk { spoken: 1.0, ..Talk::new(Until::Told) };
+        let mut talk = Talk {
+            spoken: 1.0,
+            ..Talk::new(Until::Told)
+        };
         assert!((0..300).all(|_| talk.hear(&[0; PIECE]) == Outcome::GoesOn));
     }
 
@@ -527,11 +619,17 @@ mod tests {
     #[ignore]
     fn try_recordings() {
         let name = std::env::var("NAME").unwrap();
-        let folder = std::env::temp_dir().join(format!("quick-assistant-ears-{}", std::process::id()));
+        let folder =
+            std::env::temp_dir().join(format!("quick-assistant-ears-{}", std::process::id()));
         let mut watch = Watch::new(Called::new(&name).unwrap()).unwrap();
         for file in std::env::var("RECORDINGS").unwrap().split_whitespace() {
             let bytes = std::fs::read(file).unwrap();
-            let mut sound: Vec<i16> = bytes.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).collect();
+            let mut sound: Vec<i16> = bytes
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|b| i16::from_le_bytes(*b))
+                .collect();
             sound.extend([0; RATE]);
             watch.forget();
             let (mut noticed, mut work) = (vec![], Duration::ZERO);

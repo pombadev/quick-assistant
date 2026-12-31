@@ -18,7 +18,13 @@ const TIME_TO_LEAVE: Duration = Duration::from_secs(3);
 const PIECES_WAITING: usize = 16;
 
 unsafe extern "C" {
-    fn openpty(ours: *mut c_int, theirs: *mut c_int, name: *mut c_char, how: *const c_void, size: *const Size) -> c_int;
+    fn openpty(
+        ours: *mut c_int,
+        theirs: *mut c_int,
+        name: *mut c_char,
+        how: *const c_void,
+        size: *const Size,
+    ) -> c_int;
     fn login_tty(theirs: c_int) -> c_int;
     fn ioctl(file: c_int, request: c_ulong, ...) -> c_int;
     fn kill(process: c_int, signal: c_int) -> c_int;
@@ -44,7 +50,16 @@ pub struct Program {
 fn open_pair(size: Size) -> std::io::Result<(OwnedFd, OwnedFd)> {
     let (mut ours, mut theirs) = (-1, -1);
     // SAFETY: both numbers and the size live through the call; the name and the settings may be left out.
-    if unsafe { openpty(&mut ours, &mut theirs, std::ptr::null_mut(), std::ptr::null(), &size) } != 0 {
+    if unsafe {
+        openpty(
+            &mut ours,
+            &mut theirs,
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            &size,
+        )
+    } != 0
+    {
         return Err(std::io::Error::last_os_error());
     }
     // SAFETY: openpty just made these two and nothing else owns them.
@@ -102,7 +117,13 @@ impl Program {
             std::thread::sleep(Duration::from_millis(50));
             ended();
         });
-        Ok(Self { process, is_gone, ours, keys, output })
+        Ok(Self {
+            process,
+            is_gone,
+            ours,
+            keys,
+            output,
+        })
     }
 
     pub fn write(&self, bytes: Vec<u8>) {
@@ -152,18 +173,33 @@ impl Drop for Program {
 mod tests {
     use super::*;
 
-    const SIZE: Size = Size { rows: 10, columns: 63, width: 504, height: 170 };
+    const SIZE: Size = Size {
+        rows: 10,
+        columns: 63,
+        width: 504,
+        height: 170,
+    };
 
     fn run(script: &str) -> (Program, mpsc::Receiver<()>) {
         let (tell, ended) = mpsc::channel();
         let mut command = Command::new(std::env::var_os("SHELL").expect("SHELL is set"));
         command.args(["-c", script]);
-        let program = Program::start(command, SIZE, || {}, move || tell.send(()).unwrap_or_default()).unwrap();
+        let program = Program::start(
+            command,
+            SIZE,
+            || {},
+            move || tell.send(()).unwrap_or_default(),
+        )
+        .unwrap();
         (program, ended)
     }
 
     fn said(program: &Program) -> String {
-        program.output().into_iter().map(|piece| String::from_utf8_lossy(&piece).into_owned()).collect()
+        program
+            .output()
+            .into_iter()
+            .map(|piece| String::from_utf8_lossy(&piece).into_owned())
+            .collect()
     }
 
     #[test]
@@ -188,6 +224,8 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         program.hang_up();
-        ended.recv_timeout(TIME_TO_LEAVE + Duration::from_secs(2)).unwrap();
+        ended
+            .recv_timeout(TIME_TO_LEAVE + Duration::from_secs(2))
+            .unwrap();
     }
 }
