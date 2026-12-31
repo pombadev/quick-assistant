@@ -1,0 +1,18 @@
+[package]
+name = "quick-assistant"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+cosmic-text = "0.19.0"
+libghostty-vt = { git = "https://github.com/Uzaaft/libghostty-rs", rev = "d02969b", default-features = false }
+serde_json = "1.0.158"
+smithay-client-toolkit = "0.21.1"
+tiny-skia = "0.12.0"
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+strip = true

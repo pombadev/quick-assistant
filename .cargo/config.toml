@@ -1,0 +1,2 @@
+[env]
+GHOSTTY_DIR = { value = "vendor/ghostty", relative = true }
