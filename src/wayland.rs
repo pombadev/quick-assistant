@@ -1,4 +1,3 @@
-use crate::mode::Mode;
 use crate::{App, Event, Grabbed, voice};
 use cosmic_text::{Action, Motion};
 use std::process::{Command, Stdio};
@@ -237,9 +236,6 @@ impl App {
         if event.keysym == Keysym::Escape && self.undoing.take().is_some() {
             return;
         }
-        if self.key_for_modes(event) {
-            return;
-        }
         if self.key_for_welcome(event) {
             return;
         }
@@ -308,18 +304,6 @@ impl App {
         std::thread::spawn(move || {
             voice::clipboard_text().map(|text| events.send(Event::Pasted(text)));
         });
-    }
-
-    fn key_for_modes(&mut self, event: &KeyEvent) -> bool {
-        let Some(lit) = self.lit_mode else { return false };
-        match event.keysym {
-            Keysym::Escape => self.lit_mode = None,
-            Keysym::Up => self.lit_mode = Some(lit.saturating_sub(1)),
-            Keysym::Down => self.lit_mode = Some((lit + 1).min(Mode::ALL.len() - 1)),
-            key if is_enter(key) => self.use_mode(Mode::ALL[lit]),
-            _ => {}
-        }
-        true
     }
 
     /// Typing a name goes on as usual.

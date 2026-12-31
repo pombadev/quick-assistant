@@ -36,15 +36,6 @@ impl Mode {
         }
     }
 
-    pub fn button(self) -> &'static str {
-        match self {
-            Self::AskMe => "Mode: ask me",
-            Self::AlwaysYes => "Mode: always yes",
-            Self::AlwaysNo => "Mode: always no",
-            Self::Away => "Mode: AFK",
-        }
-    }
-
     pub fn about(self) -> &'static str {
         match self {
             Self::AskMe => "Shows a question and waits for you",

@@ -234,7 +234,6 @@ pub struct App {
     /// The questions of the first start, while they are on the card.
     welcome: Option<Welcome>,
     /// The highlighted mode while the list of modes is on the card.
-    pub lit_mode: Option<usize>,
     /// What undo will do, while the card asks whether to do it.
     undoing: Option<Vec<Line>>,
     /// The last changes of a chat that is gone.
@@ -357,7 +356,6 @@ fn run() -> Result<(), String> {
         settings,
         is_set_up,
         welcome: None,
-        lit_mode: None,
         undoing: None,
         last_undo: None,
         shown_since: now,
@@ -795,7 +793,6 @@ impl App {
         self.flight = None;
         self.notice = false;
         self.dropping = false;
-        self.lit_mode = None;
         self.undoing = None;
         self.close_at = None;
         self.speech = None;
@@ -1046,7 +1043,7 @@ impl App {
         self.stop_talking();
         self.card.mouse_moved(None);
         self.fly(Way::IntoHead);
-        (self.lit_mode, self.undoing, self.close_at) = (None, None, None);
+        (self.undoing, self.close_at) = (None, None);
         (self.folded, self.unfolding, self.folds_again, self.notice) = (true, false, false, false);
         self.remove_terminal_panel();
         self.card.terminal_has_keys = false;
@@ -1128,7 +1125,7 @@ impl App {
         self.card.insert(&std::mem::take(&mut self.job.draft));
         self.card.forget_detail();
         self.card.scroll_to_top();
-        (self.lit_mode, self.undoing, self.close_at) = (None, None, None);
+        (self.undoing, self.close_at) = (None, None);
         (self.speech, self.loudness) = (None, None);
         self.notice = false;
         self.card_changed = true;
@@ -1416,7 +1413,7 @@ impl App {
         let aloud = asking.aloud();
         self.leave_welcome();
         self.notice = false;
-        (self.lit_mode, self.undoing) = (None, None);
+        self.undoing = None;
         if self.job.spoken {
             self.read_aloud(&aloud);
         }
@@ -1429,7 +1426,6 @@ impl App {
 
     pub fn use_mode(&mut self, mode: Mode) {
         self.mode = mode;
-        self.lit_mode = None;
         if self.is_set_up && self.settings.mode != mode {
             self.settings.mode = mode;
             self.settings.save();
@@ -1668,6 +1664,20 @@ impl App {
         };
     }
 
+    fn listens_until_quiet(&self) -> bool {
+        self.hands_free && matches!(self.job.phase, Phase::Listening | Phase::HearingReply(_))
+    }
+
+    /// Throws away what was said so far. The box stays, to type in instead.
+    fn stop_listening(&mut self) {
+        if !self.listens_until_quiet() {
+            return;
+        }
+        self.ears.cancel();
+        self.job.back_from_listening();
+        self.folds_again = false;
+    }
+
     fn keys_let_go(&mut self) {
         let is_listening = matches!(self.job.phase, Phase::Listening | Phase::HearingReply(_));
         if !is_listening || self.hands_free {
@@ -1772,7 +1782,7 @@ impl App {
             mode: self.mode,
         };
         let draft = self.leave_welcome().unwrap_or_else(|| self.card.typed());
-        (self.lit_mode, self.undoing) = (None, None);
+        self.undoing = None;
         self.welcome = Some(Welcome::new(answers, draft));
         self.fill_welcome_field();
     }
@@ -1862,11 +1872,7 @@ impl App {
                 self.job.tell_claude(Claude::stop_working);
             }
             Press::NewChat => self.start_new_chat(),
-            Press::ShowModes => {
-                let current = Mode::ALL.iter().position(|mode| *mode == self.mode);
-                self.lit_mode = if self.lit_mode.is_some() { None } else { current };
-                self.shown_since = Instant::now();
-            }
+            Press::StopListening => self.stop_listening(),
             Press::Pick(choice) if self.notice => {
                 if self.shown_since.elapsed() > TOO_SOON_TO_CLICK {
                     self.open_finished(choice);
@@ -1880,11 +1886,6 @@ impl App {
             Press::Undo if self.shown_since.elapsed() > TOO_SOON_TO_CLICK => self.do_undo(),
             Press::Undo => {}
             Press::KeepChanges => self.undoing = None,
-            Press::Pick(choice) if self.lit_mode.is_some() => {
-                if self.shown_since.elapsed() > TOO_SOON_TO_CLICK {
-                    self.use_mode(Mode::ALL[choice]);
-                }
-            }
             Press::OpenTerminal => self.open_terminal(),
             Press::CloseTerminal => self.close_terminal(),
             Press::Yes | Press::No | Press::Pick(_) | Press::Confirm | Press::Back => {
@@ -2141,9 +2142,10 @@ impl App {
             return self.undo_content(plan);
         }
         let mut content = Content { can_fold: true, ..self.job_content() };
-        if self.lit_mode.is_none() {
-            content.jobs = self.parked.iter().map(row).collect();
-            content.attached = self.job.attached.iter().map(Attached::label).collect();
+        content.jobs = self.parked.iter().map(row).collect();
+        content.attached = self.job.attached.iter().map(Attached::label).collect();
+        if self.listens_until_quiet() {
+            content.buttons.push(Button::new("Stop listening", Press::StopListening));
         }
         if self.dropping {
             content.headline = "Drop it here to ask about it".into();
@@ -2189,20 +2191,6 @@ impl App {
     fn job_content(&self) -> Content {
         let asked = self.job.asked.clone();
         let problem = self.job.problem.clone().unwrap_or_default();
-        if let Some(lit) = self.lit_mode {
-            let option = |(i, mode): (usize, &Mode)| Opt {
-                label: mode.name().into(),
-                about: mode.about().into(),
-                mark: Mark::Dot,
-                lit: i == lit,
-            };
-            return Content {
-                headline: "When I need your permission".into(),
-                options: Mode::ALL.iter().enumerate().map(option).collect(),
-                buttons: vec![Button::new("Back", Press::ShowModes)],
-                ..Content::default()
-            };
-        }
         match &self.job.phase {
             Phase::Listening => Content {
                 headline: "Listening".into(),
@@ -2219,7 +2207,6 @@ impl App {
                 buttons: vec![
                     Button::new("Stop", Press::Stop),
                     Button::new("Ask something else", Press::NewChat),
-                    self.mode_button(),
                 ],
                 typing: self.card.has_keyboard,
                 ..Content::default()
@@ -2245,7 +2232,6 @@ impl App {
                     }
                     buttons.push(Button::new("Open in terminal", Press::OpenTerminal));
                 }
-                buttons.push(self.mode_button());
                 Content {
                     past: self.job.earlier.clone(),
                     headline: if asked.is_empty() { problem.clone() } else { String::new() },
@@ -2258,11 +2244,6 @@ impl App {
                 }
             }
         }
-    }
-
-    fn mode_button(&self) -> Button {
-        let warns = self.mode == Mode::AlwaysYes;
-        Button { aside: true, warns, ..Button::new(self.mode.button(), Press::ShowModes) }
     }
 
     fn question_content(&self, asking: &Asking) -> Content {
@@ -2283,7 +2264,7 @@ impl App {
             content.detail = question.detail.clone();
             content.note = asking.nudge.filter(|_| !all_shown).map_or(question.note.clone(), str::to_owned);
             let no = Button { key: typed_key(false), main: typed == Some(false), ..Button::new("No", Press::No) };
-            content.buttons = vec![yes, no, self.mode_button()];
+            content.buttons = vec![yes, no];
             content.wants_yes = true;
             return content;
         };

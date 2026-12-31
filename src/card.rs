@@ -50,7 +50,7 @@ pub enum Press {
     Pick(usize),
     Confirm,
     Back,
-    ShowModes,
+    StopListening,
     Stop,
     NewChat,
     OpenTerminal,
@@ -77,9 +77,6 @@ pub struct Button {
     /// The key that does the same, shown small next to the label.
     pub key: &'static str,
     pub off: bool,
-    /// Kept at the right edge, away from the other buttons.
-    pub aside: bool,
-    pub warns: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -108,7 +105,7 @@ pub struct Row {
 
 impl Button {
     pub fn new(label: &str, press: Press) -> Self {
-        Self { label: label.to_owned(), press, main: false, key: "", off: false, aside: false, warns: false }
+        Self { label: label.to_owned(), press, main: false, key: "", off: false }
     }
 }
 
@@ -454,9 +451,6 @@ impl Card {
                     x = PADDING;
                     y += 48.0;
                 }
-                if button.aside {
-                    x = right - w;
-                }
                 self.buttons.push((Area { x, y, w, h: 40.0 }, buffer, key, button));
                 x += w + 8.0;
             }
@@ -697,7 +691,6 @@ impl Card {
         for (area, buffer, key, button) in &mut self.buttons {
             let (color, ink, key_ink) = match (button.main, hovered(area)) {
                 _ if button.off => (BUTTON, OFF, OFF),
-                (_, over) if button.warns => (if over { BUTTON_HOVER } else { BUTTON }, WARNING, DIM),
                 (true, false) => (MAIN_BUTTON, DARK, DARK_DIM),
                 (true, true) => (MAIN_BUTTON_HOVER, DARK, DARK_DIM),
                 (false, false) => (BUTTON, BRIGHT, DIM),
@@ -1024,7 +1017,6 @@ fn draw_control(canvas: &mut PixmapMut, path: PathBuilder, scale: f32) {
 mod tests {
     use super::*;
     use crate::changes::{compare, plain_lines};
-    use crate::mode::Mode;
     use crate::welcome::{Step, tests::at};
     use tiny_skia::{Pixmap, PixmapPaint};
 
@@ -1180,17 +1172,13 @@ mod tests {
     #[test]
     fn draws_every_card() {
         let yes = || Button { main: true, ..Button::new("Yes", Press::Yes) };
-        let mode = |mode: Mode| {
-            let warns = mode == Mode::AlwaysYes;
-            Button { aside: true, warns, ..Button::new(mode.button(), Press::ShowModes) }
-        };
         let no = || Button::new("No", Press::No);
         let option = |label: &str, about: &str, mark, lit| Opt { label: label.into(), about: about.into(), mark, lit };
         let enter = |label: &str| Button { key: "Enter", main: true, ..Button::new(label, Press::Confirm) };
         let empty = Content { typing: true, ..Content::default() };
         let row = |label: &str, state, shade| Row { number: 1, label: label.into(), state, shade };
         let cards = [
-            Content { buttons: vec![Button::new("Open in terminal", Press::OpenTerminal), mode(Mode::AskMe)], ..empty.clone() },
+            Content { buttons: vec![Button::new("Open in terminal", Press::OpenTerminal)], ..empty.clone() },
             Content {
                 headline: "Listening".into(),
                 note: "I answer when you stop talking.".into(),
@@ -1199,20 +1187,20 @@ mod tests {
             Content {
                 asked: "Find me a cheap flight to Delhi in March".into(),
                 status: "Looking it up on the web".into(),
-                buttons: vec![Button::new("Stop", Press::Stop), Button::new("Ask something else", Press::NewChat), mode(Mode::AskMe)],
+                buttons: vec![Button::new("Stop", Press::Stop), Button::new("Ask something else", Press::NewChat)],
                 ..empty.clone()
             },
             Content {
                 asked: "Should my game cost money or show ads?".into(),
                 answer: "Charge once. It fits a **game for kids** better.\n\n- Ads in kids' games come with strict rules\n- Parents tend to trust a single price\n- See `pricing.md` for more".into(),
-                buttons: vec![Button::new("New chat", Press::NewChat), Button::new("Open in terminal", Press::OpenTerminal), mode(Mode::AlwaysYes)],
+                buttons: vec![Button::new("New chat", Press::NewChat), Button::new("Open in terminal", Press::OpenTerminal)],
                 ..empty.clone()
             },
             Content {
                 asked: "Clean up my downloads".into(),
                 headline: "Move old files to the bin. Okay?".into(),
                 detail: long_command(),
-                buttons: vec![Button { key: "read it all first", off: true, ..Button::new("Yes", Press::Yes) }, no(), mode(Mode::AskMe)],
+                buttons: vec![Button { key: "read it all first", off: true, ..Button::new("Yes", Press::Yes) }, no()],
                 ..empty.clone()
             },
             Content {
@@ -1222,7 +1210,7 @@ mod tests {
                     .into_iter()
                     .chain(compare("a\nconfig.font_size = 11", "a\nconfig.font_size = 13"))
                     .collect(),
-                buttons: vec![yes(), no(), mode(Mode::AskMe)],
+                buttons: vec![yes(), no()],
                 wants_yes: true,
                 ..empty.clone()
             },
@@ -1231,7 +1219,7 @@ mod tests {
                 headline: "Use Chrome for this request?".into(),
                 detail: plain_lines("Open google.com/travel/flights"),
                 note: "Yes lasts until this request is done. Sending a file asks again.".into(),
-                buttons: vec![yes(), no(), mode(Mode::AskMe)],
+                buttons: vec![yes(), no()],
                 ..empty.clone()
             },
             Content {
@@ -1276,7 +1264,7 @@ mod tests {
                     row("What is a good name for a cat?", "Done", Some(ADDED)),
                 ],
                 attached: vec!["“The mitochondria is the powerhouse of the cell, and it makes most of the energy that a cell needs to live.”".into(), "holiday (folder)".into()],
-                buttons: vec![Button::new("Explain", Press::Undo), Button::new("Fix writing", Press::Undo), Button::new("Translate", Press::Undo), mode(Mode::AskMe)],
+                buttons: vec![Button::new("Explain", Press::Undo), Button::new("Fix writing", Press::Undo), Button::new("Translate", Press::Undo)],
                 ..empty.clone()
             },
             Content {
@@ -1286,7 +1274,7 @@ mod tests {
                 ]),
                 asked: "Which is harder to climb?".into(),
                 answer: "K2. It is steeper, and the weather is worse.".into(),
-                buttons: vec![Button::new("New chat", Press::NewChat), Button::new("Open in terminal", Press::OpenTerminal), mode(Mode::AskMe)],
+                buttons: vec![Button::new("New chat", Press::NewChat), Button::new("Open in terminal", Press::OpenTerminal)],
                 ..empty.clone()
             },
             Content {
@@ -1310,9 +1298,10 @@ mod tests {
                 ..empty
             },
             Content {
-                headline: "When I need your permission".into(),
-                options: Mode::ALL.map(|m| option(m.name(), m.about(), Mark::Dot, m == Mode::AskMe)).to_vec(),
-                buttons: vec![Button::new("Back", Press::ShowModes)],
+                can_fold: true,
+                headline: "Listening".into(),
+                note: "I answer when you stop talking.".into(),
+                buttons: vec![Button::new("Stop listening", Press::StopListening)],
                 ..Content::default()
             },
         ];

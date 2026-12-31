@@ -40,9 +40,9 @@ If a speech server answers at `127.0.0.1:8423/synthesize`, its voice is used ins
     cd quick-assistant
     ./setup
 
-This downloads a ready-built library for listening (25 MB, checked before it is used), builds the program, puts it in `~/.local/bin`, starts it in the background now and at every login,
-and adds it to the app menu. On niri it also adds the shortcuts below, with one line at the end of
-`config.kdl`. To update, run `git pull` and then `./setup` again.
+This downloads a ready-built library for listening (25 MB, checked before it is used), builds the program, puts
+it in `~/.local/bin`, starts it in the background now and at every login, and adds it to the app menu. On
+niri it also adds the shortcuts below, with one line at the end of `config.kdl`. To update, run `git pull` and then `./setup` again.
 
 At the first start it asks four things: its name, your name, whether to always listen, and when to ask for
 permission.
@@ -61,21 +61,37 @@ The niri shortcuts need niri 25.11 or newer. On other desktops, set your own sho
 `quick-assistant selected`.
 `quick-assistant help` lists everything else it can do.
 
-It asks before it does anything that needs your permission. Change that with the **Mode** button, or by
-right-clicking the robot in the top bar.
+It asks before it does anything that needs your permission. To change that, right-click the robot in the top bar,
+or type or say `always yes`, `always no`, `afk` or `ask me`. Your choice stays after a restart. The top bar menu
+and `quick-assistant mode` show which one is on.
 
 **Calling it by its name.** With "Always listen" on, saying "Hey Assistant" or "Okay Assistant" works like
-tapping Super+S, and you can go on talking without a pause. It asks for its name at the first start, and any name
-that can be said works. Longer names are heard better than short ones, and a quiet room is better than one where
-others talk.
+tapping Super+S, and you can go on talking without a pause. **Stop listening** throws away what you said and leaves the
+box open.
 
-Turn it on or off by right-clicking the robot in the top bar, or with `quick-assistant wake on` and `wake off`.
-While it is on, the microphone is open all the time. When it notices something like its name, the last two seconds
+You choose its name at the first start. Some names are heard much better than others, and long ones are not always
+better. The same 32 computer-made American voices called each of these names:
+
+| Name | Heard in a quiet room | With someone else talking |
+|---|---|---|
+| Assistant | 32 of 32 | 26 of 32 |
+| Winston | 32 of 32 | 25 of 32 |
+| Computer | 32 of 32 | 23 of 32 |
+| Jessica | 30 of 32 | 23 of 32 |
+| Professor | 31 of 32 | 22 of 32 |
+| Robot | 29 of 32 | 15 of 32 |
+| Alexander | 20 of 32 | 16 of 32 |
+| Isabella | 3 of 32 | 4 of 32 |
+
+Your own voice may give other results, so try a name a few times before you settle on it.
+
+Turn "Always listen" on or off by right-clicking the robot in the top bar, or with `quick-assistant wake on` and
+`quick-assistant wake off`. While it is on, the microphone is open all the time. When it notices something like its name, the last two seconds
 are turned into text on this computer to check for "hey" or "okay". Only what you say after that is sent to
 Claude, everything else is thrown away. Anyone near the microphone can use it, and it can sometimes wake by mistake.
 
 To change the names, always listening or the mode later, right-click the robot in the top bar and choose
-"Names and setup". They are kept in `~/.config/quick-assistant/settings.json`.
+"Names and setup".
 
 The dash next to the closing cross puts the box into the robot's head, and only the head stays. Click the head
 to get the box back. It comes out by itself when Claude has a question or is done.
@@ -95,7 +111,7 @@ will be put back before doing it. It covers the last request that changed someth
 restarts or that chat is gone. Know its limits:
 
 - It does not cover the built-in terminal. That runs the full Claude Code with your own settings, which may let
-  it change files without asking. The **Mode** button does not apply there either.
+  it change files without asking. The mode does not apply there either.
 - For commands, it covers only files the command names. If others may have changed, it says so.
 - It skips anything over 300 MB or 5000 files, and files that are not yours.
 - It cannot take back installed programs, sent messages or anything done on a web page.
@@ -107,6 +123,7 @@ The robot watches your mouse while it is on screen. It gets only the position, n
 
 - Chats: `~/.local/state/quick-assistant`
 - Copies for undo: `~/.local/state/quick-assistant/undo`, deleted when they are no longer needed
+- Names and mode: `~/.config/quick-assistant/settings.json`
 - What it knows about you: `~/.config/quick-assistant/about-you.md`
 
 If it does not start, look at `journalctl --user -u quick-assistant`.
