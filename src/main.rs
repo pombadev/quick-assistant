@@ -67,7 +67,6 @@ use terminal::{News, Terminal};
 use tiny_skia::{Pixmap, PixmapMut, PixmapPaint, Transform};
 use tray::{Choice, Icon};
 use undo::{Kept, Undo};
-use voice::{Loudness, Speech};
 use welcome::{Answers, Step, Welcome};
 
 const ROBOT_SCALE: f32 = 0.85;
@@ -77,7 +76,6 @@ const ROBOT_BODY: Touch = Touch::Only(61, 18, 119, 203);
 const ROBOT_HEAD: Touch = Touch::Only(61, 14, 122, 98);
 const PICTURE_WIDTH: f32 = 1536.0;
 const CHAT_KEPT_FOR: Duration = Duration::from_secs(30 * 60);
-const SPOKEN_CARD_STAYS_FOR: Duration = Duration::from_secs(12);
 /// A mouse that moves less than this while it is pressed clicks, and drags nothing.
 const LONGEST_CLICK: f32 = 5.0;
 /// Keys held shorter than this were tapped.
@@ -115,8 +113,6 @@ pub enum Event {
     TalkEnded,
     Heard(Option<String>),
     CannotHear(String),
-    Speaking(u64, Loudness),
-    Spoken(u64),
     Pasted(String),
     Selected(Option<String>),
     Dropped(Vec<PathBuf>),
@@ -203,7 +199,7 @@ pub struct App {
     pub mouse_in_terminal: bool,
     pub mouse_is_down_in_terminal: bool,
     /// Asked while the terminal was still closing.
-    held_words: Option<(String, bool)>,
+    held_words: Option<String>,
     robot_drawn: Instant,
     robot_is_home: bool,
     trip: Option<Trip>,
@@ -215,9 +211,8 @@ pub struct App {
     folded: bool,
     /// The box is about to come out of the head.
     unfolding: bool,
-    /// The box came out by itself, so it goes back by itself.
+    /// The box came out of the head by itself, so closing a note puts it back there.
     folds_again: bool,
-    close_at: Option<Instant>,
 
     /// The one in the box.
     job: Job,
@@ -248,9 +243,6 @@ pub struct App {
     talk_began: Instant,
     always_listens: bool,
     icon: Icon,
-    speech: Option<Speech>,
-    speeches_started: u64,
-    loudness: Option<Loudness>,
     look: Option<Look>,
     picture: Option<Picture>,
 }
@@ -346,7 +338,6 @@ fn run() -> Result<(), String> {
         folded: false,
         unfolding: false,
         folds_again: false,
-        close_at: None,
         job: Job::new(0),
         parked: vec![],
         jobs_started: 0,
@@ -365,9 +356,6 @@ fn run() -> Result<(), String> {
         talk_began: now,
         always_listens: false,
         icon,
-        speech: None,
-        speeches_started: 0,
-        loudness: None,
         look: None,
         picture: None,
     };
@@ -414,10 +402,8 @@ fn place_beside(target: (f32, f32), screen_width: f32) -> (Spot, bool) {
 
 impl App {
     fn next_check(&self) -> Duration {
-        let now = Instant::now();
         let waiting = [
             self.look.as_ref().filter(|look| !look.taking).map(|_| Duration::from_millis(15)),
-            self.close_at.map(|at| at.saturating_duration_since(now)),
             self.robot_panel.is_some().then_some(Duration::from_millis(100)),
             self.terminal.as_ref().filter(|terminal| terminal.has_words_to_pass_on()).map(|_| Duration::from_millis(50)),
         ];
@@ -425,16 +411,6 @@ impl App {
     }
 
     fn tick(&mut self) {
-        if self.close_at.is_some_and(|at| Instant::now() >= at) {
-            if self.terminal.is_some() {
-                self.close_at = None;
-                self.job.problem = None;
-            } else if self.card.is_under_mouse() {
-                self.close_at = Some(Instant::now() + Duration::from_secs(3));
-            } else {
-                self.put_away();
-            }
-        }
         self.ask_waiting_questions();
         self.check_terminal();
         self.take_picture_when_hidden();
@@ -507,9 +483,6 @@ impl App {
             Event::CannotHear(problem) => self.cannot_hear(problem),
             Event::Claude(number, reply) => self.claude_says(number, reply),
             Event::Heard(words) => self.heard(words),
-            Event::Speaking(number, loudness) if self.is_saying(number) => self.loudness = Some(loudness),
-            Event::Spoken(number) if self.is_saying(number) => self.finished_speaking(),
-            Event::Speaking(..) | Event::Spoken(_) => {}
             Event::Pasted(text) if self.card.terminal_has_keys => {
                 if let Some(terminal) = &mut self.terminal {
                     terminal.paste(&text);
@@ -581,7 +554,7 @@ impl App {
                 let has_place = !needs_own_chat || self.start_another();
                 self.show(false);
                 if has_place {
-                    self.submit(&words, false);
+                    self.submit(&words);
                 }
             }
             Order::Point(x, y) => {
@@ -743,7 +716,6 @@ impl App {
         if drag.is_click {
             if self.folded && drag.what == Grabbed::Robot {
                 let output = self.card_panel.as_ref().and_then(|panel| panel.output.clone());
-                self.job.spoken = false;
                 self.show_on(true, output);
             }
             return;
@@ -770,9 +742,6 @@ impl App {
 
     fn open_to_type(&mut self) {
         self.make_way();
-        self.job.spoken = false;
-        self.speech = None;
-        self.close_at = None;
         self.send_keys_to_terminal(false);
         self.show(true);
         let has_nothing_else = self.job.is_blank() && self.terminal.is_none() && self.parked.is_empty();
@@ -794,9 +763,6 @@ impl App {
         self.notice = false;
         self.dropping = false;
         self.undoing = None;
-        self.close_at = None;
-        self.speech = None;
-        self.loudness = None;
         self.card_panel = None;
         self.remove_terminal_panel();
         self.card.terminal_has_keys = false;
@@ -805,7 +771,6 @@ impl App {
         self.card.mouse_moved(None);
         self.robot.up = false;
         self.trip = None;
-        self.robot.voice = 0.0;
     }
 
     pub fn card_entered(&mut self, output: &WlOutput) {
@@ -1043,7 +1008,7 @@ impl App {
         self.stop_talking();
         self.card.mouse_moved(None);
         self.fly(Way::IntoHead);
-        (self.undoing, self.close_at) = (None, None);
+        self.undoing = None;
         (self.folded, self.unfolding, self.folds_again, self.notice) = (true, false, false, false);
         self.remove_terminal_panel();
         self.card.terminal_has_keys = false;
@@ -1125,8 +1090,7 @@ impl App {
         self.card.insert(&std::mem::take(&mut self.job.draft));
         self.card.forget_detail();
         self.card.scroll_to_top();
-        (self.undoing, self.close_at) = (None, None);
-        (self.speech, self.loudness) = (None, None);
+        self.undoing = None;
         self.notice = false;
         self.card_changed = true;
         self.shown_since = Instant::now();
@@ -1303,7 +1267,6 @@ impl App {
             return;
         }
         self.forget_chat();
-        self.close_at = None;
         self.go_home();
         if self.terminal.take_if(|terminal| !terminal.is_closing()).is_some() {
             self.start_terminal();
@@ -1317,29 +1280,23 @@ impl App {
         self.let_go_of(old);
         chats::close(&chat_folder());
         self.undoing = None;
-        self.speech = None;
-        self.loudness = None;
         self.picture = None;
         let _ = std::fs::remove_file(remote::folder().join("screen.png"));
     }
 
-    fn submit(&mut self, words: &str, spoken: bool) {
-        self.speech = None;
-        self.loudness = None;
-        self.close_at = None;
+    fn submit(&mut self, words: &str) {
         self.job.last_used = Instant::now();
         self.go_home();
         let words = words.trim();
         if let Some(terminal) = &mut self.terminal {
             if terminal.is_closing() {
-                self.held_words = Some((words.to_owned(), spoken));
+                self.held_words = Some(words.to_owned());
             } else {
                 self.job.problem = None;
                 terminal.say(&attach::message(words, &std::mem::take(&mut self.job.attached)));
             }
             return;
         }
-        self.job.spoken = spoken;
         match &self.job.phase {
             Phase::Asking(asking) if asking.ask().is_some() => return self.settle(words),
             Phase::Asking(_) => {
@@ -1363,8 +1320,7 @@ impl App {
         self.job.rest_is_approved = false;
         self.start_working("Thinking");
         let undone = self.job.was_undone.take().map(|what| format!("[{what}]\n\n")).unwrap_or_default();
-        let message = attach::message(words, &attached);
-        let message = format!("{undone}{}{message}", if spoken { "[spoken] " } else { "" });
+        let message = format!("{undone}{}", attach::message(words, &attached));
         self.job.tell_claude(|claude| claude.say(&message));
         self.job.sent = message;
     }
@@ -1409,16 +1365,13 @@ impl App {
     }
 
     fn show_question(&mut self) {
-        let Some(asking) = self.job.asking() else { return };
-        let aloud = asking.aloud();
+        if self.job.asking().is_none() {
+            return;
+        }
         self.leave_welcome();
         self.notice = false;
         self.undoing = None;
-        if self.job.spoken {
-            self.read_aloud(&aloud);
-        }
         self.card.forget_detail();
-        self.close_at = None;
         if !self.open || self.folded {
             self.show(false);
         }
@@ -1433,10 +1386,6 @@ impl App {
         self.tell_bar();
         self.job.last_used = Instant::now();
         self.card_changed = true;
-        if mode == Mode::Away {
-            self.speech = None;
-            self.loudness = None;
-        }
         for job in self.every_job() {
             let Some(question) = job.asking().map(|asking| asking.question.clone()) else { continue };
             if mode.decide(&question) != Decision::Show {
@@ -1455,8 +1404,6 @@ impl App {
     fn take_question(&mut self, status: &str) -> Option<Question> {
         self.job.asking()?;
         let Phase::Asking(asking) = std::mem::take(&mut self.job.phase) else { return None };
-        self.speech = None;
-        self.loudness = None;
         self.job.last_used = Instant::now();
         self.start_working(status);
         Some(asking.question)
@@ -1465,11 +1412,7 @@ impl App {
     fn approve(&mut self) {
         let Phase::Asking(asking) = &mut self.job.phase else { return };
         if !self.card.has_shown_all(&asking.question.detail) {
-            let nudge = "Scroll to the end of it first, then say yes.";
-            asking.nudge = Some(nudge);
-            if self.job.spoken {
-                self.read_aloud(nudge);
-            }
+            asking.nudge = Some("Scroll to the end of it first, then say yes.");
             return;
         }
         let covers_request = asking.question.yes_covers_request;
@@ -1490,12 +1433,9 @@ impl App {
         match asking.settle(own_words) {
             Outcome::Unanswered => {}
             Outcome::NextQuestion => {
-                let (own_words, aloud) = (asking.own_words(), asking.aloud());
+                let own_words = asking.own_words();
                 self.card.clear_input();
                 self.card.insert(&own_words);
-                if self.job.spoken {
-                    self.read_aloud(&aloud);
-                }
             }
             Outcome::AllAnswered(answers) => {
                 self.card.clear_input();
@@ -1506,24 +1446,17 @@ impl App {
 
     /// Typed or spoken words while a question is open. Unlike words from anywhere else, these can approve it.
     fn reply_in_words(&mut self, words: &str, spoken: bool) {
-        let Phase::Asking(asking) = &mut self.job.phase else { return self.submit(words, spoken) };
-        self.job.spoken = spoken;
+        let Phase::Asking(asking) = &mut self.job.phase else { return self.submit(words) };
         match asking.what_is_meant(words) {
             Meaning::Yes => self.approve(),
             Meaning::No => self.refuse(),
             Meaning::Picked => self.settle(""),
-            Meaning::WhichOne => {
-                let nudge = "Which one? Say its name or number.";
-                asking.nudge = Some(nudge);
-                if spoken {
-                    self.read_aloud(nudge);
-                }
-            }
+            Meaning::WhichOne => asking.nudge = Some("Which one? Say its name or number."),
             Meaning::OwnWords => {
                 if spoken {
                     asking.own_words_started();
                 }
-                self.submit(words, spoken);
+                self.submit(words);
             }
         }
     }
@@ -1538,7 +1471,7 @@ impl App {
                 self.card.clear_input();
                 match Mode::from_words(&typed).filter(|_| self.terminal.is_none()) {
                     Some(mode) => self.use_mode(mode),
-                    None => self.submit(&typed, false),
+                    None => self.submit(&typed),
                 }
             }
             return;
@@ -1597,44 +1530,11 @@ impl App {
         if !is_in_box {
             job.claude = None;
         }
-        let answers_aloud = is_in_box && job.spoken;
-        job.unseen = !is_in_use && !answers_aloud;
-        if self.mode == Mode::Away {
-            return;
-        }
-        if is_in_box && (is_in_use || answers_aloud) {
-            self.notice = false;
-            if !self.open {
-                self.show(false);
-            }
-            if answers_aloud {
-                let words = self.job.problem.clone().unwrap_or_else(|| self.job.answer.clone());
-                self.read_aloud(&words);
-            }
-        } else if !is_in_use && self.terminal.is_none() {
-            self.close_at = None;
+        job.unseen = !is_in_use;
+        if !is_in_use && self.terminal.is_none() && self.mode != Mode::Away {
             self.shown_since = Instant::now();
             self.notice = true;
             self.show(false);
-        }
-    }
-
-    fn read_aloud(&mut self, words: &str) {
-        self.loudness = None;
-        self.speech = None;
-        self.speeches_started += 1;
-        self.speech = Some(Speech::start(self.speeches_started, words, remote::folder(), self.events.clone()));
-    }
-
-    fn is_saying(&self, number: u64) -> bool {
-        self.speech.as_ref().is_some_and(|speech| speech.number == number)
-    }
-
-    fn finished_speaking(&mut self) {
-        self.speech = None;
-        self.loudness = None;
-        if self.job.spoken && matches!(self.job.phase, Phase::Idle) && !self.card.has_keyboard && !self.folded {
-            self.close_at = Some(Instant::now() + SPOKEN_CARD_STAYS_FOR);
         }
     }
 
@@ -1652,9 +1552,6 @@ impl App {
 
     fn show_listening(&mut self, hands_free: bool) {
         (self.hands_free, self.talk_began) = (hands_free, Instant::now());
-        self.speech = None;
-        self.loudness = None;
-        self.close_at = None;
         self.leave_welcome();
         self.make_way();
         self.show(false);
@@ -1675,7 +1572,6 @@ impl App {
         }
         self.ears.cancel();
         self.job.back_from_listening();
-        self.folds_again = false;
     }
 
     fn keys_let_go(&mut self) {
@@ -1693,15 +1589,10 @@ impl App {
 
     fn woken(&mut self) {
         let is_listening = matches!(self.job.phase, Phase::Listening | Phase::Hearing | Phase::HearingReply(_));
-        if is_listening || self.look.is_some() || self.says_own_name() {
+        if is_listening || self.look.is_some() {
             return self.ears.cancel();
         }
         self.show_listening(true);
-    }
-
-    /// Reading its name aloud must not wake the assistant itself.
-    fn says_own_name(&self) -> bool {
-        self.speech.is_some() && self.job.answer.to_lowercase().contains(&self.settings.assistant.to_lowercase())
     }
 
     fn cannot_hear(&mut self, problem: String) {
@@ -1712,7 +1603,6 @@ impl App {
         self.notice = false;
         self.show(false);
         self.job.problem = Some(problem);
-        self.close_at = Some(Instant::now() + SPOKEN_CARD_STAYS_FOR);
     }
 
     /// Stays set when the computer restarts.
@@ -1760,13 +1650,12 @@ impl App {
                 if self.terminal.is_some() {
                     self.job.phase = Phase::Idle;
                 }
-                self.submit(&words, true);
+                self.submit(&words);
             }
             None if asking => {}
             None => {
                 self.job.back_from_listening();
                 self.job.problem = Some("I didn't hear anything.".into());
-                self.close_at = Some(Instant::now() + Duration::from_secs(4));
             }
         }
     }
@@ -1881,7 +1770,7 @@ impl App {
             Press::Job(number) => self.bring(number),
             Press::Detach(at) if at < self.job.attached.len() => drop(self.job.attached.remove(at)),
             Press::Detach(_) => {}
-            Press::Ready(words) => self.submit(words, false),
+            Press::Ready(words) => self.submit(words),
             Press::AskToUndo => self.ask_to_undo(),
             Press::Undo if self.shown_since.elapsed() > TOO_SOON_TO_CLICK => self.do_undo(),
             Press::Undo => {}
@@ -1912,8 +1801,6 @@ impl App {
 
     fn open_terminal(&mut self) {
         self.job.claude = None;
-        self.speech = None;
-        self.loudness = None;
         self.job.problem = None;
         self.go_home();
         self.start_terminal();
@@ -2084,8 +1971,8 @@ impl App {
         self.card_changed = true;
         self.card.scroll_to_top();
         self.wake_claude();
-        if let Some((words, spoken)) = self.held_words.take() {
-            self.submit(&words, spoken);
+        if let Some(words) = self.held_words.take() {
+            self.submit(&words);
         }
     }
 
@@ -2124,7 +2011,6 @@ impl App {
         }
         match self.job.phase {
             Phase::Listening | Phase::HearingReply(_) => Mood::Listening,
-            _ if self.speech.is_some() && self.loudness.is_some() => Mood::Talking,
             _ if self.terminal.as_ref().is_some_and(Terminal::is_working) => Mood::Working,
             Phase::Working | Phase::Hearing => Mood::Working,
             Phase::Idle | Phase::Asking(_) => Mood::Ready,
@@ -2313,7 +2199,6 @@ impl App {
     fn refresh_card(&mut self) {
         self.robot.mood = self.mood();
         self.robot.head_only = self.folded;
-        self.robot.voice = self.loudness.as_ref().map_or(0.0, Loudness::now);
         if !self.open {
             return;
         }

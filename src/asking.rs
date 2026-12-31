@@ -336,13 +336,6 @@ impl Asking {
     pub fn own_words(&self) -> String {
         self.picks.get(self.at).map(|picks| picks.own_words.clone()).unwrap_or_default()
     }
-
-    pub fn aloud(&self) -> String {
-        let Some(ask) = self.ask() else { return self.question.title.clone() };
-        let numbers = ["One", "Two", "Three", "Four"];
-        let choices = numbers.iter().zip(&ask.choices).map(|(number, choice)| format!(" {number}: {}.", choice.label));
-        format!("{}{}", ask.text, choices.collect::<String>())
-    }
 }
 
 pub struct TypedNumber {

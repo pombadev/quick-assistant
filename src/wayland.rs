@@ -173,7 +173,6 @@ impl KeyboardHandler for App {
     ) {
         if [&self.card_panel, &self.robot_panel, &self.terminal_panel].into_iter().flatten().any(|panel| panel.is(surface)) {
             self.card.has_keyboard = true;
-            self.close_at = None;
             self.card_changed = true;
             self.terminal_changed = true;
         }

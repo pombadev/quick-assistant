@@ -53,7 +53,6 @@ pub struct Job {
     answer_restarts: bool,
     pub stopped: bool,
     pub rest_is_approved: bool,
-    pub spoken: bool,
     /// Typed into the box, but not sent, when another job took its place there.
     pub draft: String,
     /// Goes along with the next message.
@@ -85,7 +84,6 @@ impl Job {
             answer_restarts: false,
             stopped: false,
             rest_is_approved: false,
-            spoken: false,
             draft: String::new(),
             attached: vec![],
             given: vec![],

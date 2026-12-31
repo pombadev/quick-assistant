@@ -30,7 +30,6 @@ pub enum Mood {
     Ready,
     Listening,
     Working,
-    Talking,
 }
 
 impl Mood {
@@ -38,7 +37,7 @@ impl Mood {
         match self {
             Mood::Listening => [255, 120, 90],
             Mood::Working => [255, 205, 110],
-            Mood::Ready | Mood::Talking => [120, 215, 255],
+            Mood::Ready => [120, 215, 255],
         }
     }
 }
@@ -47,8 +46,6 @@ pub struct Robot {
     pub mood: Mood,
     pub pointing: bool,
     pub facing_right: bool,
-    /// How loud the voice is right now, 0 to 1. Opens the mouth.
-    pub voice: f32,
     /// Which way the mouse is, -1 to 1 for left to right and up to down. None looks straight ahead.
     pub mouse: Option<(f32, f32)>,
     /// False sends the robot down into the hole.
@@ -60,7 +57,6 @@ pub struct Robot {
     body: f32,
     rise: f32,
     hole: f32,
-    mouth: f32,
     gaze: (f32, f32),
     /// 0 looks straight ahead, 1 looks where the gaze goes.
     watching: f32,
@@ -98,7 +94,6 @@ impl Robot {
             mood: Mood::Ready,
             pointing: false,
             facing_right: false,
-            voice: 0.0,
             mouse: None,
             up: true,
             head_only: false,
@@ -106,7 +101,6 @@ impl Robot {
             body: 1.0,
             rise: 0.0,
             hole: 0.0,
-            mouth: 0.0,
             gaze: (0.0, 0.0),
             watching: 0.0,
             waving_hand: (-60.0, -110.0),
@@ -164,7 +158,6 @@ impl Robot {
         }
         let body_goal = if self.head_only && !self.pointing { 0.0 } else { 1.0 };
         self.body += (body_goal - self.body).clamp(-dt * 4.2, dt * 4.2);
-        self.mouth += (self.voice - self.mouth) * settle(20.0, dt);
 
         let mouse = self.mouse.filter(|_| !self.pointing);
         if let Some((x, y)) = mouse {
@@ -180,7 +173,6 @@ impl Robot {
             match self.mood {
                 Mood::Working => ((-72.0, on_rim), (72.0, on_rim)),
                 Mood::Listening => ((-82.0, -226.0), (80.0, -150.0)),
-                Mood::Talking => ((-90.0, -136.0 - self.mouth * 34.0), (80.0, -124.0)),
                 Mood::Ready => (
                     (-90.0, -168.0 + (t * 6.0).sin() * 9.0),
                     (80.0, -124.0 + (t * 2.0 + 1.0).sin() * 5.0),
@@ -361,7 +353,7 @@ impl Robot {
         }
         let mouth = match self.mood {
             Mood::Listening => Form::Oval(5.0, 5.0),
-            _ => Form::FlatOval(9.0 - self.mouth, 1.6 + self.mouth * 7.0),
+            _ => Form::FlatOval(9.0, 1.6),
         };
         parts.add(mouth, on_face(0.0, 19.0), tilt, &glow, true);
     }
@@ -618,7 +610,7 @@ mod tests {
             picture
         };
         let has_body = |picture: &Pixmap| picture.pixels()[(WIDTH as usize) * 150..].iter().any(|p| p.alpha() > 0);
-        for mood in [Mood::Ready, Mood::Working, Mood::Talking] {
+        for mood in [Mood::Ready, Mood::Working] {
             let mut robot = Robot::new();
             robot.mood = mood;
             run(&mut robot, 3.0);
@@ -672,8 +664,7 @@ mod tests {
             (Mood::Ready, false, 3.0),
             (Mood::Listening, false, 3.0),
             (Mood::Working, false, 3.0),
-            (Mood::Talking, false, 3.0),
-            (Mood::Talking, true, 3.0),
+            (Mood::Ready, true, 3.0),
             (Mood::Ready, false, 0.42),
         ];
         let mut sheet = Pixmap::new(w * looks.len() as u32, h).unwrap();
@@ -681,7 +672,6 @@ mod tests {
         for (i, (mood, pointing, seconds)) in looks.into_iter().enumerate() {
             let mut robot = Robot::new();
             (robot.mood, robot.pointing) = (mood, pointing);
-            robot.voice = if mood == Mood::Talking { 0.7 } else { 0.0 };
             run(&mut robot, seconds);
             let mut one = Pixmap::new(w, h).unwrap();
             robot.draw(&mut one.as_mut(), scale);
@@ -757,7 +747,6 @@ mod tests {
             ("ready", Mood::Ready, false, 0.85),
             ("ready, 1.25 screen", Mood::Ready, false, 1.0625),
             ("working", Mood::Working, false, 0.85),
-            ("talking", Mood::Talking, false, 0.85),
             ("pointing", Mood::Ready, true, 0.85),
         ] {
             let mut robot = Robot::new();

@@ -21,8 +21,7 @@ These are needed only for some things:
 | Program | Needed for |
 |---|---|
 | [voxtype](https://github.com/peteonrails/voxtype) and `pw-record` (PipeWire) | talking to it |
-| `espeak-ng` | reading answers aloud, listening for its name |
-| `pw-play` (PipeWire) | reading answers aloud |
+| `espeak-ng` | listening for its name |
 | `grim` | looking at the screen |
 | `wl-clipboard` | copy and paste, asking about selected text |
 | `wtype` | typing in other apps |
@@ -31,8 +30,6 @@ These are needed only for some things:
 On Arch, all but voxtype:
 
     sudo pacman -S --needed zsh rustup espeak-ng pipewire-audio grim wl-clipboard wtype playerctl wireplumber
-
-If a speech server answers at `127.0.0.1:8423/synthesize`, its voice is used instead of `espeak-ng`.
 
 ## Install
 
@@ -67,7 +64,8 @@ and `quick-assistant mode` show which one is on.
 
 **Calling it by its name.** With "Always listen" on, saying "Hey Assistant" or "Okay Assistant" works like
 tapping Super+S, and you can go on talking without a pause. **Stop listening** throws away what you said and leaves the
-box open.
+box open. The answer comes as text, and the box stays until
+you close it.
 
 You choose its name at the first start. Some names are heard much better than others, and long ones are not always
 better. The same 32 computer-made American voices called each of these names:

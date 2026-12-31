@@ -779,10 +779,6 @@ impl Card {
         changed
     }
 
-    pub fn is_under_mouse(&self) -> bool {
-        self.mouse.is_some()
-    }
-
     pub fn over_text(&self) -> bool {
         self.mouse.zip(self.field).is_some_and(|(mouse, field)| field.holds(mouse))
     }

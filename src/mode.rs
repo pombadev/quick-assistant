@@ -41,7 +41,7 @@ impl Mode {
             Self::AskMe => "Shows a question and waits for you",
             Self::AlwaysYes => "Runs commands and changes files without asking. Buying, sending or deleting online still asks",
             Self::AlwaysNo => "Turns down everything that needs your permission",
-            Self::Away => "No pop-ups, no voice. Skips what needs your permission and lists it for when you are back",
+            Self::Away => "No pop-ups. Skips what needs your permission and lists it for when you are back",
         }
     }
 
