@@ -56,6 +56,9 @@ The niri shortcuts need niri 25.11 or newer. On other desktops, set your own sho
 
 It asks before it does anything that needs your permission. Change that with the **Mode** button.
 
+The robot watches your mouse while it is on screen. It gets only the position, never a picture. Tested on niri
+26.12; where the desktop does not tell the position, the robot sees the mouse only over its own windows.
+
 ## Where things are kept
 
 - Chats: `~/.local/state/quick-assistant`

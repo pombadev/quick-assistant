@@ -28,6 +28,7 @@ use smithay_client_toolkit::{
         slot::{Buffer, SlotPool},
     },
 };
+use std::cell::Cell;
 use tiny_skia::{Color, PixmapMut};
 
 /// Marks Wayland objects that never have anything to tell us.
@@ -108,6 +109,8 @@ pub struct Panel {
     pool: SlotPool,
     buffers: Vec<Buffer>,
     size: (u32, u32),
+    /// Counted from the left and the bottom, or from the top if it hangs from there.
+    corner: Cell<(f32, f32, bool)>,
     pub scale: f32,
     pub configured: bool,
     pub waiting_for_frame: bool,
@@ -143,6 +146,7 @@ impl Panel {
             pool,
             buffers: vec![],
             size,
+            corner: Cell::default(),
             scale: 1.0,
             configured: false,
             waiting_for_frame: false,
@@ -172,6 +176,8 @@ impl Panel {
         self.layer.set_size(size.0, size.1);
         self.layer.set_anchor(spot.anchor);
         self.layer.set_margin(top, right, bottom, left);
+        let hangs = spot.anchor.contains(Anchor::TOP);
+        self.corner.set((left as f32, if hangs { top } else { bottom } as f32, hangs));
     }
 
     pub fn move_to(&self, spot: &Spot) {
@@ -181,6 +187,12 @@ impl Panel {
     pub fn drag_to(&self, spot: &Spot) {
         self.move_to(spot);
         self.layer.commit();
+    }
+
+    /// Its top left corner on a screen of this size.
+    pub fn corner_on(&self, screen: (f32, f32)) -> (f32, f32) {
+        let (left, away, hangs) = self.corner.get();
+        (left, if hangs { away } else { screen.1 - away - self.height() })
     }
 
     pub fn height(&self) -> f32 {

@@ -137,6 +137,9 @@ impl SeatHandler for App {
             keyboard.release();
         }
         if capability == Capability::Pointer {
+            if let Some(watch) = &mut self.mouse_watch {
+                watch.stop();
+            }
             if let Some(shape) = self.shape.take() {
                 shape.destroy();
             }
@@ -379,6 +382,8 @@ impl PointerHandler for App {
             let on_card = self.card_panel.as_ref().is_some_and(|panel| panel.is(&event.surface));
             let place = (event.position.0 as f32, event.position.1 as f32);
             let at = on_card.then_some(place);
+            let has_left = matches!(event.kind, PointerEventKind::Leave { .. });
+            self.mouse_is_over_own_window(&event.surface, (!has_left).then_some(place));
             if self.terminal_panel.as_ref().is_some_and(|panel| panel.is(&event.surface)) {
                 self.mouse_on_terminal(&event.kind, place);
                 continue;

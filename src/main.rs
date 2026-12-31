@@ -4,6 +4,7 @@ mod changes;
 mod chats;
 mod claude;
 mod mode;
+mod mouse;
 mod notes;
 mod place;
 mod panel;
@@ -45,6 +46,7 @@ use std::path::PathBuf;
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
+use mouse::MouseWatch;
 use terminal::{News, Terminal};
 use voice::{Loudness, Speech};
 
@@ -147,6 +149,9 @@ pub struct App {
     shapes: Option<CursorShapeManager>,
     shape: Option<WpCursorShapeDeviceV1>,
     pointer_serial: u32,
+    mouse_watch: Option<MouseWatch>,
+    /// Where the mouse was last seen, across all screens.
+    mouse: Option<(f32, f32)>,
     modifiers: Modifiers,
 
     card: Card,
@@ -249,6 +254,8 @@ fn run() -> Result<(), String> {
         seats: SeatState::new(&globals, &qh),
         outputs: OutputState::new(&globals, &qh),
         screen: Screen::new(&globals, &qh)?,
+        mouse_watch: MouseWatch::new(&globals, &qh),
+        mouse: None,
         shapes: CursorShapeManager::bind(&globals, &qh).ok(),
         qh,
         handle,
@@ -369,6 +376,7 @@ impl App {
         if !self.open && self.robot.is_hidden() && self.trip.is_none() {
             self.robot_panel = None;
         }
+        self.watch_mouse();
         let idle = matches!(self.phase, Phase::Idle) && !self.open && self.terminal.is_none();
         let idle = idle && self.mode != Mode::Away;
         if idle && (self.claude.is_some() || self.chat.is_some()) && self.last_used.elapsed() > CHAT_KEPT_FOR {
@@ -643,6 +651,49 @@ impl App {
     fn output_size(&self, output: &WlOutput) -> (f32, f32) {
         let size = self.outputs.info(output).and_then(|info| info.logical_size).unwrap_or((1920, 1080));
         (size.0 as f32, size.1 as f32)
+    }
+
+    /// Asks for the mouse only while the robot is there to look at it.
+    fn watch_mouse(&mut self) {
+        let Some(watch) = &mut self.mouse_watch else { return };
+        match self.pointer.as_ref().filter(|_| self.robot_panel.is_some()) {
+            Some(pointer) => watch.watch(self.outputs.outputs().collect(), pointer, &self.qh),
+            None => watch.stop(),
+        }
+    }
+
+    pub fn mouse_is_on(&mut self, output: &WlOutput, pixel: (f32, f32)) {
+        let area = self.screen_area(output);
+        let Some(info) = self.outputs.info(output) else { return };
+        let Some(mode) = info.modes.iter().find(|mode| mode.current) else { return };
+        let scale = mouse::pixels_per_unit(mode.dimensions, info.transform, area.size.0);
+        self.mouse = Some((area.corner.0 + pixel.0 / scale, area.corner.1 + pixel.1 / scale));
+    }
+
+    /// For desktops that tell about the mouse only while it is over one of the assistant's windows.
+    pub fn mouse_is_over_own_window(&mut self, surface: &WlSurface, at: Option<(f32, f32)>) {
+        if self.mouse_watch.as_ref().is_some_and(MouseWatch::has_told) {
+            return;
+        }
+        let panels = [&self.card_panel, &self.terminal_panel, &self.robot_panel];
+        let panel = panels.into_iter().flatten().find(|panel| panel.is(surface));
+        self.mouse = panel.zip(at).and_then(|(panel, at)| {
+            let corner = self.panel_corner(panel)?;
+            Some((corner.0 + at.0, corner.1 + at.1))
+        });
+    }
+
+    /// A window's top left corner across all screens.
+    fn panel_corner(&self, panel: &Panel) -> Option<(f32, f32)> {
+        let area = self.screen_area(panel.output.as_ref()?);
+        let (x, y) = panel.corner_on(area.size);
+        Some((area.corner.0 + x, area.corner.1 + y))
+    }
+
+    fn way_to_mouse(&self) -> Option<(f32, f32)> {
+        let corner = self.panel_corner(self.robot_panel.as_ref()?)?;
+        let face = (corner.0 + robot::FACE.0 * ROBOT_SCALE, corner.1 + robot::FACE.1 * ROBOT_SCALE);
+        Some(mouse::direction(face, self.mouse?))
     }
 
     fn open_robot(&mut self, output: WlOutput) {
@@ -1617,6 +1668,7 @@ impl App {
 
     pub fn draw_robot(&mut self) {
         let hidden = self.look.is_some();
+        let way_to_mouse = self.way_to_mouse();
         let Some(panel) = self.robot_panel.as_mut().filter(|panel| panel.configured) else { return };
         let since = self.robot_drawn.elapsed();
         if since < FRAME && !hidden && panel.has_shown_something() {
@@ -1626,6 +1678,7 @@ impl App {
             return;
         }
         self.robot_drawn = Instant::now();
+        self.robot.mouse = way_to_mouse;
         self.robot.step(since.as_secs_f32().min(0.05));
         let robot = &self.robot;
         panel.show(&self.qh, |canvas, scale| {

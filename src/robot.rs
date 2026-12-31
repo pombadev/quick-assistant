@@ -15,6 +15,9 @@ const SHELL: [u8; 4] = [246, 243, 251, 255];
 const SHADE: [u8; 4] = [207, 200, 230, 255];
 const LINE: f32 = 3.0;
 
+/// The middle of the face inside the robot's own window.
+pub const FACE: (f32, f32) = (HOLE.0, HOLE.1 - 232.0);
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Mood {
     #[default]
@@ -40,12 +43,17 @@ pub struct Robot {
     pub facing_right: bool,
     /// How loud the voice is right now, 0 to 1. Opens the mouth.
     pub voice: f32,
+    /// Which way the mouse is, -1 to 1 for left to right and up to down. None looks straight ahead.
+    pub mouse: Option<(f32, f32)>,
     /// False sends the robot down into the hole.
     pub up: bool,
     time: f32,
     rise: f32,
     hole: f32,
     mouth: f32,
+    gaze: (f32, f32),
+    /// 0 looks straight ahead, 1 looks where the gaze goes.
+    watching: f32,
     waving_hand: (f32, f32),
     resting_hand: (f32, f32),
     night: Pixmap,
@@ -58,11 +66,14 @@ impl Robot {
             pointing: false,
             facing_right: false,
             voice: 0.0,
+            mouse: None,
             up: true,
             time: 0.0,
             rise: 0.0,
             hole: 0.0,
             mouth: 0.0,
+            gaze: (0.0, 0.0),
+            watching: 0.0,
             waving_hand: (-60.0, -110.0),
             resting_hand: (60.0, -110.0),
             night: night_sky(),
@@ -101,6 +112,13 @@ impl Robot {
             self.rise += (rise_goal - self.rise).clamp(-dt * 2.7, dt * 2.4);
         }
         self.mouth += (self.voice - self.mouth) * settle(20.0, dt);
+
+        let mouse = self.mouse.filter(|_| !self.pointing);
+        if let Some((x, y)) = mouse {
+            let x = if self.facing_right { -x } else { x };
+            self.gaze = toward(self.gaze, (x, y), settle(11.0, dt));
+        }
+        self.watching += (f32::from(mouse.is_some()) - self.watching) * settle(6.0, dt);
 
         let on_rim = -self.sink() - 9.0;
         let (waving, resting) = if self.pointing {
@@ -208,7 +226,9 @@ impl Robot {
             Mood::Working if !self.pointing => (self.time * 2.4).sin() * 0.08,
             _ => 0.0,
         };
-        let head = (0.0, -232.0 + hover);
+        let (gaze, watching) = (self.gaze, self.watching);
+        let tilt = tilt + gaze.0 * 0.07 * watching;
+        let head = (gaze.0 * 4.0 * watching, -232.0 + hover + gaze.1 * 4.0 * watching);
 
         self.draw_jet(canvas, place, mask);
         if self.pointing {
@@ -234,7 +254,8 @@ impl Robot {
             }
         }
 
-        let visor = oval(head.0 - 7.0, head.1 + 2.0, 50.0, 33.0, tilt);
+        let turned = toward((-7.0, 2.0), (gaze.0 * 11.0, 2.0 + gaze.1 * 7.0), watching);
+        let visor = oval(head.0 + turned.0, head.1 + turned.1, 50.0, 33.0, tilt);
         self.window_to_night(canvas, &visor, place, mask);
         fill_some(canvas, &visor, [5, 6, 26, 102], place, mask);
         outline(canvas, &visor, INK, LINE, place, mask);
@@ -243,7 +264,8 @@ impl Robot {
         self.window_to_night(canvas, &chest, place, mask);
         outline(canvas, &chest, INK, LINE, place, mask);
 
-        let face = place.pre_translate(head.0 - 9.0, head.1).pre_rotate(tilt.to_degrees());
+        let eyes = toward((-9.0, 0.0), (gaze.0 * 23.0, gaze.1 * 15.0 - 2.0), watching);
+        let face = place.pre_translate(head.0 + eyes.0, head.1 + eyes.1).pre_rotate(tilt.to_degrees());
         self.draw_face(canvas, face, mask);
     }
 
@@ -277,7 +299,7 @@ impl Robot {
 
     fn draw_face(&self, canvas: &mut PixmapMut, face: Transform, mask: Option<&Mask>) {
         let height = 24.0 * (1.0 - blink(self.time) * 0.9);
-        let look_up = if self.dipping() { -7.0 } else { 0.0 };
+        let look_up = if self.dipping() { -7.0 * (1.0 - self.watching) } else { 0.0 };
         for side in [-1.0, 1.0] {
             let eye = capsule(side * 19.0, look_up, 15.0, height);
             self.glow(canvas, &eye, face, mask);
@@ -519,6 +541,46 @@ mod tests {
             sheet.as_mut().draw_pixmap(left, 0, one.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
         }
         if let Ok(path) = std::env::var("ROBOT_SHEET") {
+            sheet.save_png(path).unwrap();
+        }
+    }
+
+    #[test]
+    fn turns_its_eyes_to_the_mouse_on_either_side_of_the_card() {
+        for facing_right in [false, true] {
+            let mut robot = Robot::new();
+            (robot.facing_right, robot.mouse) = (facing_right, Some((1.0, -0.5)));
+            run(&mut robot, 3.0);
+            let on_screen = if facing_right { -robot.gaze.0 } else { robot.gaze.0 };
+            assert!(on_screen > 0.95 && robot.gaze.1 < -0.45 && robot.watching > 0.95);
+            robot.pointing = true;
+            run(&mut robot, 2.0);
+            assert!(robot.watching < 0.05, "it looks at what it points at");
+        }
+    }
+
+    /// Writes a picture of the robot looking in nine directions, on both sides of the card:
+    /// `ROBOT_LOOKS=/some/file.png cargo test --release draws_every_direction`
+    #[test]
+    fn draws_every_direction() {
+        let (w, h) = (WIDTH as u32, 190);
+        let mut sheet = Pixmap::new(w * 6, h * 3).unwrap();
+        sheet.fill(Color::from_rgba8(135, 145, 166, 255));
+        for at in 0..18 {
+            let (column, row) = (at % 6, at / 6);
+            let mut robot = Robot::new();
+            robot.facing_right = column >= 3;
+            robot.mouse = Some(((column % 3) as f32 - 1.0, row as f32 - 1.0)).map(|(x, y): (f32, f32)| {
+                let far = (x * x + y * y).sqrt().max(1.0);
+                (x / far, y / far)
+            });
+            run(&mut robot, 3.0);
+            let mut one = Pixmap::new(w, HEIGHT as u32).unwrap();
+            robot.draw(&mut one.as_mut(), 1.0);
+            let spot = ((w * column) as i32, (h * row) as i32);
+            sheet.as_mut().draw_pixmap(spot.0, spot.1, one.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+        }
+        if let Ok(path) = std::env::var("ROBOT_LOOKS") {
             sheet.save_png(path).unwrap();
         }
     }
