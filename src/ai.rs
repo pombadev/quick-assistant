@@ -1,0 +1,101 @@
+//! The AIs that can answer, and what the box needs from each of them.
+use crate::asking::Question;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Ai {
+    #[default]
+    Claude,
+    Antigravity,
+}
+
+impl Ai {
+    pub const ALL: [Self; 2] = [Self::Claude, Self::Antigravity];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Claude => "Claude",
+            Self::Antigravity => "Antigravity",
+        }
+    }
+
+    pub fn program(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Antigravity => "agy",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|ai| ai.name().eq_ignore_ascii_case(name))
+    }
+
+    pub fn is_installed(self) -> bool {
+        let folders = std::env::var_os("PATH").unwrap_or_default();
+        std::env::split_paths(&folders).any(|folder| folder.join(self.program()).is_file())
+    }
+
+    /// The name a chat is kept under. Claude's have no mark, because they are older than the choice.
+    pub fn chat_named(self, id: &str) -> String {
+        if self == Self::Claude { id.to_owned() } else { format!("{}:{id}", self.program()) }
+    }
+
+    /// Whose chat this is, and what that AI itself calls it.
+    pub fn of_chat(chat: &str) -> (Self, &str) {
+        let marked = chat.split_once(':').and_then(|(program, id)| {
+            Self::ALL.into_iter().find(|ai| ai.program() == program).map(|ai| (ai, id))
+        });
+        marked.unwrap_or((Self::Claude, chat))
+    }
+
+    /// A chat goes on with the AI it began with. Without one, `usual` starts a new one.
+    pub fn to_carry_on(chat: Option<&str>, usual: Self) -> (Self, Option<&str>) {
+        chat.map(Self::of_chat).map_or((usual, None), |(ai, id)| (ai, Some(id)))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Reply {
+    Started { chat: String },
+    NewMessage,
+    Words(String),
+    Doing(String),
+    Asks(Question),
+    /// The question with this id no longer needs an answer.
+    NoLongerAsks(String),
+    Finished { error: Option<String> },
+    /// The chat to carry on with no longer exists.
+    ChatLost,
+    Gone(String),
+}
+
+/// A running AI with one chat. Its replies come as `Event::Ai`.
+pub trait RunningAi {
+    fn ai(&self) -> Ai;
+    fn number(&self) -> u64;
+    fn say(&mut self, text: &str) -> std::io::Result<()>;
+    fn stop_working(&mut self) -> std::io::Result<()>;
+    fn allow(&mut self, question: &Question) -> std::io::Result<()>;
+    /// `instead` is what the user said in place of a yes or no.
+    fn refuse(&mut self, question: &Question, instead: Option<&str>) -> std::io::Result<()>;
+    fn refuse_because(&mut self, question: &Question, why: &str) -> std::io::Result<()>;
+    fn answer_all(&mut self, question: &Question, answers: &[String]) -> std::io::Result<()>;
+}
+
+pub fn said_instead(text: &str) -> String {
+    format!("The user did not approve this and said instead: {text}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_chat_remembers_whose_it_is() {
+        for ai in Ai::ALL {
+            assert_eq!(Ai::of_chat(&ai.chat_named("7f-1")), (ai, "7f-1"));
+            assert_eq!(Ai::from_name(ai.name()), Some(ai));
+        }
+        assert_eq!(Ai::to_carry_on(Some("an-older-chat"), Ai::Antigravity), (Ai::Claude, Some("an-older-chat")));
+        assert_eq!(Ai::to_carry_on(None, Ai::Antigravity), (Ai::Antigravity, None));
+    }
+}

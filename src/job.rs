@@ -1,7 +1,7 @@
 //! One request and the chat it belongs to. Several can run at the same time, and only one of them is in the box.
 use crate::asking::{Asking, Question};
 use crate::attach::{Attached, may_read};
-use crate::claude::{Claude, Reply};
+use crate::ai::{RunningAi, Reply};
 use crate::mode::{Decision, Mode};
 use crate::undo::{self, Kept, Undo};
 use crate::{Event, chat_folder, chats};
@@ -36,7 +36,7 @@ pub enum Told {
 
 pub struct Job {
     pub number: u64,
-    pub claude: Option<Claude>,
+    pub ai: Option<Box<dyn RunningAi>>,
     pub chat: Option<String>,
     pub last_used: Instant,
     pub turns: u32,
@@ -57,7 +57,7 @@ pub struct Job {
     pub draft: String,
     /// Goes along with the next message.
     pub attached: Vec<Attached>,
-    /// Files the user dropped on the assistant. Claude may read them without asking.
+    /// Files the user dropped on the assistant. The AI may read them without asking.
     pub given: Vec<PathBuf>,
     pub undo: Undo,
     pub was_undone: Option<&'static str>,
@@ -69,7 +69,7 @@ impl Job {
     pub fn new(number: u64) -> Self {
         Self {
             number,
-            claude: None,
+            ai: None,
             chat: None,
             last_used: Instant::now(),
             turns: 0,
@@ -148,10 +148,10 @@ impl Job {
         self.stopped = false;
     }
 
-    /// If Claude is gone, it says so itself with `Reply::Gone`.
-    pub fn tell_claude(&mut self, tell: impl FnOnce(&mut Claude) -> std::io::Result<()>) {
-        if let Some(claude) = &mut self.claude {
-            let _ = tell(claude);
+    /// If the AI is gone, it says so itself with `Reply::Gone`.
+    pub fn tell_ai(&mut self, tell: impl FnOnce(&mut dyn RunningAi) -> std::io::Result<()>) {
+        if let Some(ai) = &mut self.ai {
+            let _ = tell(&mut **ai);
         }
     }
 
@@ -192,11 +192,11 @@ impl Job {
             }
             Reply::ChatLost => return Told::ChatLost,
             Reply::Gone(why) => {
-                self.claude = None;
+                let name = self.ai.take().map_or("The AI", |ai| ai.ai().name());
                 self.turns = 0;
                 if !self.is_idle() {
                     let why = if why.is_empty() { "no reason given".to_owned() } else { why };
-                    self.finish(Some(format!("Claude stopped by itself ({why}). Ask again to restart it.")));
+                    self.finish(Some(format!("{name} stopped by itself ({why}). Ask again to restart it.")));
                     return Told::Finished;
                 }
             }
@@ -216,7 +216,7 @@ impl Job {
             let decision = if self.is_settled(&question) { Decision::Allow } else { mode.decide(&question) };
             match decision {
                 Decision::Allow => self.allow(question, events),
-                Decision::Refuse(why) => self.tell_claude(|claude| claude.refuse_because(&question, why)),
+                Decision::Refuse(why) => self.tell_ai(|ai| ai.refuse_because(&question, why)),
                 Decision::Show => {
                     self.phase = Phase::Asking(Asking::new(question));
                     return Told::Asks;
@@ -226,12 +226,12 @@ impl Job {
         Told::Nothing
     }
 
-    /// Files that may change are copied first. Only then does Claude get its yes, in `was_kept`.
+    /// Files that may change are copied first. Only then does the AI get its yes, in `was_kept`.
     pub fn allow(&mut self, question: Question, events: &Sender<Event>) {
         let touched = undo::touched_by(&question.tool, &question.input, &chat_folder());
         self.undo.ran_a_command |= touched.by_command;
         if touched.is_nothing() {
-            return self.tell_claude(|claude| claude.allow(&question));
+            return self.tell_ai(|ai| ai.allow(&question));
         }
         let (number, events, store) = (self.number, events.clone(), chat_folder().join(undo::FOLDER));
         std::thread::spawn(move || {
@@ -242,7 +242,7 @@ impl Job {
 
     pub fn was_kept(&mut self, (question, kept): (Question, Kept)) {
         self.undo.add(kept);
-        self.tell_claude(|claude| claude.allow(&question));
+        self.tell_ai(|ai| ai.allow(&question));
     }
 
     fn finish(&mut self, error: Option<String>) {

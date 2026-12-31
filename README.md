@@ -5,6 +5,7 @@
 A small floating robot that puts Claude on your Linux desktop. Call it up by typing or by voice to
 install something, look something up, ask about what is on your screen, or control Chrome and other apps.
 It runs the `claude` program with your own Claude subscription, so it needs no API key.
+Google's Antigravity can answer instead.
 
 ## Before you start
 
@@ -26,6 +27,7 @@ These are needed only for some things:
 | `wl-clipboard` | copy and paste, asking about selected text |
 | `wtype` | typing in other apps |
 | `playerctl`, `wpctl` | music and sound volume |
+| [Antigravity's `agy`](https://antigravity.google/docs/cli), signed in with `agy login` | using Antigravity in place of Claude |
 
 On Arch, all but voxtype:
 
@@ -117,11 +119,22 @@ restarts or that chat is gone. Know its limits:
 The robot watches your mouse while it is on screen. It gets only the position, never a picture. Tested on niri
 26.12; where the desktop does not tell the position, the robot sees the mouse only over its own windows.
 
+**Another AI:** with `agy` installed, right-click the robot in the top bar and pick Claude or Antigravity under "Who
+answers new chats". A chat stays with the AI it began with, so picking another one starts a new chat. Questions, modes,
+Undo, dropped files and looking at the screen work the same. What differs with Antigravity:
+
+- It cannot use your Chrome. It can search the web and open pages for you.
+- It takes about 5 seconds to get ready after the box opens. You can type during that time.
+- What you say in the built-in terminal is remembered, but not shown in the box or found when searching old chats.
+- It also loads your own Antigravity settings, tools and rules. Anything you always allow there will not ask here.
+
+It is reached through the [Agent Client Protocol](https://agentclientprotocol.com), which many AIs share, so more can follow.
+
 ## Where things are kept
 
 - Chats: `~/.local/state/quick-assistant`
 - Copies for undo: `~/.local/state/quick-assistant/undo`, deleted when they are no longer needed
-- Names and mode: `~/.config/quick-assistant/settings.json`
+- Names, mode and AI: `~/.config/quick-assistant/settings.json`
 - What it knows about you: `~/.config/quick-assistant/about-you.md`
 
 If it does not start, look at `journalctl --user -u quick-assistant`.

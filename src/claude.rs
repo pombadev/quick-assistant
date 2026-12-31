@@ -1,3 +1,4 @@
+use crate::ai::{Ai, RunningAi, Reply, said_instead};
 use crate::asking::{Ask, Question};
 use crate::changes::{Before, compare, file_name, file_now, path_line, plain_lines};
 use crate::settings::Settings;
@@ -8,7 +9,8 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 
-const INSTRUCTIONS: &str = include_str!("../assets/instructions.md");
+pub const INSTRUCTIONS: &str = include_str!("../assets/instructions.md");
+const ABOUT_CHROME: &str = include_str!("../assets/chrome.md");
 
 const CHROME: &str = "mcp__claude-in-chrome__";
 const CHROME_UPLOAD_FILE: &str = "mcp__claude-in-chrome__file_upload";
@@ -33,25 +35,10 @@ const NEVER_ASKS_FOR: [&str; 16] = [
     "Bash(wpctl set-volume:*)",
 ];
 
-#[derive(Debug, Clone, PartialEq)]
-pub enum Reply {
-    Started { chat: String },
-    NewMessage,
-    Words(String),
-    Doing(String),
-    Asks(Question),
-    /// The question with this id no longer needs an answer.
-    NoLongerAsks(String),
-    Finished { error: Option<String> },
-    /// The chat to carry on with no longer exists.
-    ChatLost,
-    Gone(String),
-}
-
 pub struct Claude {
     child: Child,
     stdin: ChildStdin,
-    pub number: u64,
+    number: u64,
     requests: u64,
 }
 
@@ -72,7 +59,7 @@ impl Claude {
             .args(["--verbose", "--include-partial-messages", "--permission-prompt-tool", "stdio"])
             .args(["--permission-mode", "default", "--model", "sonnet", "--effort", "low"])
             .args(["--setting-sources", "", "--strict-mcp-config", "--chrome"])
-            .args(["--append-system-prompt", &format!("{INSTRUCTIONS}{}{}", settings.for_claude(), notes::for_claude())])
+            .args(["--append-system-prompt", &format!("{INSTRUCTIONS}{ABOUT_CHROME}{}{}", settings.for_ai(), notes::for_ai())])
             .arg("--add-dir")
             .arg(pictures)
             .arg("--allowedTools")
@@ -100,13 +87,13 @@ impl Claude {
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
                 let Ok(message) = serde_json::from_str::<Value>(&line) else { continue };
                 for reply in understand(&message) {
-                    if events.send(Event::Claude(number, reply)).is_err() {
+                    if events.send(Event::Ai(number, reply)).is_err() {
                         return;
                     }
                 }
             }
             let last_words = complaints.join().unwrap_or_default();
-            let _ = events.send(Event::Claude(number, Reply::Gone(last_words)));
+            let _ = events.send(Event::Ai(number, Reply::Gone(last_words)));
         });
         Ok(Self { child, stdin, number, requests: 0 })
     }
@@ -114,39 +101,6 @@ impl Claude {
     fn send(&mut self, message: Value) -> std::io::Result<()> {
         writeln!(self.stdin, "{message}")?;
         self.stdin.flush()
-    }
-
-    pub fn say(&mut self, text: &str) -> std::io::Result<()> {
-        self.send(json!({"type": "user", "message": {"role": "user", "content": text}}))
-    }
-
-    pub fn stop_working(&mut self) -> std::io::Result<()> {
-        self.requests += 1;
-        let id = format!("stop-{}", self.requests);
-        self.send(json!({"type": "control_request", "request_id": id, "request": {"subtype": "interrupt"}}))
-    }
-
-    pub fn allow(&mut self, question: &Question) -> std::io::Result<()> {
-        self.answer(&question.id, json!({"behavior": "allow", "updatedInput": question.input}))
-    }
-
-    pub fn refuse(&mut self, question: &Question, instead: Option<&str>) -> std::io::Result<()> {
-        let message = match instead {
-            Some(text) => format!("The user did not approve this and said instead: {text}"),
-            None => "The user said no.".to_owned(),
-        };
-        self.refuse_because(question, &message)
-    }
-
-    pub fn refuse_because(&mut self, question: &Question, why: &str) -> std::io::Result<()> {
-        self.answer(&question.id, json!({"behavior": "deny", "message": why}))
-    }
-
-    pub fn answer_all(&mut self, question: &Question, answers: &[String]) -> std::io::Result<()> {
-        let mut input = question.input.clone();
-        let asked = question.asks.iter().map(|ask| ask.text.clone());
-        input["answers"] = asked.zip(answers).map(|(asked, answer)| (asked, json!(answer))).collect();
-        self.answer(&question.id, json!({"behavior": "allow", "updatedInput": input}))
     }
 
     fn answer(&mut self, id: &str, response: Value) -> std::io::Result<()> {
@@ -157,11 +111,63 @@ impl Claude {
     }
 }
 
+impl RunningAi for Claude {
+    fn ai(&self) -> Ai {
+        Ai::Claude
+    }
+
+    fn number(&self) -> u64 {
+        self.number
+    }
+
+    fn say(&mut self, text: &str) -> std::io::Result<()> {
+        self.send(json!({"type": "user", "message": {"role": "user", "content": text}}))
+    }
+
+    fn stop_working(&mut self) -> std::io::Result<()> {
+        self.requests += 1;
+        let id = format!("stop-{}", self.requests);
+        self.send(json!({"type": "control_request", "request_id": id, "request": {"subtype": "interrupt"}}))
+    }
+
+    fn allow(&mut self, question: &Question) -> std::io::Result<()> {
+        self.answer(&question.id, json!({"behavior": "allow", "updatedInput": question.input}))
+    }
+
+    fn refuse(&mut self, question: &Question, instead: Option<&str>) -> std::io::Result<()> {
+        self.refuse_because(question, &instead.map_or("The user said no.".to_owned(), said_instead))
+    }
+
+    fn refuse_because(&mut self, question: &Question, why: &str) -> std::io::Result<()> {
+        self.answer(&question.id, json!({"behavior": "deny", "message": why}))
+    }
+
+    fn answer_all(&mut self, question: &Question, answers: &[String]) -> std::io::Result<()> {
+        let mut input = question.input.clone();
+        let asked = question.asks.iter().map(|ask| ask.text.clone());
+        input["answers"] = asked.zip(answers).map(|(asked, answer)| (asked, json!(answer))).collect();
+        self.answer(&question.id, json!({"behavior": "allow", "updatedInput": input}))
+    }
+}
+
 impl Drop for Claude {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+/// Whether this is one of the commands above and nothing more. Anything with a meaning to the shell counts as more.
+pub fn never_asks_for(command: &str) -> bool {
+    const HAS_A_MEANING_TO_THE_SHELL: [char; 18] =
+        ['$', '`', ';', '&', '|', '<', '>', '(', ')', '{', '}', '[', '*', '?', '~', '#', '!', '\\'];
+    let is_plain = !command.contains(HAS_A_MEANING_TO_THE_SHELL) && !command.contains(char::is_control);
+    let rules = NEVER_ASKS_FOR.iter().filter_map(|rule| rule.strip_prefix("Bash(")?.strip_suffix(')'));
+    let fits = |rule: &str| match rule.strip_suffix(":*") {
+        Some(start) => command.strip_prefix(start).is_some_and(|rest| rest.is_empty() || rest.starts_with(' ')),
+        None => command == rule,
+    };
+    is_plain && rules.into_iter().any(fits)
 }
 
 /// Without this, a Claude Code that started the assistant would pass its own settings on, or even an API key.
@@ -174,7 +180,7 @@ pub fn forget_outer_claude(command: &mut Command) {
     }
 }
 
-fn path_with_this_program() -> std::ffi::OsString {
+pub fn path_with_this_program() -> std::ffi::OsString {
     let here = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf));
     let usual = std::env::var_os("PATH").unwrap_or_default();
     std::env::join_paths(here.into_iter().chain(std::env::split_paths(&usual))).unwrap_or(usual)
@@ -204,7 +210,8 @@ fn understand(message: &Value) -> Vec<Reply> {
             .map(|block| Reply::Doing(doing(&text(&block["name"]), &block["input"])))
             .collect(),
         Some("control_request") if message["request"]["subtype"] == "can_use_tool" => {
-            vec![Reply::Asks(question(message))]
+            let request = &message["request"];
+            vec![Reply::Asks(question(&text(&message["request_id"]), &text(&request["tool_name"]), &request["input"]))]
         }
         Some("control_cancel_request") => vec![Reply::NoLongerAsks(text(&message["request_id"]))],
         Some("result") => {
@@ -220,7 +227,7 @@ fn understand(message: &Value) -> Vec<Reply> {
     }
 }
 
-fn doing(tool: &str, input: &Value) -> String {
+pub fn doing(tool: &str, input: &Value) -> String {
     let command = input["command"].as_str().unwrap_or_default();
     match tool {
         "WebSearch" => "Searching the web".into(),
@@ -238,15 +245,16 @@ fn doing(tool: &str, input: &Value) -> String {
     }
 }
 
-fn question(message: &Value) -> Question {
-    let request = &message["request"];
-    let (tool, input) = (text(&request["tool_name"]), request["input"].clone());
+/// Knows Claude's tools by name. Other AIs' tools are given the name of the one that does the same.
+pub fn question(id: &str, tool: &str, input: &Value) -> Question {
     let mut question = Question {
-        id: text(&message["request_id"]),
+        id: id.to_owned(),
+        tool: tool.to_owned(),
+        input: input.clone(),
         title: format!("Use {tool}. Okay?"),
         ..Question::default()
     };
-    match tool.as_str() {
+    match tool {
         "AskUserQuestion" => {
             question.asks = input["questions"].as_array().into_iter().flatten().map(Ask::read).collect();
         }
@@ -255,7 +263,7 @@ fn question(message: &Value) -> Question {
             question.title = format!("{}. Okay?", title.trim_end_matches('.'));
             question.detail = plain_lines(&text(&input["command"]));
         }
-        "Edit" | "Write" | "NotebookEdit" => show_file_change(&mut question, &tool, &input),
+        "Edit" | "Write" | "NotebookEdit" => show_file_change(&mut question, tool, input),
         "Read" => {
             question.title = "Read this file. Okay?".into();
             question.detail = vec![path_line(&text(&input["file_path"]))];
@@ -264,10 +272,10 @@ fn question(message: &Value) -> Question {
             question.title = "Look through this folder. Okay?".into();
             question.detail = plain_lines(&text(&input["path"]));
         }
-        _ if [CHROME_UPLOAD_FILE, CHROME_UPLOAD_PICTURE].contains(&tool.as_str()) => {
+        _ if [CHROME_UPLOAD_FILE, CHROME_UPLOAD_PICTURE].contains(&tool) => {
             question.title = "Send a file to this web page. Okay?".into();
             question.sends_a_file = true;
-            question.detail = plain_lines(&serde_json::to_string_pretty(&input).unwrap_or_default());
+            question.detail = plain_lines(&serde_json::to_string_pretty(input).unwrap_or_default());
         }
         _ if tool.starts_with(CHROME) => {
             question.title = "Use Chrome for this request?".into();
@@ -277,9 +285,8 @@ fn question(message: &Value) -> Question {
                 question.detail = plain_lines(&format!("Open {url}"));
             }
         }
-        _ => question.detail = plain_lines(&serde_json::to_string_pretty(&input).unwrap_or_default()),
+        _ => question.detail = plain_lines(&serde_json::to_string_pretty(input).unwrap_or_default()),
     }
-    (question.tool, question.input) = (tool, input);
     question
 }
 
@@ -353,16 +360,14 @@ mod tests {
     fn a_long_command_is_never_cut_off() {
         let command = "echo hello\n".repeat(400) + "rm -r important";
         let input = json!({"command": command, "description": "Say hello"});
-        let question = question(&json!({"request_id": "1", "request": {"tool_name": "Bash", "input": input}}));
+        let question = question("1", "Bash", &input);
         assert_eq!(question.detail.len(), 401);
         assert_eq!(question.detail[400].text, "rm -r important");
     }
 
     #[test]
     fn a_file_change_shows_what_goes_and_what_comes() {
-        let ask = |tool: &str, input: Value| {
-            question(&json!({"request_id": "1", "request": {"tool_name": tool, "input": input}}))
-        };
+        let ask = |tool: &str, input: Value| question("1", tool, &input);
         let shown = |question: &Question| {
             question.detail.iter().skip(1).map(|line| line.text.clone()).collect::<Vec<_>>()
         };
@@ -382,11 +387,29 @@ mod tests {
 
     #[test]
     fn one_yes_covers_browsing_but_never_sending_a_file() {
-        let ask = |tool: &str| {
-            question(&json!({"request_id": "9", "request": {"tool_name": format!("{CHROME}{tool}"), "input": {}}}))
-        };
+        let ask = |tool: &str| question("9", &format!("{CHROME}{tool}"), &json!({}));
         assert!(ask("navigate").yes_covers_request);
         assert!(!ask("file_upload").yes_covers_request);
+    }
+
+    #[test]
+    fn only_harmless_commands_go_without_asking() {
+        for fine in ["quick-assistant look", "quick-assistant point 5 7", "quick-assistant chats 'tax form'", "pacman -Ss obs"] {
+            assert!(never_asks_for(fine), "{fine}");
+        }
+        for not_fine in [
+            "quick-assistant look now",
+            "quick-assistant pointer",
+            "quick-assistant remember x",
+            "pacman -S obs",
+            "pacman -Ss obs; rm x",
+            "pacman -Ss obs\nrm x",
+            "pacman -Ss \"$(rm x)\"",
+            "playerctl play > x",
+            "",
+        ] {
+            assert!(!never_asks_for(not_fine), "{not_fine}");
+        }
     }
 
     #[test]

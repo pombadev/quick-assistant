@@ -1,6 +1,7 @@
-//! The full Claude Code in a terminal of our own. Ghostty's library works out what is on the screen;
+//! The full Claude Code, or another AI's own program, in a terminal of our own. Ghostty's library works out what is on the screen;
 //! this starts the program, passes on keys and mouse, and draws the result.
 use crate::Event;
+use crate::ai::Ai;
 use crate::card::{CARET, CODE_BOX, WIDTH, draw_background};
 use crate::pty::{Program, Size};
 use crate::text::{Window, Writer, paint, write};
@@ -105,6 +106,7 @@ struct Letter {
 }
 
 pub struct Terminal {
+    pub ai: Ai,
     pub number: u64,
     program: Program,
     screen: Screen<'static>,
@@ -158,10 +160,10 @@ fn hooks(file: &Path) -> String {
 
 impl Terminal {
     pub fn start(
+        (ai, earlier_chat): (Ai, Option<&str>),
         number: u64,
         home: &Path,
         notes: &Path,
-        earlier_chat: Option<&str>,
         height: f32,
         scale: f32,
         events: &Sender<Event>,
@@ -170,18 +172,22 @@ impl Terminal {
         std::fs::create_dir_all(home).map_err(|e| e.to_string())?;
         std::fs::create_dir_all(notes).map_err(|e| e.to_string())?;
         let _ = std::fs::remove_file(&hooks_file);
-        let mut command = Command::new("claude");
-        command.arg("--settings").arg(hooks(&hooks_file)).current_dir(home);
+        let mut command = Command::new(ai.program());
+        command.current_dir(home);
+        if ai == Ai::Claude {
+            command.arg("--settings").arg(hooks(&hooks_file));
+        }
         if let Some(chat) = earlier_chat {
             command.args(["--resume", chat]);
         }
         crate::claude::forget_outer_claude(&mut command);
         command.env("TERM", "xterm-256color").env("COLORTERM", "truecolor");
         command.env("TERM_PROGRAM", "ghostty").env("TERM_PROGRAM_VERSION", "1.1.0");
-        Self::run(command, number, hooks_file, height, scale, events)
+        Self::run(ai, command, number, hooks_file, height, scale, events)
     }
 
     fn run(
+        ai: Ai,
         command: Command,
         number: u64,
         hooks_file: PathBuf,
@@ -211,6 +217,7 @@ impl Terminal {
         };
         let (screen, (picture, rows, cells), keys, clicks) = build().map_err(|e| e.to_string())?;
         Ok(Self {
+            ai,
             number,
             program,
             screen,
@@ -872,7 +879,7 @@ mod tests {
         let (events, inbox) = channel::channel();
         let mut command = Command::new(std::env::var_os("SHELL").expect("SHELL is set"));
         command.args(["-c", script]);
-        (Terminal::run(command, 1, "/nonexistent".into(), 520.0, 1.0, &events).unwrap(), inbox)
+        (Terminal::run(Ai::Claude, command, 1, "/nonexistent".into(), 520.0, 1.0, &events).unwrap(), inbox)
     }
 
     fn wait_until(terminal: &mut Terminal, what: impl Fn(&mut Terminal) -> bool) {

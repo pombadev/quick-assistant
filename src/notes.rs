@@ -22,7 +22,7 @@ fn write(notes: &str) -> Result<(), String> {
     crate::chats::write_private(&file, notes).map_err(|e| format!("Could not save the notes: {e}"))
 }
 
-pub fn for_claude() -> String {
+pub fn for_ai() -> String {
     let notes = read();
     let notes = notes.strip_prefix(TITLE).unwrap_or(&notes).trim();
     if notes.is_empty() {

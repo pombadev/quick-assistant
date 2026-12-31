@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+agent-client-protocol = { version = "5.10.0", features = ["process"] }
 cosmic-text = "0.19.0"
 libghostty-vt = { git = "https://github.com/Uzaaft/libghostty-rs", rev = "d02969b", default-features = false }
 earshot = "2.1.0"

@@ -115,7 +115,7 @@ pub struct Content {
     pub jobs: Vec<Row>,
     /// What was said in this chat before, above the current question and scrolled along with the answer.
     pub past: Rc<Vec<(String, String)>>,
-    /// What Claude is doing or what went wrong, at the end of the talk.
+    /// What the AI is doing or what went wrong, at the end of the talk.
     pub status: String,
     /// What goes along with the question that is being typed.
     pub attached: Vec<String>,
@@ -198,8 +198,8 @@ struct Past {
 #[derive(Clone, Copy, PartialEq)]
 enum From {
     User,
-    Claude,
-    /// Not Claude's words, but news about them.
+    Ai,
+    /// Not the AI's words, but news about them.
     Assistant,
 }
 
@@ -556,7 +556,7 @@ impl Card {
         self.code_box.is_some() && self.detail.full > TALLEST_DETAIL
     }
 
-    /// What was said: the user on the right, Claude on the left, the newest at the bottom.
+    /// What was said: the user on the right, the AI on the left, the newest at the bottom.
     /// A long answer is shown from its question on.
     fn lay_out_talk(&mut self, content: &Content, y: f32) -> f32 {
         let earlier = self.answer.take().map(|said| said.buffer);
@@ -565,7 +565,7 @@ impl Card {
             self.past = Past { scale: self.scale, ..Past::default() };
         }
         for (asked, answer) in &content.past[self.past.talk.len()..] {
-            for (words, from) in [(asked, From::User), (answer, From::Claude)] {
+            for (words, from) in [(asked, From::User), (answer, From::Ai)] {
                 if let Some(said) = self.lay_out_said(words, from, self.past.full, None) {
                     self.past.full = said.bottom() + from.gap();
                     self.past.said.push(said);
@@ -578,7 +578,7 @@ impl Card {
         let mut top = current;
         self.asked = self.lay_out_said(&content.asked, From::User, top, None);
         top = self.asked.as_ref().map_or(top, |said| said.bottom() + From::User.gap());
-        self.answer = self.lay_out_said(&content.answer, From::Claude, top, earlier);
+        self.answer = self.lay_out_said(&content.answer, From::Ai, top, earlier);
         top = self.answer.as_ref().map_or(top, |said| said.bottom() + From::User.gap());
         self.status = self.lay_out_said(&content.status, From::Assistant, top, None);
         let last = [&self.status, &self.answer, &self.asked].into_iter().flatten().next();
@@ -601,7 +601,7 @@ impl Card {
         let widest = WIDTH - PADDING * 2.0;
         let (pieces, room, color, fill) = match from {
             From::User => (vec![(shorten(words, LONGEST_QUESTION), Look::Normal)], widest * 0.8, BRIGHT, OWN_BUBBLE),
-            From::Claude => (read_marks(words), widest, BRIGHT, BUBBLE),
+            From::Ai => (read_marks(words), widest, BRIGHT, BUBBLE),
             From::Assistant => (vec![(words.to_owned(), Look::Normal)], widest, DIM, BUBBLE),
         };
         let buffer = self.writer.lay_out_again(earlier, &pieces, 16.0 * s, 400, (room - BUBBLE_SIDE * 2.0) * s);

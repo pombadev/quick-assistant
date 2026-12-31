@@ -54,7 +54,7 @@ impl Ask {
         let said = labels.chain([asked["question"].as_str().unwrap_or_default()]).collect::<Vec<_>>().join(" ");
         let has_final_word = plain(&said).split(' ').any(|word| FINAL_WORDS.contains(&word));
         Self {
-            final_step: has_final_word || text(&asked["header"]).to_lowercase() == FINAL_STEP,
+            final_step: has_final_word || plain(&text(&asked["question"])).starts_with(FINAL_STEP) || text(&asked["header"]).to_lowercase() == FINAL_STEP,
             text: asked["question"].as_str().unwrap_or_default().to_owned(),
             several: asked["multiSelect"] == true,
             choices,

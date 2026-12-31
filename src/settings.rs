@@ -1,4 +1,5 @@
 //! What the user chose at the first start, or later: the names and the mode.
+use crate::ai::Ai;
 use crate::mode::Mode;
 use crate::{chats, name, notes};
 use serde_json::{Value, json};
@@ -10,11 +11,12 @@ pub struct Settings {
     /// Empty if the user did not say.
     pub owner: String,
     pub mode: Mode,
+    pub ai: Ai,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { assistant: name::USUAL.into(), owner: String::new(), mode: Mode::default() }
+        Self { assistant: name::USUAL.into(), owner: String::new(), mode: Mode::default(), ai: Ai::default() }
     }
 }
 
@@ -35,11 +37,13 @@ impl Settings {
             assistant: word("assistant").unwrap_or_else(|| name::USUAL.into()),
             owner: word("owner").unwrap_or_default(),
             mode: word("mode").as_deref().and_then(Mode::from_words).unwrap_or_default(),
+            ai: word("ai").as_deref().and_then(Ai::from_name).unwrap_or_default(),
         })
     }
 
     fn written(&self) -> String {
-        format!("{:#}\n", json!({"assistant": self.assistant, "owner": self.owner, "mode": self.mode.name()}))
+        let (mode, ai) = (self.mode.name(), self.ai.name());
+        format!("{:#}\n", json!({"assistant": self.assistant, "owner": self.owner, "mode": mode, "ai": ai}))
     }
 
     pub fn save(&self) {
@@ -51,7 +55,7 @@ impl Settings {
         }
     }
 
-    pub fn for_claude(&self) -> String {
+    pub fn for_ai(&self) -> String {
         let owner = if self.owner.is_empty() { String::new() } else { format!(" The user's name is {}.", self.owner) };
         format!("\n\nThe user calls you {}.{owner}\n", self.assistant)
     }
@@ -63,8 +67,8 @@ mod tests {
 
     #[test]
     fn comes_back_as_it_was_saved() {
-        for mode in Mode::ALL {
-            let settings = Settings { assistant: "Mr \"R\" Robot".into(), owner: "Zoë".into(), mode };
+        for (mode, ai) in Mode::ALL.into_iter().zip(Ai::ALL.into_iter().cycle()) {
+            let settings = Settings { assistant: "Mr \"R\" Robot".into(), owner: "Zoë".into(), mode, ai };
             assert_eq!(Settings::read(&settings.written()), Some(settings));
         }
         assert_eq!(Settings::read("{}"), Some(Settings::default()));
@@ -72,9 +76,9 @@ mod tests {
     }
 
     #[test]
-    fn tells_claude_only_the_names_it_has() {
+    fn tells_the_ai_only_the_names_it_has() {
         let nameless = Settings::default();
-        assert!(!nameless.for_claude().contains("name is"));
-        assert!(Settings { owner: "Sam".into(), ..nameless }.for_claude().contains("The user's name is Sam."));
+        assert!(!nameless.for_ai().contains("name is"));
+        assert!(Settings { owner: "Sam".into(), ..nameless }.for_ai().contains("The user's name is Sam."));
     }
 }

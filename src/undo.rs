@@ -1,5 +1,6 @@
 //! Keeps copies of the files a request is about to change, so the last changes can be taken back.
 //! A command can change files without naming them. Those are missed, and the user is told so.
+use crate::acp::SEVERAL_FILES;
 use crate::changes::{Line, Shade, path_line};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -78,6 +79,10 @@ pub fn touched_by(tool: &str, input: &Value, base: &Path) -> Touched {
     let (named, by_command, unsure) = match tool {
         "Edit" | "Write" => (path("file_path").into_iter().collect(), false, false),
         "NotebookEdit" => (path("notebook_path").into_iter().collect(), false, false),
+        SEVERAL_FILES => {
+            let paths = input["paths"].as_array().into_iter().flatten().filter_map(|path| path.as_str());
+            (paths.map(|path| base.join(path)).collect(), false, false)
+        }
         "Bash" => {
             let (paths, unsure) = named_in(input["command"].as_str().unwrap_or_default(), base);
             (paths, true, unsure)

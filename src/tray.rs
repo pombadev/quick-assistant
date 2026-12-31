@@ -2,6 +2,7 @@
 //! this speaks just enough of it to show one icon with a menu, and hear what is clicked. The menu has a standard
 //! of its own, "dbusmenu". The bar draws it.
 use crate::Event;
+use crate::ai::Ai;
 use crate::mode::Mode;
 use smithay_client_toolkit::reexports::calloop::channel::Sender;
 use std::io::{BufRead, BufReader, Error, Read, Result, Write};
@@ -33,6 +34,7 @@ const LARGEST_MESSAGE: usize = 1 << 20;
 pub enum Choice {
     Ask,
     Mode(Mode),
+    Ai(Ai),
     AlwaysListen,
     SetUp,
 }
@@ -41,6 +43,7 @@ pub enum Choice {
 #[derive(Clone, Default, PartialEq)]
 pub struct Settings {
     pub mode: Mode,
+    pub ai: Ai,
     pub always_listens: bool,
     /// "Hey Assistant". None if this computer cannot listen for it.
     pub phrase: Option<String>,
@@ -110,6 +113,15 @@ fn menu(settings: &Settings) -> Vec<Entry> {
         choice: Some(Choice::Mode(mode)),
         mark: Some(("radio", mode == settings.mode)),
     }));
+    let ais: Vec<Ai> = Ai::ALL.into_iter().filter(|ai| *ai == settings.ai || ai.is_installed()).collect();
+    if ais.len() > 1 {
+        entries.extend([line(), Entry { label: "Who answers new chats".into(), ..line() }]);
+        entries.extend(ais.into_iter().map(|ai| Entry {
+            label: ai.name().into(),
+            choice: Some(Choice::Ai(ai)),
+            mark: Some(("radio", ai == settings.ai)),
+        }));
+    }
     if let Some(phrase) = &settings.phrase {
         entries.push(line());
         entries.push(Entry {
@@ -604,13 +616,13 @@ mod tests {
 
     #[test]
     fn the_menu_shows_what_is_chosen() {
-        let settings = Settings { mode: Mode::Away, always_listens: true, phrase: Some("Hey Jarvis".into()) };
+        let settings = Settings { mode: Mode::Away, ai: Ai::Antigravity, always_listens: true, phrase: Some("Hey Jarvis".into()) };
         let marked = |settings: &Settings| -> Vec<Choice> {
             let is_marked = |entry: &Entry| entry.mark.is_some_and(|(_, is_marked)| is_marked);
             menu(settings).into_iter().filter(is_marked).filter_map(|entry| entry.choice).collect()
         };
-        assert_eq!(marked(&settings), [Choice::Mode(Mode::Away), Choice::AlwaysListen]);
-        assert_eq!(marked(&Settings::default()), [Choice::Mode(Mode::AskMe)]);
+        assert_eq!(marked(&settings), [Choice::Mode(Mode::Away), Choice::Ai(Ai::Antigravity), Choice::AlwaysListen]);
+        assert_eq!(marked(&Settings::default())[0], Choice::Mode(Mode::AskMe));
         let can_listen = |settings: &Settings| menu(settings).iter().any(|e| e.choice == Some(Choice::AlwaysListen));
         assert!(can_listen(&settings) && !can_listen(&Settings::default()));
     }
