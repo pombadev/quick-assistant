@@ -15,8 +15,8 @@ const LONGEST_SHOWN: usize = 700;
 pub struct Unfinished {
     pub chat: String,
     pub age: Duration,
-    pub asked: String,
-    pub answer: String,
+    /// Every question with its answer, the oldest first.
+    pub talk: Vec<(String, String)>,
 }
 
 pub fn write_private(file: &Path, text: &str) -> std::io::Result<()> {
@@ -98,10 +98,10 @@ pub fn close(folder: &Path) {
     let _ = std::fs::remove_file(folder.join(LAST));
 }
 
-/// The last question and answer of a chat, empty if it was never held here.
-pub fn last_words(folder: &Path, chat: &str) -> (String, String) {
-    let last = entries(folder).into_iter().rev().find(|entry| entry["chat"] == chat).unwrap_or_default();
-    (part(&last, "asked").to_owned(), part(&last, "answer").to_owned())
+/// Every question of a chat with its answer, the oldest first. Nothing if it was never held here.
+pub fn talk(folder: &Path, chat: &str) -> Vec<(String, String)> {
+    let words = |entry: Value| (part(&entry, "asked").to_owned(), part(&entry, "answer").to_owned());
+    entries(folder).into_iter().filter(|entry| entry["chat"] == chat).map(words).collect()
 }
 
 pub fn unfinished(folder: &Path, kept_for: Duration) -> Option<Unfinished> {
@@ -111,8 +111,7 @@ pub fn unfinished(folder: &Path, kept_for: Duration) -> Option<Unfinished> {
     if age > kept_for {
         return None;
     }
-    let (asked, answer) = last_words(folder, chat);
-    Some(Unfinished { chat: chat.to_owned(), age, asked, answer })
+    Some(Unfinished { chat: chat.to_owned(), age, talk: talk(folder, chat) })
 }
 
 #[cfg(test)]
@@ -150,9 +149,12 @@ mod tests {
         let half_an_hour = Duration::from_secs(1800);
         assert!(unfinished(&folder, half_an_hour).is_none());
         record(&folder, "abc", "Hi", "Hello");
+        record(&folder, "other", "Not this", "one");
+        record(&folder, "abc", "Bye", "See you");
         keep_open(&folder, "abc");
         let chat = unfinished(&folder, half_an_hour).unwrap();
-        assert_eq!((chat.chat.as_str(), chat.asked.as_str(), chat.answer.as_str()), ("abc", "Hi", "Hello"));
+        let talk = [("Hi", "Hello"), ("Bye", "See you")].map(|(asked, answer)| (asked.to_owned(), answer.to_owned()));
+        assert_eq!((chat.chat.as_str(), chat.talk.as_slice()), ("abc", talk.as_slice()));
         std::fs::write(folder.join(LAST), format!("abc {}", seconds_now() - 1801)).unwrap();
         assert!(unfinished(&folder, half_an_hour).is_none());
         keep_open(&folder, "abc");

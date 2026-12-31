@@ -1,4 +1,4 @@
-use crate::Event;
+use crate::{Event, ears};
 use serde_json::json;
 use smithay_client_toolkit::reexports::calloop::channel::Sender;
 use std::io::{Read, Write};
@@ -15,27 +15,56 @@ const VOICE: &str = "bm_george";
 const VOICE_PATIENCE: Duration = Duration::from_secs(5);
 const LOUDNESS_STEP: f32 = 0.04;
 
-pub fn start_listening(folder: &Path) -> bool {
+/// The words in a recording, without the wake phrase they may start with.
+pub fn words_in(sound: &[i16], woken_by: Option<&str>, folder: &Path) -> Result<Option<String>, String> {
+    let file = folder.join("heard.wav");
     let _ = std::fs::create_dir_all(folder);
-    let file = format!("--file={}", folder.join("heard.txt").display());
-    quietly(Command::new("voxtype").args(["record", "start", "--no-osd", &file]))
+    std::fs::write(&file, wav(sound)).map_err(|e| format!("I could not keep the recording: {e}"))?;
+    let done = Command::new("voxtype").arg("transcribe").arg(&file).stdin(Stdio::null()).output();
+    let _ = std::fs::remove_file(&file);
+    let done = done.map_err(|e| format!("I could not start voxtype: {e}"))?;
+    if !done.status.success() {
+        return Err("voxtype could not turn that into words.".into());
+    }
+    let told = String::from_utf8_lossy(&done.stdout);
+    let words = after_progress(&told);
+    let words = woken_by.map_or(words.trim(), |phrase| without_phrase(words.trim(), phrase));
+    Ok(words.chars().any(char::is_alphanumeric).then(|| words.to_owned()))
 }
 
-pub fn cancel_listening() {
-    quietly(Command::new("voxtype").args(["record", "cancel"]));
+/// voxtype first tells what it is doing, then leaves a line empty.
+fn after_progress(told: &str) -> &str {
+    let is_progress = told.starts_with("Loading audio file");
+    if is_progress { told.split_once("\n\n").map_or("", |(_, words)| words) } else { told }
 }
 
-pub fn finish_listening(folder: PathBuf, events: Sender<Event>) {
-    std::thread::spawn(move || {
-        let done = Command::new("voxtype").args(["record", "stop", "--wait", "--timeout", "30"]).output();
-        let heard = match done {
-            Ok(output) if output.status.success() => std::fs::read_to_string(folder.join("heard.txt")).ok(),
-            _ => None,
-        };
-        let _ = std::fs::remove_file(folder.join("heard.txt"));
-        let heard = heard.map(|text| text.trim().to_owned()).filter(|text| !text.is_empty());
-        let _ = events.send(Event::Heard(heard));
-    });
+/// What comes after the wake phrase. It is looked for by its last word and only near the start.
+fn without_phrase<'a>(words: &'a str, phrase: &str) -> &'a str {
+    let name = phrase.split(' ').next_back().unwrap_or_default().to_lowercase();
+    let mut at = 0;
+    for word in words.split_inclusive(' ').take(6) {
+        at += word.len();
+        if word.to_lowercase().trim_matches(|c: char| !c.is_alphanumeric()) == name {
+            return words[at..].trim_start_matches(|c: char| !c.is_alphanumeric());
+        }
+    }
+    words
+}
+
+fn wav(sound: &[i16]) -> Vec<u8> {
+    let (rate, length) = (ears::RATE as u32, sound.len() as u32 * 2);
+    let mut wav = Vec::with_capacity(44 + sound.len() * 2);
+    wav.extend(b"RIFF");
+    wav.extend((36 + length).to_le_bytes());
+    wav.extend(b"WAVEfmt ");
+    wav.extend(16_u32.to_le_bytes());
+    wav.extend([1_u16, 1].map(u16::to_le_bytes).concat());
+    wav.extend([rate, rate * 2].map(u32::to_le_bytes).concat());
+    wav.extend([2_u16, 16].map(u16::to_le_bytes).concat());
+    wav.extend(b"data");
+    wav.extend(length.to_le_bytes());
+    wav.extend(sound.iter().flat_map(|sample| sample.to_le_bytes()));
+    wav
 }
 
 fn quietly(command: &mut Command) -> bool {
@@ -233,6 +262,32 @@ pub fn copy(text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn leaves_out_the_wake_phrase() {
+        let rest = |words| without_phrase(words, "Hey Jarvis");
+        assert_eq!(rest("Hey Jarvis, what time is it?"), "what time is it?");
+        assert_eq!(rest("So, hey JARVIS. Stop."), "Stop.");
+        assert_eq!(rest("Hey Jarvis."), "");
+        assert_eq!(rest("What time is it?"), "What time is it?");
+        assert_eq!(rest("Tell me all there is to know about Jarvis"), "Tell me all there is to know about Jarvis");
+    }
+
+    #[test]
+    fn leaves_out_what_voxtype_says_about_itself() {
+        let told = "Loading audio file: \"a.wav\"\nProcessing 5 samples...\n\nWhat time is it?\n";
+        assert_eq!(after_progress(told).trim(), "What time is it?");
+        assert_eq!(after_progress("What time is it?"), "What time is it?");
+        assert_eq!(after_progress("Loading audio file: \"a.wav\"\n"), "");
+    }
+
+    #[test]
+    fn a_recording_says_how_long_it_is() {
+        let file = wav(&[1, -2, 3]);
+        assert_eq!(file.len(), 50);
+        assert_eq!(file[40..44], 6_u32.to_le_bytes());
+        assert_eq!(file[44..], [1, 0, 254, 255, 3, 0]);
+    }
 
     #[test]
     fn splits_into_sentences_without_breaking_numbers() {

@@ -8,13 +8,17 @@ use crate::{Event, chat_folder, chats};
 use smithay_client_toolkit::reexports::calloop::channel::Sender;
 use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::Instant;
+
+/// Older ones are still in the record of chats.
+const MOST_EARLIER: usize = 100;
 
 #[derive(Default)]
 pub enum Phase {
     #[default]
     Idle,
-    Listening(Instant),
+    Listening,
     Hearing,
     Working,
     Asking(Asking),
@@ -37,6 +41,8 @@ pub struct Job {
     pub last_used: Instant,
     pub turns: u32,
     pub phase: Phase,
+    /// The questions and answers before this one, the oldest first.
+    pub earlier: Rc<Vec<(String, String)>>,
     pub asked: String,
     pub sent: String,
     /// Questions that came while another one was open or the user was talking.
@@ -69,6 +75,7 @@ impl Job {
             last_used: Instant::now(),
             turns: 0,
             phase: Phase::Idle,
+            earlier: Rc::default(),
             asked: String::new(),
             sent: String::new(),
             waiting: VecDeque::new(),
@@ -103,6 +110,28 @@ impl Job {
     /// Nothing was asked here yet.
     pub fn is_blank(&self) -> bool {
         self.asked.is_empty() && !self.is_busy()
+    }
+
+    /// Something new is asked. What was said until now moves up.
+    pub fn ask(&mut self, asked: String) {
+        let before = std::mem::replace(&mut self.asked, asked);
+        let answer = std::mem::take(&mut self.answer);
+        if before.is_empty() && answer.is_empty() {
+            return;
+        }
+        let answer = if answer.trim().is_empty() { self.problem.take().unwrap_or_default() } else { answer };
+        let earlier = Rc::make_mut(&mut self.earlier);
+        earlier.push((before, answer));
+        if earlier.len() > MOST_EARLIER {
+            earlier.remove(0);
+        }
+    }
+
+    /// Shows a chat that was held before, with its last question as the current one.
+    pub fn show_talk(&mut self, mut talk: Vec<(String, String)>) {
+        (self.asked, self.answer) = talk.pop().unwrap_or_default();
+        talk.drain(..talk.len().saturating_sub(MOST_EARLIER));
+        self.earlier = Rc::new(talk);
     }
 
     pub fn back_from_listening(&mut self) {
@@ -220,7 +249,7 @@ impl Job {
 
     fn finish(&mut self, error: Option<String>) {
         self.waiting.clear();
-        if !matches!(self.phase, Phase::Listening(_) | Phase::Hearing) {
+        if !matches!(self.phase, Phase::Listening | Phase::Hearing) {
             self.phase = Phase::Idle;
         }
         self.status.clear();
@@ -257,6 +286,18 @@ mod tests {
     }
 
     #[test]
+    fn what_was_said_moves_up() {
+        let mut job = working();
+        job.ask("Second".into());
+        job.answer = "2".into();
+        job.ask("Third".into());
+        let said = [("Something slow", ""), ("Second", "2")].map(|(asked, answer)| (asked.to_owned(), answer.to_owned()));
+        assert_eq!((job.earlier.as_slice(), job.asked.as_str(), job.answer.as_str()), (said.as_slice(), "Third", ""));
+        job.show_talk(said.to_vec());
+        assert_eq!((job.earlier.len(), job.asked.as_str(), job.answer.as_str()), (1, "Second", "2"));
+    }
+
+    #[test]
     fn questions_come_one_at_a_time() {
         let (events, _inbox) = channel();
         let mut job = working();
@@ -272,7 +313,7 @@ mod tests {
     fn questions_wait_while_the_user_talks() {
         let (events, _inbox) = channel();
         let mut job = working();
-        job.phase = Phase::Listening(Instant::now());
+        job.phase = Phase::Listening;
         assert_eq!(job.hear(Reply::Asks(choice("a")), Mode::AskMe, &events), Told::Nothing);
         job.back_from_listening();
         assert_eq!(job.next_question(Mode::AskMe, &events), Told::Asks);

@@ -44,6 +44,8 @@ impl CompositorHandler for App {
         } else if let Some(panel) = self.robot_panel.as_mut().filter(|panel| panel.is(surface)) {
             panel.waiting_for_frame = false;
             self.draw_robot();
+        } else if self.flight.as_ref().is_some_and(|flight| flight.panel.is(surface)) {
+            self.draw_flight();
         }
     }
 
@@ -73,6 +75,8 @@ impl LayerShellHandler for App {
             self.robot_panel = None;
         } else if self.terminal_panel.as_ref().is_some_and(|panel| panel.is_layer(layer)) {
             self.remove_terminal_panel();
+        } else if self.flight.as_ref().is_some_and(|flight| flight.panel.is_layer(layer)) {
+            self.land();
         }
     }
 
@@ -88,7 +92,7 @@ impl LayerShellHandler for App {
             if !std::mem::replace(&mut panel.configured, true) {
                 let took_keyboard = panel.takes_keyboard;
                 self.draw_card();
-                if let Some(panel) = self.card_panel.as_ref().filter(|_| !took_keyboard) {
+                if let Some(panel) = self.card_panel.as_ref().filter(|_| !took_keyboard && !self.folded) {
                     panel.share_keyboard();
                 }
             }
@@ -105,9 +109,13 @@ impl LayerShellHandler for App {
             self.draw_robot();
             // Without this, grabbing the robot would take the keyboard away from the card.
             // Only once it is on screen, or it would take the keyboard just by appearing.
-            if let Some(panel) = &self.robot_panel {
+            if let Some(panel) = self.robot_panel.as_ref().filter(|_| !self.folded) {
                 panel.share_keyboard();
             }
+        } else if let Some(flight) = self.flight.as_mut().filter(|flight| flight.panel.is_layer(layer))
+            && !std::mem::replace(&mut flight.panel.configured, true)
+        {
+            self.draw_flight();
         }
     }
 }
@@ -336,6 +344,7 @@ impl App {
             let look = match (self.card.over_button(), self.card.over_text()) {
                 _ if self.drag.is_some() => Shape::Grabbing,
                 _ if self.mouse_in_terminal => Shape::Text,
+                _ if self.folded => Shape::Pointer,
                 (true, _) => Shape::Pointer,
                 (_, true) => Shape::Text,
                 _ => Shape::Grab,

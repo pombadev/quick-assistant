@@ -5,6 +5,8 @@ mod changes;
 mod chats;
 mod claude;
 mod drop;
+mod ears;
+mod flight;
 mod job;
 mod mode;
 mod mouse;
@@ -28,6 +30,8 @@ use card::{Button, Card, Content, Mark, Opt, Press, Row};
 use changes::Line;
 use claude::{Claude, Reply};
 use drop::Drops;
+use ears::{Ears, Until};
+use flight::{Flight, Route, Way};
 use job::{Job, Phase, Told};
 use mode::{Decision, Mode};
 use panel::{Panel, Screen, Spot, Touch};
@@ -56,6 +60,8 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use mouse::MouseWatch;
 use terminal::{News, Terminal};
+use tiny_skia::{Pixmap, PixmapMut, PixmapPaint, Transform};
+use tray::{Choice, Icon};
 use undo::{Kept, Undo};
 use voice::{Loudness, Speech};
 
@@ -65,7 +71,11 @@ const ROBOT_BODY: Touch = Touch::Only(61, 18, 119, 203);
 const PICTURE_WIDTH: f32 = 1536.0;
 const CHAT_KEPT_FOR: Duration = Duration::from_secs(30 * 60);
 const SPOKEN_CARD_STAYS_FOR: Duration = Duration::from_secs(12);
-const SHORTEST_TALK: Duration = Duration::from_millis(300);
+/// A mouse that moves less than this while it is pressed clicks, and drags nothing.
+const LONGEST_CLICK: f32 = 5.0;
+/// Keys held shorter than this were tapped.
+const SHORTEST_HOLD: Duration = Duration::from_millis(400);
+const ALWAYS_LISTENS: &str = "always-listening";
 /// Each one is a whole Claude, using memory and the subscription.
 const MOST_AT_ONCE: usize = 4;
 const MOST_LISTED: usize = 5;
@@ -75,11 +85,12 @@ const FRAME: Duration = Duration::from_millis(14);
 const HELP: &str = "quick-assistant start         run the assistant in the background
 quick-assistant type          open it to type (again to close it)
 quick-assistant selected      open it to ask about the text selected in any app
-quick-assistant talk          start listening
-quick-assistant talk-end      stop listening and answer
+quick-assistant talk          start listening (again to stop)
+quick-assistant talk-end      the keys were let go: after a hold, answer; after a tap, listen until it is quiet
 quick-assistant ask WORDS     ask something right away
 quick-assistant hide          put it away
 quick-assistant mode [MODE]   show or set the mode: ask, always yes, always no, afk
+quick-assistant wake [on|off] show or set listening for \"Hey Jarvis\" all the time
 quick-assistant chats [WORDS] search what was said in earlier chats
 quick-assistant remember NOTE add a note about you, read at the start of every chat
 quick-assistant forget WORDS  remove the note with these words
@@ -90,7 +101,12 @@ pub enum Event {
     Claude(u64, Reply),
     Order(Order, mpsc::Sender<String>),
     BarIconClicked,
+    ChosenInBar(Choice),
+    /// The wake phrase was said, and what follows it is being recorded.
+    Woken,
+    TalkEnded,
     Heard(Option<String>),
+    CannotHear(String),
     Speaking(u64, Loudness),
     Spoken(u64),
     Pasted(String),
@@ -133,6 +149,7 @@ struct Drag {
     window: (f32, f32),
     grabbed_at: (f32, f32),
     robot_was_on_left: bool,
+    is_click: bool,
     held: Option<Panel>,
 }
 
@@ -166,6 +183,11 @@ pub struct App {
     card_changed: bool,
     robot: Robot,
     robot_panel: Option<Panel>,
+    /// Stays until the robot's new window shows something.
+    old_robot_panel: Option<Panel>,
+    /// The box got a new window, which covers the robot's hand.
+    robot_is_under_card: bool,
+    flight: Option<Flight>,
     terminal: Option<Terminal>,
     terminals_started: u64,
     pub terminal_panel: Option<Panel>,
@@ -181,6 +203,12 @@ pub struct App {
     robot_on_left: bool,
     drag: Option<Drag>,
     open: bool,
+    /// The box is in the robot's head.
+    folded: bool,
+    /// The box is about to come out of the head.
+    unfolding: bool,
+    /// The box came out by itself, so it goes back by itself.
+    folds_again: bool,
     close_at: Option<Instant>,
 
     /// The one in the box.
@@ -202,6 +230,12 @@ pub struct App {
     drops: Option<Drops>,
     pub dropping: bool,
 
+    ears: Ears,
+    /// Listens until the user is quiet, not until they let go of the keys.
+    hands_free: bool,
+    talk_began: Instant,
+    always_listens: bool,
+    icon: Icon,
     speech: Option<Speech>,
     speeches_started: u64,
     loudness: Option<Loudness>,
@@ -249,8 +283,9 @@ fn run() -> Result<(), String> {
         })
         .map_err(|e| e.to_string())?;
     remote::listen(events.clone())?;
-    tray::show_icon(events.clone());
+    let icon = tray::show_icon(events.clone());
 
+    let ears = Ears::new(remote::folder(), events.clone());
     let now = Instant::now();
     undo::forget_old_copies(&chat_folder());
     let earlier = chats::unfinished(&chat_folder(), CHAT_KEPT_FOR);
@@ -276,6 +311,9 @@ fn run() -> Result<(), String> {
         card_changed: false,
         robot: Robot::new(),
         robot_panel: None,
+        old_robot_panel: None,
+        robot_is_under_card: false,
+        flight: None,
         terminal: None,
         terminals_started: 0,
         terminal_panel: None,
@@ -290,6 +328,9 @@ fn run() -> Result<(), String> {
         robot_on_left: false,
         drag: None,
         open: false,
+        folded: false,
+        unfolding: false,
+        folds_again: false,
         close_at: None,
         job: Job::new(0),
         parked: vec![],
@@ -302,6 +343,11 @@ fn run() -> Result<(), String> {
         last_undo: None,
         shown_since: now,
         dropping: false,
+        ears,
+        hands_free: false,
+        talk_began: now,
+        always_listens: false,
+        icon,
         speech: None,
         speeches_started: 0,
         loudness: None,
@@ -311,8 +357,9 @@ fn run() -> Result<(), String> {
     if let Some(earlier) = earlier {
         app.job.chat = Some(earlier.chat);
         app.job.last_used = now.checked_sub(earlier.age).unwrap_or(now);
-        (app.job.asked, app.job.answer) = (earlier.asked, earlier.answer);
+        app.job.show_talk(earlier.talk);
     }
+    app.listen_always(chat_folder().join(ALWAYS_LISTENS).exists());
     loop {
         event_loop.dispatch(app.next_check(), &mut app).map_err(|e| e.to_string())?;
         app.tick();
@@ -362,7 +409,7 @@ impl App {
             } else if self.card.is_under_mouse() {
                 self.close_at = Some(Instant::now() + Duration::from_secs(3));
             } else {
-                self.hide();
+                self.put_away();
             }
         }
         self.ask_waiting_questions();
@@ -389,17 +436,19 @@ impl App {
     }
 
     fn ask_waiting_questions(&mut self) {
-        let (mode, events) = (self.mode, self.events.clone());
-        let has_waiting = |job: &&mut Job| matches!(job.phase, Phase::Working) && !job.waiting.is_empty();
-        let told: Vec<(u64, Told)> = self
-            .every_job()
-            .filter(has_waiting)
-            .map(|job| (job.number, job.next_question(mode, &events)))
-            .collect();
-        for (number, told) in told {
-            self.was_told(number, told);
+        let has_waiting = |job: &mut Job| matches!(job.phase, Phase::Working) && !job.waiting.is_empty();
+        // Letting go of a sender wakes the main loop, so taking one on every round would keep it awake for ever.
+        if self.every_job().any(has_waiting) {
+            let (mode, events) = (self.mode, self.events.clone());
+            let told: Vec<(u64, Told)> = self
+                .every_job()
+                .filter_map(|job| has_waiting(job).then(|| (job.number, job.next_question(mode, &events))))
+                .collect();
+            for (number, told) in told {
+                self.was_told(number, told);
+            }
         }
-        let box_is_free = self.notice || (!self.open && self.robot_panel.is_none());
+        let box_is_free = self.notice || self.folded || (!self.open && self.robot_panel.is_none());
         if box_is_free && self.terminal.is_none() && self.mode != Mode::Away {
             let unseen = self.parked.iter().find(|job| job.unseen && job.asking().is_some());
             if let Some(number) = unseen.map(|job| job.number) {
@@ -413,7 +462,16 @@ impl App {
         match event {
             Event::Order(order, reply) => self.obey(order, reply),
             Event::BarIconClicked if self.is_in_use() => self.hide(),
-            Event::BarIconClicked => self.open_to_type(),
+            Event::BarIconClicked | Event::ChosenInBar(Choice::Ask) => self.open_to_type(),
+            Event::ChosenInBar(Choice::Mode(mode)) => self.use_mode(mode),
+            Event::ChosenInBar(Choice::AlwaysListen) => self.listen_always(!self.always_listens),
+            Event::Woken => self.woken(),
+            Event::TalkEnded => {
+                if matches!(self.job.phase, Phase::Listening) {
+                    self.job.phase = Phase::Hearing;
+                }
+            }
+            Event::CannotHear(problem) => self.cannot_hear(problem),
             Event::Claude(number, reply) => self.claude_says(number, reply),
             Event::Heard(words) => self.heard(words),
             Event::Speaking(number, loudness) if self.is_saying(number) => self.loudness = Some(loudness),
@@ -463,13 +521,24 @@ impl App {
                 std::thread::spawn(move || events.send(Event::Selected(voice::selected_text())));
             }
             Order::Talk => self.listen(),
-            Order::TalkEnd => self.stop_listening(),
+            Order::TalkEnd => self.keys_let_go(),
             Order::Hide => self.hide(),
             Order::Mode(mode) => {
                 if let Some(mode) = mode {
                     self.use_mode(mode);
                 }
                 let _ = reply.send(self.mode.name().to_owned());
+            }
+            Order::Wake(wanted) => {
+                if let Some(wanted) = wanted {
+                    self.listen_always(wanted);
+                }
+                let state = match (ears::wake_model(), self.always_listens) {
+                    (None, _) => "I have no wake phrase. Run the setup again.".to_owned(),
+                    (Some(model), true) => format!("Listening for \"{}\"", ears::phrase_of(&model)),
+                    (_, false) => "Off".to_owned(),
+                };
+                let _ = reply.send(state);
             }
             Order::Point(..) if self.mode == Mode::Away => {
                 let _ = reply.send("The user is away, so there is nobody to show this to.".into());
@@ -489,6 +558,7 @@ impl App {
             Order::Look => {
                 if self.look.is_none() {
                     self.look = Some(Look { reply, hidden_since: Instant::now(), taking: false });
+                    self.land();
                     self.draw_card();
                     self.draw_terminal();
                     self.draw_robot();
@@ -498,6 +568,10 @@ impl App {
     }
 
     fn show(&mut self, with_keyboard: bool) {
+        self.show_on(with_keyboard, None);
+    }
+
+    fn show_on(&mut self, with_keyboard: bool, output: Option<WlOutput>) {
         let is_old = self.job.last_used.elapsed() > CHAT_KEPT_FOR && self.mode != Mode::Away;
         if !self.open && matches!(self.job.phase, Phase::Idle) && is_old && self.terminal.is_none() {
             self.forget_chat();
@@ -505,10 +579,22 @@ impl App {
         self.job.last_used = Instant::now();
         self.open = true;
         self.robot.up = true;
+        let was_folded = std::mem::take(&mut self.folded);
+        self.folds_again = !with_keyboard && (self.folds_again || was_folded);
         self.wake_claude();
         self.fill_card();
         if self.card_panel.is_none() || (with_keyboard && !self.card.has_keyboard) {
-            self.open_card(with_keyboard, None);
+            self.open_card(with_keyboard, output);
+        } else if let Some(panel) = self.card_panel.as_ref().filter(|_| was_folded) {
+            panel.touch(&self.screen, &Touch::Everywhere);
+            panel.share_keyboard();
+        }
+        if was_folded {
+            self.flight = None;
+            self.unfolding = true;
+            if let Some(robot) = &self.robot_panel {
+                robot.share_keyboard();
+            }
         }
     }
 
@@ -525,9 +611,10 @@ impl App {
         let spot = output
             .as_ref()
             .map_or(place::USUAL_CARD_SPOT, |output| self.moved.card(self.output_size(output), self.stack(height as f32)));
+        let touch = if self.folded { Touch::Nowhere } else { Touch::Everywhere };
         self.card_panel = None;
-        self.card_panel =
-            Panel::open(&self.screen, &self.qh, output.as_ref(), size, &spot, keyboard, &Touch::Everywhere);
+        self.card_panel = Panel::open(&self.screen, &self.qh, output.as_ref(), size, &spot, keyboard, &touch);
+        self.robot_is_under_card = self.robot_panel.is_some();
     }
 
     fn card_spot(&self, height: f32) -> Spot {
@@ -550,12 +637,17 @@ impl App {
                 (foot.0, foot.1 - robot_size().1 as f32)
             }
         };
-        self.drag = Some(Drag { what, card, window, grabbed_at: at, robot_was_on_left: self.robot_on_left, held: None });
+        let robot_was_on_left = self.robot_on_left;
+        self.drag = Some(Drag { what, card, window, grabbed_at: at, robot_was_on_left, is_click: true, held: None });
     }
 
     /// `at` is counted from where the window was when it was grabbed.
     pub fn drag(&mut self, at: (f32, f32)) {
-        let Some(drag) = &self.drag else { return };
+        let Some(drag) = &mut self.drag else { return };
+        drag.is_click &= (at.0 - drag.grabbed_at.0).hypot(at.1 - drag.grabbed_at.1) < LONGEST_CLICK;
+        if drag.is_click {
+            return;
+        }
         let mouse = (drag.window.0 + at.0, drag.window.1 + at.1);
         let mut card = (drag.card.0 + at.0 - drag.grabbed_at.0, drag.card.1 + at.1 - drag.grabbed_at.1);
         let what = drag.what;
@@ -591,6 +683,7 @@ impl App {
     /// A window cannot change screens, so new ones open on the next screen. The one being held
     /// stays, emptied, until the mouse lets go: closing it would end the drag.
     fn carry_to(&mut self, output: WlOutput, what: Grabbed) {
+        self.flight = None;
         let old_card = self.card_panel.take();
         let old_robot = if self.robot_is_home { self.robot_panel.take() } else { None };
         if let Some(drag) = self.drag.as_mut().filter(|drag| drag.held.is_none()) {
@@ -613,7 +706,13 @@ impl App {
     }
 
     pub fn let_go(&mut self) {
-        if self.drag.take().is_none() {
+        let Some(drag) = self.drag.take() else { return };
+        if drag.is_click {
+            if self.folded && drag.what == Grabbed::Robot {
+                let output = self.card_panel.as_ref().and_then(|panel| panel.output.clone());
+                self.job.spoken = false;
+                self.show_on(true, output);
+            }
             return;
         }
         self.moved.remember(&chat_folder());
@@ -645,9 +744,16 @@ impl App {
         self.show(true);
     }
 
+    /// Back to where the box was before it came out by itself.
+    fn put_away(&mut self) {
+        if self.folds_again { self.fold() } else { self.hide() }
+    }
+
     fn hide(&mut self) {
         self.stop_talking();
         self.open = false;
+        (self.folded, self.unfolding, self.folds_again) = (false, false, false);
+        self.flight = None;
         self.notice = false;
         self.dropping = false;
         self.lit_mode = None;
@@ -675,9 +781,20 @@ impl App {
             self.card_changed = true;
         }
         self.show_terminal(output);
+        let covers_robot = std::mem::take(&mut self.robot_is_under_card);
         let elsewhere = self.robot_panel.as_ref().is_some_and(|panel| panel.output.as_ref() != Some(output));
         if self.robot_panel.is_none() || (elsewhere && self.robot_is_home) {
             self.open_robot(output.clone());
+        } else if covers_robot && self.robot_is_home && self.drag.is_none() {
+            self.put_robot_on_top(output);
+        }
+    }
+
+    fn put_robot_on_top(&mut self, output: &WlOutput) {
+        self.old_robot_panel = self.robot_panel.take();
+        self.place_robot(Some(output.clone()), &self.home_spot(output), &ROBOT_BODY);
+        if let (Some(new), Some(old)) = (&mut self.robot_panel, &self.old_robot_panel) {
+            new.scale = old.scale;
         }
     }
 
@@ -745,6 +862,7 @@ impl App {
     fn place_robot(&mut self, output: Option<WlOutput>, spot: &Spot, touch: &Touch) {
         let nobody = KeyboardInteractivity::None;
         self.robot_drawn = Instant::now();
+        self.robot_is_under_card = false;
         self.robot_panel =
             Panel::open(&self.screen, &self.qh, output.as_ref(), robot_size(), spot, nobody, touch);
     }
@@ -862,16 +980,94 @@ impl App {
         std::iter::once(&mut self.job).chain(&mut self.parked)
     }
 
-    /// Open, and with more than a note that something is done.
+    /// The box is there, with more than a note that something is done.
     fn is_in_use(&self) -> bool {
-        self.open && !self.notice
+        self.open && !self.notice && !self.folded
     }
 
     fn stop_talking(&mut self) {
-        if matches!(self.job.phase, Phase::Listening(_)) {
-            voice::cancel_listening();
+        if matches!(self.job.phase, Phase::Listening) {
+            self.ears.cancel();
             self.job.back_from_listening();
         }
+    }
+
+    /// Puts the box into the robot's head. Its window stays, empty, so that the robot can still be dragged.
+    fn fold(&mut self) {
+        self.stop_talking();
+        self.card.mouse_moved(None);
+        self.fly(Way::IntoHead);
+        (self.lit_mode, self.undoing, self.close_at) = (None, None, None);
+        (self.folded, self.unfolding, self.folds_again, self.notice) = (true, false, false, false);
+        self.remove_terminal_panel();
+        self.card.terminal_has_keys = false;
+        self.card.has_keyboard = false;
+        if let Some(panel) = &self.card_panel {
+            panel.step_aside(&self.screen);
+        }
+        if let Some(robot) = &self.robot_panel {
+            robot.refuse_keyboard();
+        }
+        self.go_home();
+        if self.flight.is_none() {
+            self.draw_card();
+        }
+    }
+
+    fn fly(&mut self, way: Way) {
+        self.flight = None;
+        let robot = self.robot_panel.as_ref().filter(|_| self.robot_is_home && self.robot.up);
+        let (Some(robot), Some(card)) = (robot, &self.card_panel) else { return };
+        let Some(output) = card.output.clone().filter(|output| robot.output.as_ref() == Some(output)) else { return };
+        let (screen, scale, width) = (self.output_size(&output), card.scale, card::WIDTH);
+        let (corner, face) = (robot.corner_on(screen), self.robot.face());
+        let head = (corner.0 + face.0 * ROBOT_SCALE, corner.1 + face.1 * ROBOT_SCALE);
+
+        let card_height = self.card.lay_out(scale) as f32;
+        let height = self.stack(card_height);
+        let (left, bottom) = self.moved.card_corner(screen, height);
+        let in_pixels = |length: f32| (length * scale).round() as u32;
+        let Some(mut picture) = Pixmap::new(in_pixels(width), in_pixels(height)) else { return };
+        let mut add = |top: f32, height: f32, draw: &mut dyn FnMut(&mut PixmapMut)| {
+            if let Some(mut part) = Pixmap::new(in_pixels(width), in_pixels(height)) {
+                draw(&mut part.as_mut());
+                let paint = PixmapPaint::default();
+                picture.draw_pixmap(0, in_pixels(top) as i32, part.as_ref(), &paint, Transform::identity(), None);
+            }
+        };
+        add(height - card_height, card_height, &mut |canvas| self.card.draw(canvas));
+        if let (Some(panel), Some(terminal)) = (&self.terminal_panel, &mut self.terminal) {
+            add(0.0, panel.height(), &mut |canvas| terminal.draw(canvas, &mut self.card.writer, false));
+        }
+        let corner = (left.round(), screen.1 - bottom.round() - height);
+        let route = Route { corner, size: (width, height), head, way };
+        self.flight = Flight::open(&self.screen, &self.qh, &output, picture, route, scale);
+    }
+
+    pub fn draw_flight(&mut self) {
+        let Some(flight) = self.flight.as_mut().filter(|flight| flight.panel.configured) else { return };
+        if flight.is_over() {
+            return self.land();
+        }
+        let is_first = !flight.has_begun();
+        flight.draw(&self.qh);
+        if is_first {
+            self.draw_card();
+        }
+    }
+
+    /// Ends the flight. The box takes over from its picture without a gap.
+    pub fn land(&mut self) {
+        let Some(flight) = self.flight.take() else { return };
+        self.draw_card();
+        if flight.way == Way::OutOfHead && let Some(output) = &flight.panel.output {
+            self.show_terminal(output);
+        }
+    }
+
+    fn card_is_in_head(&self) -> bool {
+        let flying = self.flight.as_ref().map(|flight| flight.way == Way::OutOfHead || flight.has_begun());
+        self.unfolding || flying.unwrap_or(self.folded)
     }
 
     fn put_in_box(&mut self, job: Job) {
@@ -1098,13 +1294,13 @@ impl App {
         match &self.job.phase {
             Phase::Asking(asking) if asking.ask().is_some() => return self.settle(words),
             Phase::Asking(_) => {
-                self.job.asked = words.to_owned();
+                self.job.ask(words.to_owned());
                 return self.answer_question("Thinking", |claude, question| claude.refuse(question, Some(words)));
             }
             _ => {}
         }
         let attached = std::mem::take(&mut self.job.attached);
-        self.job.asked = attach::as_asked(words, &attached);
+        self.job.ask(attach::as_asked(words, &attached));
         self.job.given.extend(attached.iter().filter_map(|one| match one {
             Attached::File(path) => Some(path.clone()),
             Attached::Text(_) => None,
@@ -1173,7 +1369,7 @@ impl App {
         }
         self.card.forget_detail();
         self.close_at = None;
-        if !self.open {
+        if !self.open || self.folded {
             self.show(false);
         }
     }
@@ -1181,6 +1377,7 @@ impl App {
     pub fn use_mode(&mut self, mode: Mode) {
         self.mode = mode;
         self.lit_mode = None;
+        self.tell_bar();
         self.job.last_used = Instant::now();
         self.card_changed = true;
         if mode == Mode::Away {
@@ -1364,8 +1561,8 @@ impl App {
         } else if !is_in_use && self.terminal.is_none() {
             self.close_at = None;
             self.shown_since = Instant::now();
-            self.show(false);
             self.notice = true;
+            self.show(false);
         }
     }
 
@@ -1383,45 +1580,90 @@ impl App {
     fn finished_speaking(&mut self) {
         self.speech = None;
         self.loudness = None;
-        if self.job.spoken && matches!(self.job.phase, Phase::Idle) && !self.card.has_keyboard {
+        if self.job.spoken && matches!(self.job.phase, Phase::Idle) && !self.card.has_keyboard && !self.folded {
             self.close_at = Some(Instant::now() + SPOKEN_CARD_STAYS_FOR);
         }
     }
 
+    /// The keys for talking are pressed. While it listens by itself, that ends it.
     fn listen(&mut self) {
-        if matches!(self.job.phase, Phase::Listening(_) | Phase::Hearing | Phase::HearingReply(_)) {
-            return;
+        match self.job.phase {
+            Phase::Listening | Phase::HearingReply(_) if self.hands_free => self.ears.finish(),
+            Phase::Listening | Phase::HearingReply(_) | Phase::Hearing => {}
+            _ => {
+                self.ears.start(Until::Told);
+                self.show_listening(false);
+            }
         }
+    }
+
+    fn show_listening(&mut self, hands_free: bool) {
+        (self.hands_free, self.talk_began) = (hands_free, Instant::now());
         self.speech = None;
         self.loudness = None;
         self.close_at = None;
         self.make_way();
         self.show(false);
-        if voice::start_listening(&remote::folder()) {
-            self.job.phase = match std::mem::take(&mut self.job.phase) {
-                Phase::Asking(question) => Phase::HearingReply(question),
-                _ => Phase::Listening(Instant::now()),
-            };
+        self.job.phase = match std::mem::take(&mut self.job.phase) {
+            Phase::Asking(question) => Phase::HearingReply(question),
+            _ => Phase::Listening,
+        };
+    }
+
+    fn keys_let_go(&mut self) {
+        let is_listening = matches!(self.job.phase, Phase::Listening | Phase::HearingReply(_));
+        if !is_listening || self.hands_free {
+            return;
+        }
+        if self.talk_began.elapsed() < SHORTEST_HOLD {
+            self.hands_free = true;
+            self.ears.wait_for_quiet();
         } else {
-            self.job.problem = Some("I could not start listening. Is voxtype running?".into());
+            self.ears.finish();
         }
     }
 
-    fn stop_listening(&mut self) {
-        match &self.job.phase {
-            Phase::Listening(since) if since.elapsed() < SHORTEST_TALK => {
-                voice::cancel_listening();
-                self.job.back_from_listening();
-                self.job.problem = Some("Hold the keys down while you talk.".into());
-                self.close_at = Some(Instant::now() + Duration::from_secs(4));
-            }
-            Phase::Listening(_) => {
-                self.job.phase = Phase::Hearing;
-                voice::finish_listening(remote::folder(), self.events.clone());
-            }
-            Phase::HearingReply(_) => voice::finish_listening(remote::folder(), self.events.clone()),
-            _ => {}
+    fn woken(&mut self) {
+        let is_listening = matches!(self.job.phase, Phase::Listening | Phase::Hearing | Phase::HearingReply(_));
+        if is_listening || self.look.is_some() || self.says_wake_phrase() {
+            return self.ears.cancel();
         }
+        self.show_listening(true);
+    }
+
+    /// Reading the phrase aloud must not wake the assistant itself.
+    fn says_wake_phrase(&self) -> bool {
+        let Some(phrase) = self.speech.as_ref().and_then(|_| ears::wake_model()).map(|model| ears::phrase_of(&model)) else {
+            return false;
+        };
+        let name = phrase.split(' ').next_back().unwrap_or_default().to_lowercase();
+        self.job.answer.to_lowercase().contains(&name)
+    }
+
+    fn cannot_hear(&mut self, problem: String) {
+        if matches!(self.job.phase, Phase::Listening | Phase::Hearing | Phase::HearingReply(_)) {
+            self.job.back_from_listening();
+        }
+        self.notice = false;
+        self.show(false);
+        self.job.problem = Some(problem);
+        self.close_at = Some(Instant::now() + SPOKEN_CARD_STAYS_FOR);
+    }
+
+    /// Stays set when the computer restarts.
+    fn listen_always(&mut self, wanted: bool) {
+        let model = ears::wake_model().filter(|_| wanted);
+        self.always_listens = model.is_some();
+        let _ = std::fs::create_dir_all(chat_folder());
+        let mark = chat_folder().join(ALWAYS_LISTENS);
+        let _ = if self.always_listens { std::fs::write(mark, "") } else { std::fs::remove_file(mark) };
+        self.ears.wake_on(model);
+        self.tell_bar();
+    }
+
+    fn tell_bar(&self) {
+        let phrase = ears::wake_model().map(|model| ears::phrase_of(&model));
+        self.icon.show(tray::Settings { mode: self.mode, always_listens: self.always_listens, phrase });
     }
 
     fn heard(&mut self, words: Option<String>) {
@@ -1461,7 +1703,9 @@ impl App {
 
     pub fn pressed(&mut self, press: Press) {
         match press {
+            Press::Close if self.notice => self.put_away(),
             Press::Close => self.hide(),
+            Press::Fold => self.fold(),
             Press::Stop => {
                 self.job.stopped = true;
                 self.job.tell_claude(Claude::stop_working);
@@ -1580,7 +1824,7 @@ impl App {
     }
 
     fn show_terminal(&mut self, output: &WlOutput) {
-        if self.terminal.is_none() || self.terminal_panel.is_some() {
+        if self.terminal.is_none() || self.terminal_panel.is_some() || self.folded || self.card_is_in_head() {
             return;
         }
         let height = self.room_for_terminal(output);
@@ -1668,14 +1912,17 @@ impl App {
         let is_other_chat = !talk.chat.is_empty() && self.job.chat.as_ref() != Some(&talk.chat);
         if !talk.asked.is_empty() {
             self.job.chat = Some(talk.chat.clone());
-            (self.job.asked, self.job.answer) = (talk.asked.clone(), talk.answer.trim().to_owned());
+            let mut said = chats::talk(&chat_folder(), &talk.chat);
+            said.pop_if(|(asked, _)| *asked == talk.asked);
+            said.push((talk.asked.clone(), talk.answer.trim().to_owned()));
+            self.job.show_talk(said);
             if talk.waits_for_answer {
                 let cut_off = "The terminal closed before Claude was done. Ask again to carry on.";
                 self.job.problem = Some(if talk.was_stopped_by_user() { "Stopped." } else { cut_off }.into());
             }
         } else if is_other_chat && talk.has_messages {
             self.job.chat = Some(talk.chat.clone());
-            (self.job.asked, self.job.answer) = chats::last_words(&chat_folder(), &talk.chat);
+            self.job.show_talk(chats::talk(&chat_folder(), &talk.chat));
             if self.job.asked.is_empty() {
                 self.job.asked = "Carrying on an earlier chat".into();
             }
@@ -1721,7 +1968,7 @@ impl App {
 
     fn mood(&self) -> Mood {
         match self.job.phase {
-            Phase::Listening(_) | Phase::HearingReply(_) => Mood::Listening,
+            Phase::Listening | Phase::HearingReply(_) => Mood::Listening,
             _ if self.speech.is_some() && self.loudness.is_some() => Mood::Talking,
             _ if self.terminal.as_ref().is_some_and(Terminal::is_working) => Mood::Working,
             Phase::Working | Phase::Hearing => Mood::Working,
@@ -1736,7 +1983,7 @@ impl App {
         if let Some(plan) = &self.undoing {
             return self.undo_content(plan);
         }
-        let mut content = self.job_content();
+        let mut content = Content { can_fold: true, ..self.job_content() };
         if self.lit_mode.is_none() {
             content.jobs = self.parked.iter().map(row).collect();
             content.attached = self.job.attached.iter().map(Attached::label).collect();
@@ -1800,11 +2047,16 @@ impl App {
             };
         }
         match &self.job.phase {
-            Phase::Listening(_) => Content { headline: "Listening".into(), ..Content::default() },
+            Phase::Listening => Content {
+                headline: "Listening".into(),
+                note: if self.hands_free { "I answer when you stop talking.".into() } else { String::new() },
+                ..Content::default()
+            },
             Phase::Hearing => Content { headline: "Got it".into(), ..Content::default() },
             Phase::Working => Content {
+                past: self.job.earlier.clone(),
                 asked,
-                headline: if self.job.answer.is_empty() { self.job.status.clone() } else { String::new() },
+                status: if self.job.answer.is_empty() { self.job.status.clone() } else { String::new() },
                 answer: self.job.answer.clone(),
                 note: problem,
                 buttons: vec![
@@ -1837,7 +2089,16 @@ impl App {
                     buttons.push(Button::new("Open in terminal", Press::OpenTerminal));
                 }
                 buttons.push(self.mode_button());
-                Content { asked, headline: problem, answer: self.job.answer.clone(), buttons, typing: true, ..Content::default() }
+                Content {
+                    past: self.job.earlier.clone(),
+                    headline: if asked.is_empty() { problem.clone() } else { String::new() },
+                    status: if asked.is_empty() { String::new() } else { problem },
+                    asked,
+                    answer: self.job.answer.clone(),
+                    buttons,
+                    typing: true,
+                    ..Content::default()
+                }
             }
         }
     }
@@ -1918,8 +2179,9 @@ impl App {
             return;
         }
         self.fill_card();
+        self.unfold();
         let ready = |panel: &Option<Panel>| panel.as_ref().is_some_and(|p| p.configured && !p.waiting_for_frame);
-        if self.card_changed && ready(&self.card_panel) {
+        if self.card_changed && !self.card_is_in_head() && ready(&self.card_panel) {
             self.draw_card();
         }
         let can_be_drawn = self.terminal.as_ref().is_some_and(|t| t.is_sliding() || t.can_be_drawn());
@@ -1928,10 +2190,20 @@ impl App {
         }
     }
 
+    /// Starts the way out of the head, once the box's window is there.
+    fn unfold(&mut self) {
+        let output = self.card_panel.as_ref().filter(|panel| panel.configured).and_then(|panel| panel.output.clone());
+        let Some(output) = output.filter(|_| self.unfolding && !self.robot_is_under_card) else { return };
+        self.unfolding = false;
+        self.card_changed = true;
+        self.fly(Way::OutOfHead);
+        self.show_terminal(&output);
+    }
+
     pub fn draw_card(&mut self) {
         let Some(panel) = self.card_panel.as_ref().filter(|panel| panel.configured) else { return };
         let place_unknown = panel.output.is_none() && self.moved != Moved::default();
-        let hidden = self.look.is_some() || place_unknown;
+        let hidden = self.look.is_some() || place_unknown || self.card_is_in_head();
         let height = self.card.lay_out(panel.scale);
         let spot = self.card_spot(height as f32);
         let Some(panel) = self.card_panel.as_mut() else { return };
@@ -1968,6 +2240,7 @@ impl App {
                 robot.draw(canvas, scale * ROBOT_SCALE);
             }
         });
+        self.old_robot_panel = None;
     }
 
     pub fn scale_changed(&mut self, surface: &WlSurface, scale: f32) {
@@ -1979,6 +2252,8 @@ impl App {
             self.terminal_changed = true;
         } else if let Some(panel) = self.robot_panel.as_mut().filter(|panel| panel.is(surface)) {
             panel.scale = scale;
+        } else if let Some(flight) = self.flight.as_mut().filter(|flight| flight.panel.is(surface)) {
+            flight.panel.scale = scale;
         }
     }
 }

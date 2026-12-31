@@ -211,6 +211,17 @@ impl Panel {
         self.layer.commit();
     }
 
+    /// Lets clicks through and gives the keyboard back.
+    pub fn step_aside(&self, screen: &Screen) {
+        self.touch(screen, &Touch::Nowhere);
+        self.refuse_keyboard();
+    }
+
+    pub fn refuse_keyboard(&self) {
+        self.layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+        self.layer.commit();
+    }
+
     pub fn is(&self, surface: &WlSurface) -> bool {
         self.layer.wl_surface() == surface
     }

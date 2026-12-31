@@ -1,9 +1,12 @@
 //! The icon in the top bar. Bars and apps talk over D-Bus, using the "StatusNotifierItem" standard;
-//! this speaks just enough of it to show one icon and hear when it is clicked.
+//! this speaks just enough of it to show one icon with a menu, and hear what is clicked. The menu has a standard
+//! of its own, "dbusmenu". The bar draws it.
 use crate::Event;
+use crate::mode::Mode;
 use smithay_client_toolkit::reexports::calloop::channel::Sender;
 use std::io::{BufRead, BufReader, Error, Read, Result, Write};
 use std::os::unix::{fs::MetadataExt, net::UnixStream};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tiny_skia::Pixmap;
 
@@ -12,8 +15,12 @@ const PLACE: &str = "/StatusNotifierItem";
 const ITEM: &str = "org.kde.StatusNotifierItem";
 const WATCHER: &str = "org.kde.StatusNotifierWatcher";
 const BUS: &str = "org.freedesktop.DBus";
-const PROPERTIES: [&str; 8] =
-    ["Category", "Id", "Title", "Status", "IconName", "IconPixmap", "ItemIsMenu", "ToolTip"];
+const PROPERTIES: [&str; 9] =
+    ["Category", "Id", "Title", "Status", "IconName", "IconPixmap", "ItemIsMenu", "ToolTip", "Menu"];
+const MENU_PLACE: &str = "/Menu";
+const MENU: &str = "com.canonical.dbusmenu";
+const MENU_PROPERTIES: [&str; 4] = ["Version", "TextDirection", "Status", "IconThemePath"];
+const NODE: &str = "(ia{sv}av)";
 
 const CALL: u8 = 1;
 const ANSWER: u8 = 2;
@@ -22,15 +29,101 @@ const SIGNAL: u8 = 4;
 const WANTS_NO_ANSWER: u8 = 1;
 const LARGEST_MESSAGE: usize = 1 << 20;
 
-pub fn show_icon(events: Sender<Event>) {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Choice {
+    Ask,
+    Mode(Mode),
+    AlwaysListen,
+}
+
+/// What the menu shows as chosen.
+#[derive(Clone, Default, PartialEq)]
+pub struct Settings {
+    pub mode: Mode,
+    pub always_listens: bool,
+    /// None if there is no wake phrase to listen for.
+    pub phrase: Option<String>,
+}
+
+#[derive(Default)]
+struct Shared {
+    settings: Settings,
+    revision: u32,
+    outbox: Option<Outbox>,
+}
+
+#[derive(Clone, Default)]
+pub struct Icon(Arc<Mutex<Shared>>);
+
+impl Icon {
+    pub fn show(&self, settings: Settings) {
+        let mut shared = self.0.lock().unwrap();
+        if shared.settings == settings {
+            return;
+        }
+        shared.settings = settings;
+        shared.revision += 1;
+        let mut body = Packer::default();
+        body.number(shared.revision);
+        body.number(0);
+        if let Some(outbox) = &mut shared.outbox {
+            let fields = [(1, "o", MENU_PLACE), (2, "s", MENU), (3, "s", "LayoutUpdated"), (8, "g", "ui")];
+            let _ = outbox.send(SIGNAL, &fields, None, &body);
+        }
+    }
+}
+
+pub fn show_icon(events: Sender<Event>) -> Icon {
+    let icon = Icon::default();
+    let shown = icon.clone();
     std::thread::spawn(move || {
         loop {
-            if let Err(error) = Bus::connect().and_then(|bus| bus.serve(&events)) {
+            if let Err(error) = Bus::connect(&shown).and_then(|bus| bus.serve(&events)) {
                 eprintln!("The icon in the top bar is not available: {error}");
             }
+            shown.0.lock().unwrap().outbox = None;
             std::thread::sleep(Duration::from_secs(30));
         }
     });
+    icon
+}
+
+/// One line of the menu. The bar knows it by its place in the list, counted from 1.
+#[derive(Debug, PartialEq)]
+struct Entry {
+    label: String,
+    choice: Option<Choice>,
+    /// How it is marked, and whether it is.
+    mark: Option<(&'static str, bool)>,
+}
+
+fn menu(settings: &Settings) -> Vec<Entry> {
+    let line = || Entry { label: String::new(), choice: None, mark: None };
+    let mut entries = vec![
+        Entry { label: "Ask something".into(), choice: Some(Choice::Ask), ..line() },
+        line(),
+        Entry { label: "When I need your permission".into(), ..line() },
+    ];
+    entries.extend(Mode::ALL.map(|mode| Entry {
+        label: mode.name().into(),
+        choice: Some(Choice::Mode(mode)),
+        mark: Some(("radio", mode == settings.mode)),
+    }));
+    if let Some(phrase) = &settings.phrase {
+        entries.push(line());
+        entries.push(Entry {
+            label: format!("Always listen for \u{201c}{phrase}\u{201d}"),
+            choice: Some(Choice::AlwaysListen),
+            mark: Some(("checkmark", settings.always_listens)),
+        });
+    }
+    entries
+}
+
+impl Entry {
+    fn is_line(&self) -> bool {
+        self.label.is_empty()
+    }
 }
 
 /// Values laid out the way D-Bus wants them: little-endian, each lined up to its own size.
@@ -95,11 +188,90 @@ impl Packer {
                 self.text("Click to ask something");
                 return true;
             }
+            "Menu" => {
+                self.kind("o");
+                self.text(MENU_PLACE);
+                return true;
+            }
             _ => return false,
         };
         self.kind("s");
         self.text(text);
         true
+    }
+
+    fn menu_property(&mut self, name: &str) -> bool {
+        match name {
+            "Version" => {
+                self.kind("u");
+                self.number(3);
+            }
+            "IconThemePath" => {
+                self.kind("as");
+                self.list(4, |_| {});
+            }
+            "TextDirection" | "Status" => {
+                self.kind("s");
+                self.text(if name == "Status" { "normal" } else { "ltr" });
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn properties(&mut self, names: &[&str], property: fn(&mut Self, &str) -> bool) {
+        self.list(8, |list| {
+            for name in names {
+                list.align(8);
+                list.text(name);
+                property(list, name);
+            }
+        });
+    }
+
+    /// The looks of the menu itself, or of one entry.
+    fn looks(&mut self, entry: Option<&Entry>) {
+        self.list(8, |list| {
+            let mut text = |name: &str, value: &str| {
+                list.align(8);
+                list.text(name);
+                list.kind("s");
+                list.text(value);
+            };
+            let Some(entry) = entry else { return text("children-display", "submenu") };
+            if entry.is_line() {
+                return text("type", "separator");
+            }
+            // An underscore would mark the next letter as a shortcut.
+            text("label", &entry.label.replace('_', "__"));
+            if let Some((sort, _)) = entry.mark {
+                text("toggle-type", sort);
+            }
+            let mut number = |name: &str, kind: &str, value: bool| {
+                list.align(8);
+                list.text(name);
+                list.kind(kind);
+                list.number(value.into());
+            };
+            number("enabled", "b", entry.choice.is_some());
+            if let Some((_, is_marked)) = entry.mark {
+                number("toggle-state", "i", is_marked);
+            }
+        });
+    }
+
+    fn node(&mut self, id: u32, entries: &[Entry]) {
+        self.align(8);
+        self.number(id);
+        self.looks(id.checked_sub(1).and_then(|at| entries.get(at as usize)));
+        self.list(1, |children| {
+            if id == 0 {
+                for child in 1..=entries.len() as u32 {
+                    children.kind(NODE);
+                    children.node(child, entries);
+                }
+            }
+        });
     }
 
     fn icons(&mut self) {
@@ -227,13 +399,26 @@ fn pack(sort: u8, number: u32, fields: &[(u8, &str, &str)], answers: Option<u32>
     packed.0
 }
 
-struct Bus {
-    stream: BufReader<UnixStream>,
+/// Shared, because the menu can change while the bus is being read.
+struct Outbox {
+    stream: UnixStream,
     sent: u32,
 }
 
+impl Outbox {
+    fn send(&mut self, sort: u8, fields: &[(u8, &str, &str)], answers: Option<u32>, body: &Packer) -> Result<()> {
+        self.sent += 1;
+        self.stream.write_all(&pack(sort, self.sent, fields, answers, &body.0))
+    }
+}
+
+struct Bus {
+    stream: BufReader<UnixStream>,
+    icon: Icon,
+}
+
 impl Bus {
-    fn connect() -> Result<Self> {
+    fn connect(icon: &Icon) -> Result<Self> {
         let address = std::env::var("DBUS_SESSION_BUS_ADDRESS").unwrap_or_default();
         let path = address.split([';', ',']).find_map(|part| part.strip_prefix("unix:path="));
         let usual = || format!("{}/bus", std::env::var("XDG_RUNTIME_DIR").unwrap_or_default());
@@ -248,26 +433,30 @@ impl Bus {
             return Err(Error::other("the bus did not let me in"));
         }
         write!(stream.get_mut(), "BEGIN\r\n")?;
-        Ok(Self { stream, sent: 0 })
+        icon.0.lock().unwrap().outbox = Some(Outbox { stream: stream.get_ref().try_clone()?, sent: 0 });
+        Ok(Self { stream, icon: icon.clone() })
+    }
+
+    fn send(&self, sort: u8, fields: &[(u8, &str, &str)], answers: Option<u32>, body: &Packer) -> Result<()> {
+        let mut shared = self.icon.0.lock().unwrap();
+        shared.outbox.as_mut().map_or(Ok(()), |outbox| outbox.send(sort, fields, answers, body))
     }
 
     fn call(&mut self, to: &str, path: &str, member: &str, kind: &str, body: &Packer) -> Result<()> {
-        self.sent += 1;
         let mut fields = vec![(1, "o", path), (2, "s", to), (3, "s", member), (6, "s", to)];
         if !kind.is_empty() {
             fields.push((8, "g", kind));
         }
-        self.stream.get_mut().write_all(&pack(CALL, self.sent, &fields, None, &body.0))
+        self.send(CALL, &fields, None, body)
     }
 
     fn answer(&mut self, call: &Message, sort: u8, extra: &[(u8, &str, &str)], body: &Packer) -> Result<()> {
         if call.flags & WANTS_NO_ANSWER != 0 {
             return Ok(());
         }
-        self.sent += 1;
         let mut fields = vec![(6, "s", call.sender.as_str())];
         fields.extend(extra);
-        self.stream.get_mut().write_all(&pack(sort, self.sent, &fields, Some(call.number), &body.0))
+        self.send(sort, &fields, Some(call.number), body)
     }
 
     fn offer_icon(&mut self, name: &str) -> Result<()> {
@@ -303,17 +492,60 @@ impl Bus {
         }
     }
 
+    fn menu(&self) -> (u32, Vec<Entry>) {
+        let shared = self.icon.0.lock().unwrap();
+        (shared.revision, menu(&shared.settings))
+    }
+
     fn respond(&mut self, call: &Message, events: &Sender<Event>) -> Result<()> {
         let mut body = Packer::default();
+        let mut asked = Unpacker { bytes: &call.body, at: 0 };
         match call.member.as_str() {
-            "GetAll" => {
+            "GetLayout" => {
+                let (revision, entries) = self.menu();
+                body.number(revision);
+                body.node(asked.number().unwrap_or(0), &entries);
+                self.answer(call, ANSWER, &[(8, "g", "u(ia{sv}av)")], &body)
+            }
+            "GetGroupProperties" => {
+                let (_, entries) = self.menu();
+                let count = asked.number().unwrap_or(0) / 4;
+                let ids: Vec<u32> = std::iter::from_fn(|| asked.number()).take(count as usize).collect();
+                let ids = if ids.is_empty() { (1..=entries.len() as u32).collect() } else { ids };
                 body.list(8, |list| {
-                    for name in PROPERTIES {
+                    for id in ids {
                         list.align(8);
-                        list.text(name);
-                        list.property(name);
+                        list.number(id);
+                        list.looks(id.checked_sub(1).and_then(|at| entries.get(at as usize)));
                     }
                 });
+                self.answer(call, ANSWER, &[(8, "g", "a(ia{sv})")], &body)
+            }
+            "AboutToShow" => {
+                body.number(0);
+                self.answer(call, ANSWER, &[(8, "g", "b")], &body)
+            }
+            "Event" => {
+                let at = asked.number().and_then(|id| id.checked_sub(1));
+                let is_click = asked.text().is_some_and(|what| what == "clicked");
+                let entry = at.and_then(|at| self.menu().1.into_iter().nth(at as usize));
+                if let Some(choice) = entry.and_then(|entry| entry.choice).filter(|_| is_click) {
+                    let _ = events.send(Event::ChosenInBar(choice));
+                }
+                self.answer(call, ANSWER, &[], &body)
+            }
+            "GetAll" if call.texts().next().is_some_and(|of| of == MENU) => {
+                body.properties(&MENU_PROPERTIES, Packer::menu_property);
+                self.answer(call, ANSWER, &[(8, "g", "a{sv}")], &body)
+            }
+            "Get" if call.texts().next().is_some_and(|of| of == MENU) => {
+                if body.menu_property(&call.texts().nth(1).unwrap_or_default()) {
+                    return self.answer(call, ANSWER, &[(8, "g", "v")], &body);
+                }
+                self.answer(call, REFUSAL, &[(4, "s", "org.freedesktop.DBus.Error.UnknownProperty")], &body)
+            }
+            "GetAll" => {
+                body.properties(&PROPERTIES, Packer::property);
                 self.answer(call, ANSWER, &[(8, "g", "a{sv}")], &body)
             }
             "Get" if body.property(&call.texts().nth(1).unwrap_or_default()) => {
@@ -334,7 +566,7 @@ impl Bus {
 }
 
 fn description() -> String {
-    let kinds = ["s", "s", "s", "s", "s", "a(iiay)", "b", "(sa(iiay)ss)"];
+    let kinds = ["s", "s", "s", "s", "s", "a(iiay)", "b", "(sa(iiay)ss)", "o"];
     let properties: String = PROPERTIES
         .iter()
         .zip(kinds)
@@ -368,6 +600,19 @@ mod tests {
     }
 
     #[test]
+    fn the_menu_shows_what_is_chosen() {
+        let settings = Settings { mode: Mode::Away, always_listens: true, phrase: Some("Hey Jarvis".into()) };
+        let marked = |settings: &Settings| -> Vec<Choice> {
+            let is_marked = |entry: &Entry| entry.mark.is_some_and(|(_, is_marked)| is_marked);
+            menu(settings).into_iter().filter(is_marked).filter_map(|entry| entry.choice).collect()
+        };
+        assert_eq!(marked(&settings), [Choice::Mode(Mode::Away), Choice::AlwaysListen]);
+        assert_eq!(marked(&Settings::default()), [Choice::Mode(Mode::AskMe)]);
+        let can_listen = |settings: &Settings| menu(settings).iter().any(|e| e.choice == Some(Choice::AlwaysListen));
+        assert!(can_listen(&settings) && !can_listen(&Settings::default()));
+    }
+
+    #[test]
     fn refuses_garbled_messages() {
         assert!(Message::read(&mut [0xff; 64].as_slice()).is_err());
         assert!(Message::read(&mut b"l".as_slice()).is_err());
@@ -376,7 +621,8 @@ mod tests {
     #[test]
     fn has_every_property_and_both_icons() {
         assert!(PROPERTIES.iter().all(|name| Packer::default().property(name)));
-        assert!(!Packer::default().property("Menu"));
+        assert!(!Packer::default().property("Unheard of"));
+        assert!(MENU_PROPERTIES.iter().all(|name| Packer::default().menu_property(name)));
         assert!(ICONS.iter().all(|png| Pixmap::decode_png(png).is_ok()));
     }
 }

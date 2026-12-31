@@ -22,6 +22,7 @@ pub enum Order {
     Point(f32, f32),
     Ask(String),
     Mode(Option<Mode>),
+    Wake(Option<bool>),
 }
 
 impl Order {
@@ -37,6 +38,9 @@ impl Order {
             ["ask", rest @ ..] if !rest.is_empty() => Self::Ask(rest.join(" ")),
             ["mode"] => Self::Mode(None),
             ["mode", rest @ ..] => Self::Mode(Some(Mode::from_words(&rest.join(" "))?)),
+            ["wake"] => Self::Wake(None),
+            ["wake", "on"] => Self::Wake(Some(true)),
+            ["wake", "off"] => Self::Wake(Some(false)),
             _ => return None,
         })
     }
@@ -114,6 +118,8 @@ mod tests {
         assert_eq!(Order::read(&[]), None);
         assert_eq!(Order::read(&["mode", "always", "no"]), Some(Order::Mode(Some(Mode::AlwaysNo))));
         assert_eq!(Order::read(&["mode", "whatever"]), None);
+        assert_eq!(Order::read(&["wake", "on"]), Some(Order::Wake(Some(true))));
+        assert_eq!(Order::read(&["wake", "maybe"]), None);
     }
 
     #[test]

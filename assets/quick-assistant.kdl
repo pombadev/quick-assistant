@@ -1,4 +1,4 @@
-// Quick Assistant: tap Super+A to type, hold Super+S to talk,
+// Quick Assistant: tap Super+A to type, hold or tap Super+S to talk,
 // tap Super+Shift+A to ask about selected text.
 binds {
     Mod+A repeat=false { spawn "@HOME@/.local/bin/quick-assistant" "type"; }

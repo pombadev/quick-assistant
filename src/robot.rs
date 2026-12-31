@@ -17,7 +17,7 @@ const SHELL: [u8; 4] = [246, 243, 251, 255];
 const SHADE: [u8; 4] = [207, 200, 230, 255];
 const LINE: f32 = 3.0;
 
-/// The middle of the face inside the robot's own window.
+/// The middle of the face inside the robot's own window, when it stands up straight.
 pub const FACE: (f32, f32) = (HOLE.0, HOLE.1 - 232.0);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -121,6 +121,11 @@ impl Robot {
 
     fn sink(&self) -> f32 {
         (1.0 - self.rise).powi(2) * FULL_DROP
+    }
+
+    /// The middle of the face right now, also when it is down in the hole.
+    pub fn face(&self) -> (f32, f32) {
+        (FACE.0, FACE.1 + self.sink())
     }
 
     fn hover(&self) -> f32 {
