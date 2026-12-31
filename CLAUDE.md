@@ -1,0 +1,65 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+Quick Assistant is a floating robot for Wayland desktops that puts an AI (Claude, or Google's Antigravity) in a small box, called up by typing or by voice. It is one Rust program that draws everything itself: no GTK, Qt or Quickshell.
+
+## Commands
+
+Run cargo from the repository folder. `.cargo/config.toml` points to `vendor/ghostty` and `target/downloads`, and is not found from elsewhere, not even with `--manifest-path`.
+
+```zsh
+./setup                    # first build: downloads the sherpa-onnx library, builds, installs, restarts the service
+cargo build --release      # target/release/quick-assistant
+cargo fmt                  # before every commit; standard settings, no rustfmt.toml
+cargo clippy --all-targets # 4 known warnings: manual_clamp in shapes.rs, result_large_err in main.rs and wayland.rs
+cargo test --release       # drawing-speed tests need an optimised build
+cargo test --release only_harmless    # one test, by part of its name
+```
+
+Release builds use full link-time optimisation and are slow. For quicker test builds, in a folder of their own:
+
+```zsh
+CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_TARGET_DIR=target/quick cargo test --release
+```
+
+- Ignored tests measure speed (`speed_of_the_card`, `speed_of_the_robot`, `speed_of_the_terminal`) or play recordings to the name listener (`try_recordings`). Run them with `-- --ignored --nocapture`.
+- To look at drawings without a desktop, give a drawing test a file to write: `CARD_SHEET=/tmp/card.png cargo test --release draws_every_card`. `src/robot.rs` has `ROBOT_SHEET`, `ROBOT_LOOKS`, `ROBOT_FOLDS` and `ROBOT_ICON`.
+- `examples/click.rs` and `examples/keys.rs` are a pretend mouse and keyboard for trying the program on a hidden desktop. Give such a desktop its own `XDG_RUNTIME_DIR`, `XDG_STATE_HOME` and `XDG_CONFIG_HOME`, so it does not touch the installed assistant.
+
+## How it fits together
+
+**One program, two roles.** `quick-assistant start` is the long-running service. Any other command (`type`, `talk`, `look`, `mode` …) is an `Order` sent to it over a socket (`remote.rs`). `chats`, `remember` and `forget` work on the files directly. The AIs call these same commands as their tools for the screen, old chats and notes.
+
+**One event loop.** `App` in `main.rs` holds all state and runs on one thread (calloop). Slow work runs on other threads and comes back as an `Event`, handled in `App::happened`. `wayland.rs` implements the desktop's callbacks for `App`; `panel.rs` is one on-screen surface, and card, robot and terminal each have their own.
+
+**Requests are jobs.** A `Job` (`job.rs`) is one chat with its AI, phase, waiting questions and undo copies. `App::job` is the one in the box; the others are in `App::parked` and go on running. AI output arrives as `Event::Ai(number, Reply)` → `Job::hear` → `Told`, which says whether the user must see something.
+
+**AIs.** `ai.rs` has the shared shape: the `Ai` enum, `Reply` and the `RunningAi` trait.
+- `claude.rs` runs `claude -p` with stream-json, on the user's subscription. Never use an API key.
+- `acp.rs` speaks the Agent Client Protocol and runs `agy acp`. It turns the AI's tool calls into Claude's tool names and inputs (`in_claudes_terms`), because the cards, `undo::touched_by`, `attach::may_read` and `Mode::decide` all go by those names.
+- Chats belong to one AI: ids of other AIs are kept with a mark (`agy:ID`), see `Ai::of_chat`.
+- What the AIs are told: `assets/instructions.md` for all, then `assets/chrome.md` (Claude) or `assets/antigravity.md`.
+
+Antigravity's habits that `acp.rs` and its instructions work around: it changes files in `TMPDIR` without asking, so it gets a private one; after a refusal it ends without a word, so the reason is sent as a follow-up message; its edits change every matching place; whatever a command starts dies with the command, unless started with `setsid -f`.
+
+**Permission.** An AI's request becomes a `Question` (`asking.rs`). `Mode::decide` shows, allows or refuses it. Only a click on Yes or No, or a typed or spoken yes or no, answers it; Enter on an empty box does nothing. Long details must be scrolled to the end before a yes counts. "Always yes" still asks for choices and for sending files, and choices include the "final step" question before buying, sending or deleting online. Before an allowed change, `undo.rs` copies the files it names, and only then does the AI get its yes (`Event::Kept`).
+
+**Built-in terminal.** `terminal.rs` runs the AI's own full program above the box, on the same chat (`pty.rs` plus Ghostty's library). The modes and Undo do not reach in there. For Claude, hooks report what was said; for other AIs the box does not learn it.
+
+**Voice.** `ears.rs` listens for the name with sherpa-onnx, then `voxtype` turns the last seconds into text and `name.rs` checks for "hey" or "okay" plus the name. Answers are text only.
+
+**Drawing.** `shapes.rs` draws soft-edged shapes pixel by pixel, in a form the compiler can speed up. Its `.max(0.0).min(1.0)` is on purpose: unlike `clamp`, it turns an invalid number into 0. Text goes through cosmic-text (`text.rs`), pictures through tiny-skia.
+
+## Decisions to keep
+
+- Ask the user before adding a Rust library, and before settling a visible choice; show new looks first.
+- Words on screen, in the readme and in comments are plain, everyday words.
+- Start the user's own shell from `$SHELL`, never `bash`. `setup` and helper scripts are zsh.
+- The box closes only when the user closes it.
+- The service must do almost nothing while idle: check its processor use after each feature.
+- `rev` of `libghostty-vt` in `Cargo.toml` and the files in `vendor/ghostty` change together (see its README). The same goes for the `sherpa-onnx` version and the download in `setup`.
+
+## Where it keeps things
+
+Chats and undo copies are in `~/.local/state/quick-assistant`, settings and notes about the user in `~/.config/quick-assistant`, the socket and screen pictures in `$XDG_RUNTIME_DIR/quick-assistant`. The service is `quick-assistant.service` (systemd user unit).
