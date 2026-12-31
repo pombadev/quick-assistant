@@ -252,12 +252,13 @@ impl Card {
             y = self.add_text(vec![(content.headline.clone(), Look::Normal)], 20.0, 600, BRIGHT, y, room) + GAP;
         }
 
-        self.answer = None;
+        let earlier = self.answer.take().map(|(_, buffer, _)| buffer);
         if !content.answer.trim().is_empty() {
             let short = content.answer.len() <= LONGEST_BIG_ANSWER && !content.answer.trim().contains('\n');
             let (size, weight) = if short { (20.0, 600) } else { (16.0, 400) };
             let room = if content.asked.is_empty() && content.headline.is_empty() { inner - 24.0 } else { inner };
-            let buffer = self.writer.lay_out(&read_marks(&content.answer), size * s, weight, room * s);
+            let pieces = read_marks(&content.answer);
+            let buffer = self.writer.lay_out_again(earlier, &pieces, size * s, weight, room * s);
             let full = size_of(&buffer).1 / s;
             let area = Area { x: PADDING, y, w: inner, h: full.min(TALLEST_ANSWER) };
             self.scroll = self.scroll.clamp(0.0, (full - area.h).max(0.0));
@@ -435,8 +436,7 @@ impl Card {
 
     pub fn draw(&mut self, canvas: &mut PixmapMut) {
         let s = self.scale;
-        fill_whole(canvas, BACKGROUND, s);
-        draw_edge(canvas, EDGE, s);
+        draw_background(canvas, BACKGROUND, EDGE, s);
         if let Some(area) = self.code_box {
             fill_round(canvas, area, 10.0, CODE_BOX, s);
             let inside = Area { x: area.x + 14.0, y: area.y + 10.0, w: area.w - 28.0, h: area.h - 20.0 };
@@ -673,9 +673,41 @@ fn fill_round(canvas: &mut PixmapMut, area: Area, radius: f32, color: [u8; 4], s
     }
 }
 
-pub fn fill_whole(canvas: &mut PixmapMut, color: [u8; 4], scale: f32) {
-    let whole = Area { x: 0.0, y: 0.0, w: canvas.width() as f32 / scale, h: canvas.height() as f32 / scale };
-    fill_round(canvas, whole, CORNER, color, scale);
+/// Only the rows with the round corners are really drawn. All rows between them are the same, so they are copied.
+pub fn draw_background(canvas: &mut PixmapMut, color: [u8; 4], edge: Color, scale: f32) {
+    let (width, height) = (canvas.width(), canvas.height());
+    let corner = (CORNER * scale).ceil() as u32 + 2;
+    if height <= corner * 2 {
+        return draw_background_part(canvas, color, edge, scale, 0, height);
+    }
+    let row = width as usize * 4;
+    let bottom = height - corner;
+    let pixels = canvas.data_mut();
+    for (from, rows) in [(0, corner), (bottom, corner)] {
+        let part = &mut pixels[from as usize * row..(from + rows) as usize * row];
+        if let Some(mut part) = PixmapMut::from_bytes(part, width, rows) {
+            draw_background_part(&mut part, color, edge, scale, from, height);
+        }
+    }
+    let (above, below) = pixels.split_at_mut(corner as usize * row);
+    let straight = &above[above.len() - row..];
+    for copy in below[..(bottom - corner) as usize * row].chunks_exact_mut(row) {
+        copy.copy_from_slice(straight);
+    }
+}
+
+fn draw_background_part(canvas: &mut PixmapMut, color: [u8; 4], edge: Color, scale: f32, from: u32, height: u32) {
+    let (width, height, up) = (canvas.width() as f32, height as f32, -(from as f32));
+    if let Some(path) = rounded(0.0, 0.0, width / scale, height / scale, CORNER) {
+        let place = Transform::from_scale(scale, scale).post_translate(0.0, up);
+        canvas.fill_path(&path, &paint_of(color), FillRule::Winding, place, None);
+    }
+    // In whole pixels, so the line stays sharp at any screen scaling.
+    let line = scale.round().max(1.0);
+    if let Some(path) = rounded(line / 2.0, line / 2.0, width - line, height - line, CORNER * scale - line / 2.0) {
+        let stroke = Stroke { width: line, ..Stroke::default() };
+        canvas.stroke_path(&path, &paint_of(edge.as_rgba()), &stroke, Transform::from_translate(0.0, up), None);
+    }
 }
 
 fn draw_scroll_bar(canvas: &mut PixmapMut, area: Area, x: f32, scroll: f32, full: f32, scale: f32) {
@@ -700,16 +732,6 @@ fn draw_tick(canvas: &mut PixmapMut, area: Area, ticked: bool, scale: f32) {
     if let Some(path) = path.finish() {
         let stroke = Stroke { width: 2.0, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Stroke::default() };
         canvas.stroke_path(&path, &paint_of([23, 20, 29, 255]), &stroke, Transform::from_scale(scale, scale), None);
-    }
-}
-
-/// Drawn in whole pixels, so the line stays sharp at any screen scaling.
-pub fn draw_edge(canvas: &mut PixmapMut, color: Color, scale: f32) {
-    let line = scale.round().max(1.0);
-    let (width, height) = (canvas.width() as f32 - line, canvas.height() as f32 - line);
-    if let Some(path) = rounded(line / 2.0, line / 2.0, width, height, CORNER * scale - line / 2.0) {
-        let stroke = Stroke { width: line, ..Stroke::default() };
-        canvas.stroke_path(&path, &paint_of(color.as_rgba()), &stroke, Transform::identity(), None);
     }
 }
 
@@ -749,6 +771,34 @@ mod tests {
         long.scrolled(99999.0);
         let (area, _, full) = long.answer.as_ref().unwrap();
         assert_eq!(long.scroll, full - area.h);
+    }
+
+    #[test]
+    #[ignore]
+    fn speed_of_the_card() {
+        let paragraph = "Rain **softens** the edges of the day, and `drips` from every leaf in the garden. ".repeat(4);
+        for (name, answer) in [
+            ("empty box", String::new()),
+            ("short answer", "It is 42.".to_owned()),
+            ("300 words", vec![paragraph.clone(); 5].join("\n\n")),
+            ("2000 words", vec![paragraph.clone(); 33].join("\n\n")),
+        ] {
+            let mut card = card_with(Content { answer, typing: true, ..Content::default() });
+            card.insert("typed");
+            crate::tests::speed(&format!("card laid out, {name}"), 60, || {
+                card.lay_out(1.0);
+            });
+            crate::tests::speed(&format!("card laid out as it grows, {name}"), 60, || {
+                card.content.answer.push_str("rain ");
+                card.lay_out(1.0);
+            });
+            let mut canvas = Pixmap::new(WIDTH as u32, card.lay_out(1.0)).unwrap();
+            crate::tests::speed(&format!("card drawn, {name}"), 60, || {
+                canvas.fill(tiny_skia::Color::TRANSPARENT);
+                card.draw(&mut canvas.as_mut());
+            });
+            crate::tests::keep_picture(&format!("card {name}"), &canvas);
+        }
     }
 
     #[test]

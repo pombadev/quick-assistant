@@ -1,4 +1,6 @@
+use crate::shapes::{self, Form, Ink, Outline, Picture, Placed, Shape, Sky, Step};
 use std::f32::consts::{PI, TAU};
+use std::rc::Rc;
 use tiny_skia::*;
 
 pub const WIDTH: f32 = 288.0;
@@ -56,11 +58,34 @@ pub struct Robot {
     watching: f32,
     waving_hand: (f32, f32),
     resting_hand: (f32, f32),
+    ready: Ready,
+}
+
+/// What stays the same from picture to picture, so it is worked out only once.
+struct Ready {
     night: Pixmap,
+    bodies: Option<Bodies>,
+    hole: Option<Hole>,
+}
+
+struct Bodies {
+    made_for: (f32, bool),
+    torso: Rc<Outline>,
+    shade: Rc<Outline>,
+}
+
+struct Hole {
+    made_for: (f32, f32),
+    back: Picture,
+    front: Picture,
 }
 
 impl Robot {
     pub fn new() -> Self {
+        Self::with(Ready { night: night_sky(), bodies: None, hole: None })
+    }
+
+    fn with(ready: Ready) -> Self {
         Self {
             mood: Mood::Ready,
             pointing: false,
@@ -76,8 +101,14 @@ impl Robot {
             watching: 0.0,
             waving_hand: (-60.0, -110.0),
             resting_hand: (60.0, -110.0),
-            night: night_sky(),
+            ready,
         }
+    }
+
+    /// Starts over from down in the hole.
+    pub fn come_back(&mut self) {
+        let ready = std::mem::replace(&mut self.ready, Ready::nothing());
+        *self = Self::with(ready);
     }
 
     pub fn is_hidden(&self) -> bool {
@@ -143,56 +174,63 @@ impl Robot {
         !self.up && self.rise <= 0.0
     }
 
-    pub fn draw(&self, canvas: &mut PixmapMut, scale: f32) {
-        let mut place = Transform::from_translate(HOLE.0, HOLE.1).post_scale(scale, scale);
-        if self.facing_right {
-            place = Transform::from_scale(-1.0, 1.0).post_concat(place);
+    /// Draws on an empty canvas.
+    pub fn draw(&mut self, canvas: &mut PixmapMut, scale: f32) {
+        self.prepare(canvas, scale);
+        let (Some(bodies), Some(hole)) = (&self.ready.bodies, &self.ready.hole) else { return };
+        let mut parts = Parts { scale, side: if self.facing_right { -1.0 } else { 1.0 }, sink: self.sink(), steps: vec![] };
+        let is_open = self.hole > 0.01;
+        if is_open {
+            parts.steps.push(Step::Picture(&hole.back));
         }
-        self.draw_hole_back(canvas, place);
         if self.rise > 0.0 {
-            let mask = (self.sink() > 1.0).then(|| above_hole(canvas, place)).flatten();
-            self.draw_body(canvas, place.pre_translate(0.0, self.sink()), mask.as_ref());
+            self.add_body(&mut parts, bodies);
         }
-        self.draw_hole_front(canvas, place);
+        if is_open {
+            parts.steps.push(Step::Picture(&hole.front));
+            self.add_sparks(&mut parts);
+        }
         if self.dipping() && self.rise > 0.0 {
-            let on_body = place.pre_translate(0.0, self.sink());
-            for (hand, side) in [(self.waving_hand, 1.0), (self.resting_hand, -1.0)] {
-                let hand = mitten(hand, side, false);
-                outline_then_fill(canvas, &hand, on_body, None);
-            }
+            parts.add_hand(self.waving_hand, 1.0, false, false);
+            parts.add_hand(self.resting_hand, -1.0, false, false);
+        }
+        let step = parts.side / scale;
+        let sky = Sky {
+            picture: &self.ready.night,
+            at: (self.time * 16.0 - parts.side * HOLE.0, -HOLE.1 - parts.sink),
+            step: (step, 1.0 / scale),
+        };
+        let opening = Form::Oval(HOLE_RADIUS.0 * scale, HOLE_RADIUS.1 * scale);
+        shapes::draw(canvas, &parts.steps, &sky, &Placed::new(opening, (HOLE.0 * scale, HOLE.1 * scale), 0.0));
+    }
+
+    fn prepare(&mut self, canvas: &PixmapMut, scale: f32) {
+        let made_for = (scale, self.facing_right);
+        if self.ready.bodies.as_ref().is_none_or(|bodies| bodies.made_for != made_for) {
+            let side = if self.facing_right { -1.0 } else { 1.0 };
+            let place = Transform::from_row(side * scale, 0.0, 0.0, scale, HOLE.0 * scale, 0.0);
+            let edge = |path: Option<Path>| {
+                let path = path.and_then(|path| path.transform(place)).expect("the body has a fixed, valid shape");
+                Rc::new(Outline::new(&path, LINE * scale + 1.5))
+            };
+            self.ready.bodies = Some(Bodies { made_for, torso: edge(torso()), shade: edge(torso_shade()) });
+        }
+        let made_for = (scale, self.hole);
+        if self.ready.hole.as_ref().is_none_or(|hole| hole.made_for != made_for) {
+            let grown = Transform::from_translate(HOLE.0, HOLE.1).post_scale(scale, scale).pre_scale(self.hole, self.hole);
+            let picture = |draw: fn(&mut PixmapMut, Transform)| {
+                let mut picture = Pixmap::new(canvas.width(), canvas.height()).expect("the window has a size");
+                if self.hole > 0.01 {
+                    draw(&mut picture.as_mut(), grown);
+                }
+                Picture::new(picture)
+            };
+            let (back, front) = (picture(hole_back), picture(|canvas, place| rim(canvas, place, 0.0, PI)));
+            self.ready.hole = Some(Hole { made_for, back, front });
         }
     }
 
-    fn draw_hole_back(&self, canvas: &mut PixmapMut, place: Transform) {
-        if self.hole <= 0.01 {
-            return;
-        }
-        let grown = place.pre_scale(self.hole, self.hole);
-        let dark = RadialGradient::new(
-            Point::zero(),
-            0.0,
-            Point::zero(),
-            HOLE_RADIUS.0,
-            vec![
-                GradientStop::new(0.0, Color::from_rgba8(5, 6, 26, 255)),
-                GradientStop::new(1.0, Color::from_rgba8(42, 26, 116, 255)),
-            ],
-            SpreadMode::Pad,
-            Transform::identity(),
-        );
-        if let (Some(shader), Some(path)) = (dark, oval(0.0, 0.0, HOLE_RADIUS.0, HOLE_RADIUS.1, 0.0)) {
-            let paint = Paint { shader, ..Paint::default() };
-            canvas.fill_path(&path, &paint, FillRule::Winding, grown, None);
-        }
-        rim(canvas, grown, PI, TAU);
-    }
-
-    fn draw_hole_front(&self, canvas: &mut PixmapMut, place: Transform) {
-        if self.hole <= 0.01 {
-            return;
-        }
-        let grown = place.pre_scale(self.hole, self.hole);
-        rim(canvas, grown, 0.0, PI);
+    fn add_sparks(&self, parts: &mut Parts) {
         let speed = if self.dipping() { 3.6 } else { 1.4 };
         let t = self.time;
         for i in 0..14 {
@@ -202,15 +240,9 @@ impl Robot {
             let radius = 1.2 + 1.6 * (t * 4.0 + n).sin().abs();
             let x = angle.cos() * HOLE_RADIUS.0 * spread;
             let y = angle.sin() * HOLE_RADIUS.1 * spread * 1.4 - 7.0;
-            self.spark(canvas, x, y, radius, grown);
-        }
-    }
-
-    fn spark(&self, canvas: &mut PixmapMut, x: f32, y: f32, radius: f32, place: Transform) {
-        for (grow, alpha) in [(3.2, 28), (1.9, 70), (1.0, 255)] {
-            if let Some(path) = PathBuilder::from_circle(x, y, radius * grow) {
-                fill(canvas, &path, self.tint(alpha), place, None);
-            }
+            let glow = [(3.2, 28), (1.9, 70), (1.0, 255)].map(|(grow, alpha)| ((grow - 1.0) * radius * self.hole, self.tint(alpha)));
+            let dot = Form::Oval(radius * self.hole, radius * self.hole);
+            parts.add(dot, (x * self.hole, y * self.hole - parts.sink), 0.0, &glow, false);
         }
     }
 
@@ -219,7 +251,7 @@ impl Robot {
         [r, g, b, alpha]
     }
 
-    fn draw_body(&self, canvas: &mut PixmapMut, place: Transform, mask: Option<&Mask>) {
+    fn add_body(&self, parts: &mut Parts, bodies: &Bodies) {
         let hover = self.hover();
         let tilt = match self.mood {
             Mood::Listening => -0.16,
@@ -230,93 +262,130 @@ impl Robot {
         let tilt = tilt + gaze.0 * 0.07 * watching;
         let head = (gaze.0 * 4.0 * watching, -232.0 + hover + gaze.1 * 4.0 * watching);
 
-        self.draw_jet(canvas, place, mask);
+        self.add_jet(parts);
         if self.pointing {
-            self.draw_dust(canvas, place, mask);
+            self.add_dust(parts);
         }
-
-        let shapes = [
-            torso(hover),
-            oval(head.0, head.1, 66.0, 48.0, tilt),
-            mitten(self.waving_hand, 1.0, self.pointing),
-            mitten(self.resting_hand, -1.0, false),
-        ];
-        for shape in &shapes[..2] {
-            outline(canvas, shape, INK, LINE * 2.0, place, mask);
-        }
-        for shape in &shapes[..2] {
-            fill_some(canvas, shape, SHELL, place, mask);
-        }
-        fill_some(canvas, &torso_shade(hover), SHADE, place, mask);
+        let skull = Form::Oval(66.0, 48.0);
+        parts.add_outline(&bodies.torso, hover, LINE, INK);
+        parts.add(skull.clone(), head, tilt, &[(LINE, INK)], true);
+        parts.add_outline(&bodies.torso, hover, 0.0, SHELL);
+        parts.add(skull, head, tilt, &[(0.0, SHELL)], true);
+        parts.add_outline(&bodies.shade, hover, 0.0, SHADE);
         if !self.dipping() {
-            for shape in &shapes[2..] {
-                outline_then_fill(canvas, shape, place, mask);
-            }
+            parts.add_hand(self.waving_hand, 1.0, self.pointing, true);
+            parts.add_hand(self.resting_hand, -1.0, false, true);
         }
 
         let turned = toward((-7.0, 2.0), (gaze.0 * 11.0, 2.0 + gaze.1 * 7.0), watching);
-        let visor = oval(head.0 + turned.0, head.1 + turned.1, 50.0, 33.0, tilt);
-        self.window_to_night(canvas, &visor, place, mask);
-        fill_some(canvas, &visor, [5, 6, 26, 102], place, mask);
-        outline(canvas, &visor, INK, LINE, place, mask);
-
-        let chest = PathBuilder::from_circle(-6.0, -134.0 + hover, 17.0);
-        self.window_to_night(canvas, &chest, place, mask);
-        outline(canvas, &chest, INK, LINE, place, mask);
+        parts.add_window(Form::Oval(50.0, 33.0), (head.0 + turned.0, head.1 + turned.1), tilt, 0.4);
+        parts.add_window(Form::Oval(17.0, 17.0), (-6.0, -134.0 + hover), 0.0, 0.0);
 
         let eyes = toward((-9.0, 0.0), (gaze.0 * 23.0, gaze.1 * 15.0 - 2.0), watching);
-        let face = place.pre_translate(head.0 + eyes.0, head.1 + eyes.1).pre_rotate(tilt.to_degrees());
-        self.draw_face(canvas, face, mask);
+        self.add_face(parts, (head.0 + eyes.0, head.1 + eyes.1), tilt);
     }
 
-    fn draw_jet(&self, canvas: &mut PixmapMut, place: Transform, mask: Option<&Mask>) {
+    fn add_jet(&self, parts: &mut Parts) {
         let strength = 0.55 + 0.25 * (self.time * 9.0).sin();
         for (grow, alpha) in [(1.9, 30.0), (1.45, 60.0), (1.0, 255.0)] {
-            let jet = oval(0.0, -40.0 + self.hover(), 15.0 * grow, 6.0 * grow, 0.0);
-            fill_some(canvas, &jet, self.tint((alpha * strength) as u8), place, mask);
+            let jet = Form::Oval(15.0 * grow, 6.0 * grow);
+            parts.add(jet, (0.0, -40.0 + self.hover()), 0.0, &[(0.0, self.tint((alpha * strength) as u8))], true);
         }
     }
 
-    fn draw_dust(&self, canvas: &mut PixmapMut, place: Transform, mask: Option<&Mask>) {
+    fn add_dust(&self, parts: &mut Parts) {
         let (from, to) = ((-40.0, -140.0), (self.waving_hand.0, self.waving_hand.1 + 18.0));
         for i in 0..12 {
             let along = (i as f32 / 12.0 + self.time * 0.5).fract();
             let lift = (along * PI).sin();
             let (x, y) = toward(from, to, along);
-            if let Some(dot) = PathBuilder::from_circle(x, y - lift * 16.0, 0.8 + 2.4 * lift) {
-                fill(canvas, &dot, self.tint(255), place, mask);
-            }
+            let size = 0.8 + 2.4 * lift;
+            parts.add(Form::Oval(size, size), (x, y - lift * 16.0), 0.0, &[(0.0, self.tint(255))], true);
         }
     }
 
-    fn window_to_night(&self, canvas: &mut PixmapMut, shape: &Option<Path>, place: Transform, mask: Option<&Mask>) {
-        let Some(shape) = shape else { return };
-        let drift = Transform::from_translate(-self.time * 16.0, 0.0);
-        let shader = Pattern::new(self.night.as_ref(), SpreadMode::Reflect, FilterQuality::Bilinear, 1.0, drift);
-        let paint = Paint { shader, ..Paint::default() };
-        canvas.fill_path(shape, &paint, FillRule::Winding, place, mask);
-    }
-
-    fn draw_face(&self, canvas: &mut PixmapMut, face: Transform, mask: Option<&Mask>) {
+    fn add_face(&self, parts: &mut Parts, face: (f32, f32), tilt: f32) {
         let height = 24.0 * (1.0 - blink(self.time) * 0.9);
         let look_up = if self.dipping() { -7.0 * (1.0 - self.watching) } else { 0.0 };
-        for side in [-1.0, 1.0] {
-            let eye = capsule(side * 19.0, look_up, 15.0, height);
-            self.glow(canvas, &eye, face, mask);
-        }
-        let mouth = if self.mood == Mood::Listening {
-            PathBuilder::from_circle(0.0, 19.0, 5.0)
-        } else {
-            oval(0.0, 19.0, 9.0 - self.mouth, 1.6 + self.mouth * 7.0, 0.0)
+        let glow = [(7.5, 16), (5.0, 26), (2.5, 48), (0.0, 255)].map(|(grow, alpha)| (grow, self.tint(alpha)));
+        let on_face = |x: f32, y: f32| {
+            let (sin, cos) = tilt.sin_cos();
+            (face.0 + x * cos - y * sin, face.1 + x * sin + y * cos)
         };
-        self.glow(canvas, &mouth, face, mask);
+        for side in [-1.0, 1.0] {
+            let eye = Form::Rounded(7.5, height / 2.0, height.min(15.0) / 2.0);
+            parts.add(eye, on_face(side * 19.0, look_up), tilt, &glow, true);
+        }
+        let mouth = match self.mood {
+            Mood::Listening => Form::Oval(5.0, 5.0),
+            _ => Form::FlatOval(9.0 - self.mouth, 1.6 + self.mouth * 7.0),
+        };
+        parts.add(mouth, on_face(0.0, 19.0), tilt, &glow, true);
+    }
+}
+
+impl Ready {
+    fn nothing() -> Self {
+        Self { night: Pixmap::new(1, 1).expect("one pixel is a valid size"), bodies: None, hole: None }
+    }
+}
+
+/// Collects shapes in the robot's own measure, counted from the middle of the hole, and turns them into pixels.
+struct Parts<'a> {
+    scale: f32,
+    /// -1 when the robot is mirrored.
+    side: f32,
+    sink: f32,
+    steps: Vec<Step<'a>>,
+}
+
+impl Parts<'_> {
+    fn placed(&self, form: Form, (x, y): (f32, f32), turned: f32) -> Placed {
+        let k = self.scale;
+        let form = match form {
+            Form::Oval(w, h) => Form::Oval(w * k, h * k),
+            Form::FlatOval(w, h) => Form::FlatOval(w * k, h * k),
+            Form::Rounded(w, h, corner) => Form::Rounded(w * k, h * k, corner * k),
+            Form::Outline(edge) => Form::Outline(edge),
+        };
+        Placed::new(form, ((HOLE.0 + self.side * x) * k, (HOLE.1 + self.sink + y) * k), self.side * turned)
     }
 
-    fn glow(&self, canvas: &mut PixmapMut, shape: &Option<Path>, place: Transform, mask: Option<&Mask>) {
-        for (width, alpha) in [(15.0, 16), (10.0, 26), (5.0, 48)] {
-            outline(canvas, shape, self.tint(alpha), width, place, mask);
-        }
-        fill_some(canvas, shape, self.tint(255), place, mask);
+    fn layers(&self, layers: &[(f32, [u8; 4])]) -> Vec<shapes::Layer> {
+        layers.iter().map(|(grow, ink)| (grow * self.scale, Ink::Plain(*ink))).collect()
+    }
+
+    fn push(&mut self, shape: Shape, above_hole_only: bool) {
+        let only = above_hole_only && self.sink > 1.0;
+        self.steps.push(Step::Shape(shape.above_hole_only(only)));
+    }
+
+    fn add(&mut self, form: Form, at: (f32, f32), turned: f32, layers: &[(f32, [u8; 4])], above_hole_only: bool) {
+        let shape = Shape::new(self.placed(form, at, turned), self.layers(layers));
+        self.push(shape, above_hole_only);
+    }
+
+    fn add_outline(&mut self, edge: &Rc<Outline>, down: f32, grow: f32, ink: [u8; 4]) {
+        self.add(Form::Outline(edge.clone()), (0.0, down), 0.0, &[(grow, ink)], true);
+    }
+
+    /// A round window through which the night sky shows.
+    fn add_window(&mut self, form: Form, at: (f32, f32), turned: f32, darkened: f32) {
+        let half = LINE / 2.0 * self.scale;
+        let layers = vec![(half, Ink::Plain(INK)), (-half, Ink::Sky(darkened))];
+        let shape = Shape::new(self.placed(form, at, turned), layers);
+        self.push(shape, true);
+    }
+
+    fn add_hand(&mut self, (x, y): (f32, f32), side: f32, pointing: bool, above_hole_only: bool) {
+        let thumb = if pointing {
+            self.placed(Form::Rounded(6.0, 15.0, 6.0), (x, y - 8.0), 0.0)
+        } else {
+            self.placed(Form::Oval(6.0, 9.0), (x + side * 11.0, y + 3.0), -side * 0.5)
+        };
+        let palm = self.placed(Form::Oval(16.0, 15.0), (x, y + 10.0), 0.0);
+        let shape = Shape::both(thumb, palm, self.layers(&[(LINE, INK), (0.0, SHELL)]));
+        self.push(shape, above_hole_only);
     }
 }
 
@@ -339,26 +408,15 @@ fn solid([r, g, b, a]: [u8; 4]) -> Paint<'static> {
     paint
 }
 
-fn fill(canvas: &mut PixmapMut, path: &Path, color: [u8; 4], place: Transform, mask: Option<&Mask>) {
-    canvas.fill_path(path, &solid(color), FillRule::Winding, place, mask);
+fn fill(canvas: &mut PixmapMut, path: &Path, color: [u8; 4]) {
+    canvas.fill_path(path, &solid(color), FillRule::Winding, Transform::identity(), None);
 }
 
-fn fill_some(canvas: &mut PixmapMut, path: &Option<Path>, color: [u8; 4], place: Transform, mask: Option<&Mask>) {
-    if let Some(path) = path {
-        fill(canvas, path, color, place, mask);
-    }
-}
-
-fn outline(canvas: &mut PixmapMut, path: &Option<Path>, color: [u8; 4], width: f32, place: Transform, mask: Option<&Mask>) {
+fn outline(canvas: &mut PixmapMut, path: &Option<Path>, color: [u8; 4], width: f32, place: Transform) {
     if let Some(path) = path {
         let stroke = Stroke { width, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Stroke::default() };
-        canvas.stroke_path(path, &solid(color), &stroke, place, mask);
+        canvas.stroke_path(path, &solid(color), &stroke, place, None);
     }
-}
-
-fn outline_then_fill(canvas: &mut PixmapMut, path: &Option<Path>, place: Transform, mask: Option<&Mask>) {
-    outline(canvas, path, INK, LINE * 2.0, place, mask);
-    fill_some(canvas, path, SHELL, place, mask);
 }
 
 fn rim(canvas: &mut PixmapMut, place: Transform, from: f32, to: f32) {
@@ -370,26 +428,29 @@ fn rim(canvas: &mut PixmapMut, place: Transform, from: f32, to: f32) {
     }
     let arc = arc.finish();
     for (width, color) in [(13.0, [255, 143, 90, 56]), (8.0, [255, 171, 106, 112]), (4.0, [255, 220, 166, 255])] {
-        outline(canvas, &arc, color, width, place, None);
+        outline(canvas, &arc, color, width, place);
     }
 }
 
-fn above_hole(canvas: &PixmapMut, place: Transform) -> Option<Mask> {
-    let mut mask = Mask::new(canvas.width(), canvas.height())?;
-    let mut opening = PathBuilder::new();
-    opening.push_rect(Rect::from_ltrb(-WIDTH, -HEIGHT, WIDTH, 0.0)?);
-    opening.push_path(&oval(0.0, 0.0, HOLE_RADIUS.0, HOLE_RADIUS.1, 0.0)?);
-    mask.fill_path(&opening.finish()?, FillRule::Winding, true, place);
-    Some(mask)
-}
-
-fn oval(x: f32, y: f32, rx: f32, ry: f32, tilt: f32) -> Option<Path> {
-    let path = PathBuilder::from_oval(Rect::from_ltrb(-rx, -ry, rx, ry)?)?;
-    path.transform(Transform::from_rotate(tilt.to_degrees()).post_translate(x, y))
-}
-
-fn capsule(x: f32, y: f32, width: f32, height: f32) -> Option<Path> {
-    rounded(x - width / 2.0, y - height / 2.0, width, height, width.min(height) / 2.0)
+fn hole_back(canvas: &mut PixmapMut, place: Transform) {
+    let dark = RadialGradient::new(
+        Point::zero(),
+        0.0,
+        Point::zero(),
+        HOLE_RADIUS.0,
+        vec![
+            GradientStop::new(0.0, Color::from_rgba8(5, 6, 26, 255)),
+            GradientStop::new(1.0, Color::from_rgba8(42, 26, 116, 255)),
+        ],
+        SpreadMode::Pad,
+        Transform::identity(),
+    );
+    let opening = Rect::from_ltrb(-HOLE_RADIUS.0, -HOLE_RADIUS.1, HOLE_RADIUS.0, HOLE_RADIUS.1);
+    if let (Some(shader), Some(path)) = (dark, opening.and_then(PathBuilder::from_oval)) {
+        let paint = Paint { shader, ..Paint::default() };
+        canvas.fill_path(&path, &paint, FillRule::Winding, place, None);
+    }
+    rim(canvas, place, PI, TAU);
 }
 
 pub fn rounded(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<Path> {
@@ -409,33 +470,22 @@ pub fn rounded(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<Path> {
     p.finish()
 }
 
-fn torso(hover: f32) -> Option<Path> {
+fn torso() -> Option<Path> {
     let mut p = PathBuilder::new();
-    p.move_to(-42.0, -172.0 + hover);
-    p.cubic_to(-52.0, -108.0 + hover, -18.0, -52.0 + hover, 0.0, -52.0 + hover);
-    p.cubic_to(18.0, -52.0 + hover, 52.0, -108.0 + hover, 42.0, -172.0 + hover);
-    p.quad_to(0.0, -192.0 + hover, -42.0, -172.0 + hover);
+    p.move_to(-42.0, -172.0);
+    p.cubic_to(-52.0, -108.0, -18.0, -52.0, 0.0, -52.0);
+    p.cubic_to(18.0, -52.0, 52.0, -108.0, 42.0, -172.0);
+    p.quad_to(0.0, -192.0, -42.0, -172.0);
     p.close();
     p.finish()
 }
 
-fn torso_shade(hover: f32) -> Option<Path> {
+fn torso_shade() -> Option<Path> {
     let mut p = PathBuilder::new();
-    p.move_to(40.0, -168.0 + hover);
-    p.cubic_to(50.0, -108.0 + hover, 18.0, -54.0 + hover, 2.0, -54.0 + hover);
-    p.cubic_to(20.0, -84.0 + hover, 28.0, -130.0 + hover, 24.0, -176.0 + hover);
+    p.move_to(40.0, -168.0);
+    p.cubic_to(50.0, -108.0, 18.0, -54.0, 2.0, -54.0);
+    p.cubic_to(20.0, -84.0, 28.0, -130.0, 24.0, -176.0);
     p.close();
-    p.finish()
-}
-
-fn mitten((x, y): (f32, f32), side: f32, pointing: bool) -> Option<Path> {
-    let mut p = PathBuilder::new();
-    if pointing {
-        p.push_path(&rounded(x - 6.0, y - 23.0, 12.0, 30.0, 6.0)?);
-    } else {
-        p.push_path(&oval(x + side * 11.0, y + 3.0, 6.0, 9.0, -side * 0.5)?);
-    }
-    p.push_path(&oval(x, y + 10.0, 16.0, 15.0, 0.0)?);
     p.finish()
 }
 
@@ -472,7 +522,7 @@ fn night_sky() -> Pixmap {
         let warm = if i % 6 == 0 { [255, 227, 176] } else { [255, 255, 255] };
         let alpha = (100.0 + random() * 155.0) as u8;
         if let Some(star) = PathBuilder::from_circle(x, y, radius) {
-            fill(&mut canvas, &star, [warm[0], warm[1], warm[2], alpha], Transform::identity(), None);
+            fill(&mut canvas, &star, [warm[0], warm[1], warm[2], alpha]);
         }
     }
     sky
@@ -597,6 +647,30 @@ mod tests {
         assert_eq!(picture.pixel(0, 0).unwrap().alpha(), 0, "the background must stay see-through");
         if let Ok(path) = std::env::var("ROBOT_ICON") {
             picture.save_png(path).unwrap();
+        }
+    }
+
+    /// `cargo test --release speed -- --ignored --nocapture --test-threads 1`
+    #[test]
+    #[ignore]
+    fn speed_of_the_robot() {
+        for (name, mood, pointing, scale) in [
+            ("ready", Mood::Ready, false, 0.85),
+            ("ready, 1.25 screen", Mood::Ready, false, 1.0625),
+            ("working", Mood::Working, false, 0.85),
+            ("talking", Mood::Talking, false, 0.85),
+            ("pointing", Mood::Ready, true, 0.85),
+        ] {
+            let mut robot = Robot::new();
+            (robot.mood, robot.pointing, robot.mouse) = (mood, pointing, Some((0.6, -0.5)));
+            run(&mut robot, 3.0);
+            let mut canvas = Pixmap::new((WIDTH * scale) as u32, (HEIGHT * scale) as u32).unwrap();
+            crate::tests::speed(&format!("robot {name}"), 300, || {
+                robot.step(1.0 / 60.0);
+                canvas.fill(Color::TRANSPARENT);
+                robot.draw(&mut canvas.as_mut(), scale);
+            });
+            crate::tests::keep_picture(&format!("robot {name}"), &canvas);
         }
     }
 

@@ -1,7 +1,7 @@
 //! The full Claude Code in a terminal of our own. Ghostty's library works out what is on the screen;
 //! this starts the program, passes on keys and mouse, and draws the result.
 use crate::Event;
-use crate::card::{CARET, CODE_BOX, WIDTH, draw_edge, fill_whole};
+use crate::card::{CARET, CODE_BOX, WIDTH, draw_background};
 use crate::pty::{Program, Size};
 use crate::text::{Window, Writer, paint, write};
 use cosmic_text::{Attrs, Buffer, Color, Family, Metrics, Shaping, Style as Slant, Weight, Wrap};
@@ -592,11 +592,10 @@ impl Terminal {
     // ---- drawing
 
     pub fn draw(&mut self, canvas: &mut PixmapMut, writer: &mut Writer, typed_into: bool) {
-        fill_whole(canvas, CODE_BOX, self.scale);
+        draw_background(canvas, CODE_BOX, if typed_into { CARET } else { crate::card::EDGE }, self.scale);
         if self.draw_letters(canvas, writer, typed_into).is_err() {
             eprintln!("The terminal could not be drawn.");
         }
-        draw_edge(canvas, if typed_into { CARET } else { crate::card::EDGE }, self.scale);
         let below = ((1.0 - self.shown()) * canvas.height() as f32) as usize * canvas.width() as usize * 4;
         if below > 0 {
             let pixels = canvas.data_mut();
@@ -918,6 +917,30 @@ mod tests {
         assert_eq!(sent(Keysym::c, "\x03", ctrl), b"\x03");
         assert_eq!(sent(Keysym::ISO_Left_Tab, "", shift), b"\x1b[Z");
         assert_eq!(sent(Keysym::eacute, "é", none), "é".as_bytes());
+    }
+
+    #[test]
+    #[ignore]
+    fn speed_of_the_terminal() {
+        let (mut terminal, _inbox) = running("for i in {1..60}; do print -P \"%F{green}line $i%f of a page of coloured words that fill it\"; done; sleep 9");
+        shows(&mut terminal, "line 60");
+        let mut writer = Writer::new();
+        let mut canvas = tiny_skia::Pixmap::new(540, 520).unwrap();
+        terminal.fit(520.0, 1.0);
+        std::thread::sleep(SLIDE);
+        crate::tests::speed("terminal, whole page drawn", 100, || {
+            canvas.fill(tiny_skia::Color::TRANSPARENT);
+            terminal.draw(&mut canvas.as_mut(), &mut writer, true);
+        });
+        crate::tests::keep_picture("terminal", &canvas);
+        crate::tests::speed("terminal, one line added", 100, || {
+            terminal.screen.vt_write(b"\r\none more line of words");
+            canvas.fill(tiny_skia::Color::TRANSPARENT);
+            terminal.draw(&mut canvas.as_mut(), &mut writer, true);
+        });
+        let page = "words and more words on a line\r\n".repeat(2000);
+        crate::tests::speed("terminal, 60 KB read", 30, || terminal.screen.vt_write(page.as_bytes()));
+        crate::tests::speed("terminal, news checked", 200, || drop(terminal.news()));
     }
 
     #[test]

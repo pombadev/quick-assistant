@@ -11,6 +11,7 @@ mod panel;
 mod pty;
 mod remote;
 mod robot;
+mod shapes;
 mod text;
 mod terminal;
 mod tray;
@@ -699,7 +700,7 @@ impl App {
     fn open_robot(&mut self, output: WlOutput) {
         self.robot_on_left = self.best_side(&output);
         let spot = self.home_spot(&output);
-        self.robot = Robot::new();
+        self.robot.come_back();
         self.robot.facing_right = self.robot_on_left;
         self.robot_is_home = true;
         self.place_robot(Some(output), &spot, &ROBOT_BODY);
@@ -1680,7 +1681,7 @@ impl App {
         self.robot_drawn = Instant::now();
         self.robot.mouse = way_to_mouse;
         self.robot.step(since.as_secs_f32().min(0.05));
-        let robot = &self.robot;
+        let robot = &mut self.robot;
         panel.show(&self.qh, |canvas, scale| {
             if !hidden {
                 robot.draw(canvas, scale * ROBOT_SCALE);
@@ -1710,8 +1711,27 @@ fn picture_size(path: &std::path::Path) -> Option<(u32, u32)> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
+
+    pub fn speed(name: &str, times: usize, mut work: impl FnMut()) {
+        let mut taken: Vec<f64> = (0..times)
+            .map(|_| {
+                let began = Instant::now();
+                work();
+                began.elapsed().as_secs_f64() * 1e6
+            })
+            .collect();
+        taken.sort_by(f64::total_cmp);
+        println!("{:9.1} µs  {name}", taken[times / 2]);
+    }
+
+    /// Lets two versions be compared by eye or by pixel: `PICTURES=/some/folder`, together with the speed tests.
+    pub fn keep_picture(name: &str, picture: &tiny_skia::Pixmap) {
+        if let Some(folder) = std::env::var_os("PICTURES") {
+            picture.save_png(PathBuf::from(folder).join(format!("{name}.png"))).unwrap();
+        }
+    }
 
     fn fingertip(target: (f32, f32), screen_width: f32) -> (f32, f32) {
         let (spot, facing_right) = place_beside(target, screen_width);

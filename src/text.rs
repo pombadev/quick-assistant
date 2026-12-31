@@ -1,4 +1,6 @@
-use cosmic_text::{Attrs, Buffer, Color, Family, FontSystem, Metrics, Shaping, SwashCache, Weight, Wrap};
+use cosmic_text::{
+    Attrs, Buffer, Color, Family, FontSystem, Metrics, Shaping, SwashCache, SwashContent, SwashImage, Weight, Wrap,
+};
 use tiny_skia::PixmapMut;
 
 const PREFERRED_FONTS: [&str; 4] = ["Adwaita Sans", "Inter", "Cantarell", "Noto Sans"];
@@ -35,6 +37,19 @@ impl Writer {
     }
 
     pub fn lay_out(&mut self, pieces: &Pieces, size: f32, weight: u16, width: f32) -> Buffer {
+        self.lay_out_again(None, pieces, size, weight, width)
+    }
+
+    /// Lines that are the same as in the earlier text keep their finished layout, so a growing answer costs
+    /// only its last line.
+    pub fn lay_out_again(
+        &mut self,
+        earlier: Option<Buffer>,
+        pieces: &Pieces,
+        size: f32,
+        weight: u16,
+        width: f32,
+    ) -> Buffer {
         let mut buffer = Buffer::new(&mut self.fonts, Metrics::new(size, (size * 1.42).round()));
         buffer.set_wrap(Wrap::WordOrGlyph);
         buffer.set_size(Some(width), None);
@@ -48,6 +63,14 @@ impl Writer {
             (text.as_str(), attrs)
         });
         buffer.set_rich_text(spans, &normal, Shaping::Advanced, None);
+        let is_alike = |old: &Buffer| old.metrics() == buffer.metrics() && old.size() == buffer.size();
+        if let Some(earlier) = earlier.filter(is_alike) {
+            for (line, finished) in buffer.lines.iter_mut().zip(earlier.lines) {
+                if line.text() == finished.text() && line.attrs_list() == finished.attrs_list() {
+                    *line = finished;
+                }
+            }
+        }
         buffer.shape_until_scroll(&mut self.fonts, false);
         buffer
     }
@@ -73,19 +96,76 @@ pub fn paint(canvas: &mut PixmapMut, window: &Window, x: i32, y: i32, w: u32, h:
     let columns = left.max(0)..(left + w as i32).min(width);
     let [r, g, b, a] = color.as_rgba();
     let pixels = canvas.data_mut();
+    if a == 255 && !columns.is_empty() {
+        for row in rows {
+            let from = (row * width) as usize;
+            let row = &mut pixels[(from + columns.start as usize) * 4..(from + columns.end as usize) * 4];
+            row.as_chunks_mut::<4>().0.fill([r, g, b, 255]);
+        }
+        return;
+    }
     for row in rows {
         for column in columns.clone() {
-            let at = ((row * width + column) * 4) as usize;
-            for (pixel, ink) in pixels[at..at + 4].iter_mut().zip([r, g, b, 255]) {
-                let (under, ink, alpha) = (u32::from(*pixel), u32::from(ink), u32::from(a));
-                *pixel = ((ink * alpha + under * (255 - alpha) + 127) / 255) as u8;
-            }
+            let pixel = &mut pixels.as_chunks_mut::<4>().0[(row * width + column) as usize];
+            *pixel = blend(*pixel, [r, g, b, 255], a);
         }
     }
 }
 
 pub fn write(canvas: &mut PixmapMut, writer: &mut Writer, buffer: &mut Buffer, window: &Window, color: Color) {
-    buffer.draw(&mut writer.fonts, &mut writer.cache, color, |x, y, w, h, c| paint(canvas, window, x, y, w, h, c));
+    buffer.shape_until_scroll(&mut writer.fonts, false);
+    for run in buffer.layout_runs() {
+        // Letters may reach a little out of their own line.
+        let (top, room) = (window.y + run.line_top, run.line_height);
+        if top + 2.0 * room < window.top {
+            continue;
+        }
+        if top - room > window.bottom {
+            break;
+        }
+        for glyph in run.glyphs {
+            let glyph = glyph.physical((0.0, run.line_y), 1.0);
+            if let Some(image) = writer.cache.get_image(&mut writer.fonts, glyph.cache_key) {
+                stamp(canvas, window, image, glyph.x, glyph.y, color);
+            }
+        }
+    }
+}
+
+fn stamp(canvas: &mut PixmapMut, window: &Window, image: &SwashImage, x: i32, y: i32, color: Color) {
+    let (x, y) = (x + image.placement.left, y - image.placement.top);
+    let (across, down) = (image.placement.width as i32, image.placement.height as i32);
+    if image.content != SwashContent::Mask {
+        for (at, ink) in (0..).zip(image.data.as_chunks::<4>().0) {
+            let ink = Color::rgba(ink[0], ink[1], ink[2], ink[3]);
+            paint(canvas, window, x + at % across, y + at / across, 1, 1, ink);
+        }
+        return;
+    }
+    let (width, height) = (canvas.width() as i32, canvas.height() as i32);
+    let (left, top) = (window.x as i32 + x, window.y as i32 + y);
+    let rows = top.max(window.top as i32).max(0)..(top + down).min(window.bottom as i32).min(height);
+    let columns = left.max(0)..(left + across).min(width);
+    if columns.is_empty() {
+        return;
+    }
+    let [r, g, b, _] = color.as_rgba();
+    let pixels = canvas.data_mut().as_chunks_mut::<4>().0;
+    for row in rows {
+        let from = (row * width) as usize;
+        let row_of_image = ((row - top) * across) as usize;
+        let ink = &image.data[row_of_image + (columns.start - left) as usize..][..columns.len()];
+        let under = &mut pixels[from + columns.start as usize..from + columns.end as usize];
+        for (pixel, alpha) in under.iter_mut().zip(ink) {
+            *pixel = blend(*pixel, [r, g, b, 255], *alpha);
+        }
+    }
+}
+
+fn blend(under: [u8; 4], ink: [u8; 4], alpha: u8) -> [u8; 4] {
+    let alpha = u32::from(alpha);
+    let mix = |i: usize| ((u32::from(ink[i]) * alpha + u32::from(under[i]) * (255 - alpha) + 127) / 255) as u8;
+    [mix(0), mix(1), mix(2), mix(3)]
 }
 
 pub fn read_marks(markdown: &str) -> Pieces {

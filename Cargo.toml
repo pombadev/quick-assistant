@@ -14,5 +14,6 @@ tiny-skia = "0.12.0"
 opt-level = 3
 
 [profile.release]
-lto = "thin"
+lto = "fat"
+codegen-units = 1
 strip = true
