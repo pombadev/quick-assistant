@@ -27,13 +27,13 @@ const QUIET_LINE: [u8; 4] = [119, 112, 127, 255];
 const MAIN_BUTTON: [u8; 4] = [242, 239, 245, 255];
 const MAIN_BUTTON_HOVER: [u8; 4] = [255, 255, 255, 255];
 const BRIGHT: Color = Color::rgb(242, 239, 245);
-const DIM: Color = Color::rgb(168, 161, 178);
+pub const DIM: Color = Color::rgb(168, 161, 178);
 const DARK: Color = Color::rgb(23, 20, 29);
-const WARNING: Color = Color::rgb(255, 200, 110);
+pub const WARNING: Color = Color::rgb(255, 200, 110);
 const OFF: Color = Color::rgb(127, 120, 136);
 const DARK_DIM: Color = Color::rgb(103, 98, 112);
 const REMOVED: Color = Color::rgb(255, 157, 145);
-const ADDED: Color = Color::rgb(143, 224, 168);
+pub const ADDED: Color = Color::rgb(143, 224, 168);
 pub const CARET: Color = Color::rgb(120, 215, 255);
 const SELECTED: Color = Color::rgb(66, 84, 122);
 
@@ -49,6 +49,14 @@ pub enum Press {
     NewChat,
     OpenTerminal,
     CloseTerminal,
+    Job(u64),
+    /// Leaves out one of the things that go along with the question.
+    Detach(usize),
+    /// Asks this right away.
+    Ready(&'static str),
+    AskToUndo,
+    Undo,
+    KeepChanges,
     Close,
 }
 
@@ -80,6 +88,15 @@ pub struct Opt {
     pub lit: bool,
 }
 
+/// Another job, on one line.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    pub number: u64,
+    pub label: String,
+    pub state: &'static str,
+    pub shade: Option<Color>,
+}
+
 impl Button {
     pub fn new(label: &str, press: Press) -> Self {
         Self { label: label.to_owned(), press, main: false, key: "", off: false, aside: false, warns: false }
@@ -88,6 +105,9 @@ impl Button {
 
 #[derive(Default, Clone, PartialEq)]
 pub struct Content {
+    pub jobs: Vec<Row>,
+    /// What goes along with the question that is being typed.
+    pub attached: Vec<String>,
     pub asked: String,
     pub headline: String,
     pub answer: String,
@@ -116,7 +136,7 @@ impl Area {
     }
 }
 
-struct Row {
+struct DetailRow {
     buffer: Buffer,
     top: f32,
     height: f32,
@@ -128,7 +148,7 @@ struct Row {
 struct Detail {
     lines: Vec<Line>,
     scale: f32,
-    rows: Vec<Row>,
+    rows: Vec<DetailRow>,
     full: f32,
     scroll: f32,
     seen_to_end: bool,
@@ -152,7 +172,10 @@ pub struct Card {
     answer: Option<(Area, Buffer, f32)>,
     code_box: Option<Area>,
     detail: Detail,
-    divider: Option<f32>,
+    dividers: Vec<f32>,
+    jobs: Vec<(Area, Row)>,
+    /// Each with the spot that leaves it out.
+    attached: Vec<(Area, Area)>,
     options: Vec<(Area, Opt)>,
     buttons: Vec<(Area, Buffer, Option<Buffer>, Button)>,
     field: Option<Area>,
@@ -179,7 +202,9 @@ impl Card {
             answer: None,
             code_box: None,
             detail: Detail::default(),
-            divider: None,
+            dividers: vec![],
+            jobs: vec![],
+            attached: vec![],
             options: vec![],
             buttons: vec![],
             field: None,
@@ -226,6 +251,28 @@ impl Card {
         self.blocks.clear();
         self.close = Area { x: WIDTH - 42.0, y: 12.0, w: 30.0, h: 30.0 };
 
+        self.dividers.clear();
+        self.jobs.clear();
+        for row in content.jobs {
+            // The first row makes room for the closing cross.
+            let right = if self.jobs.is_empty() { self.close.x - 4.0 } else { WIDTH - PADDING + 10.0 };
+            let area = Area { x: PADDING - 10.0, y, w: right - PADDING + 10.0, h: 30.0 };
+            self.add_text(vec![(row.state.into(), Look::Normal)], 14.0, 400, row.shade.unwrap_or(DIM), y + 5.5, 120.0);
+            let state = self.blocks.last_mut().map_or(0.0, |block| {
+                block.area.x = right - 10.0 - block.area.w;
+                block.area.x
+            });
+            self.add_line(&row.label, 15.0, DIM, (PADDING + 18.0, y + 5.0), state - PADDING - 34.0);
+            self.jobs.push((area, row));
+            y += 32.0;
+        }
+        let has_jobs = !self.jobs.is_empty();
+        if has_jobs {
+            y += 6.0;
+            self.dividers.push(y);
+            y += GAP + 2.0;
+        }
+
         if !content.asked.is_empty() {
             let asked = shorten(&content.asked, 130);
             let room = if content.step.is_empty() { inner - 24.0 } else { inner - 92.0 };
@@ -238,13 +285,14 @@ impl Card {
                 }
             }
         }
-        self.divider = None;
+        let mut under_earlier = None;
         for (question, answer) in content.earlier {
             let pieces = vec![(format!("{question} "), Look::Normal), (answer, Look::Strong)];
             y = self.add_text(pieces, 15.0, 400, DIM, y, inner) + 4.0;
-            self.divider = Some(y + 5.0);
+            under_earlier = Some(y + 5.0);
         }
-        if self.divider.is_some() {
+        if let Some(divider) = under_earlier {
+            self.dividers.push(divider);
             y += GAP + 5.0;
         }
         if !content.headline.is_empty() {
@@ -267,6 +315,8 @@ impl Card {
             }
             y += area.h + GAP;
             self.answer = Some((area, buffer, full));
+        } else {
+            self.scroll_to_top();
         }
 
         self.code_box = None;
@@ -359,7 +409,14 @@ impl Card {
         }
 
         self.field = None;
+        self.attached.clear();
         if content.typing {
+            for (at, label) in content.attached.iter().enumerate() {
+                let area = Area { x: PADDING, y, w: inner, h: 36.0 };
+                self.add_line(label, 15.0, DIM, (area.x + 14.0, y + 8.0), inner - 58.0);
+                self.attached.push((area, Area { x: area.x + area.w - 34.0, y: y + 3.0, w: 30.0, h: 30.0 }));
+                y += if at + 1 == content.attached.len() { 44.0 } else { 40.0 };
+            }
             let alone = y < PADDING;
             let across = if alone { inner - 26.0 } else { inner };
             let fonts = &mut self.writer.fonts;
@@ -399,7 +456,7 @@ impl Card {
                     Shade::Added => ADDED,
                 };
                 top += height;
-                Row { buffer, top: top - height, height, color }
+                DetailRow { buffer, top: top - height, height, color }
             });
             self.detail.rows = rows.collect();
             self.detail.full = top;
@@ -426,6 +483,24 @@ impl Card {
         self.code_box.is_some() && self.detail.full > TALLEST_DETAIL
     }
 
+    /// As much of the text as fits on one line.
+    fn add_line(&mut self, text: &str, size: f32, color: Color, (x, y): (f32, f32), width: f32) {
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let length = text.chars().count();
+        let mut fits = (width / size * 2.6) as usize;
+        loop {
+            let line = if length > fits { shorten(&text, fits) } else { text.clone() };
+            self.add_text(vec![(line, Look::Normal)], size, 400, color, y, WIDTH * 3.0);
+            let Some(block) = self.blocks.last_mut() else { return };
+            block.area.x = x;
+            if block.area.w <= width || fits < 4 {
+                return;
+            }
+            fits = fits.min(length) * 9 / 10;
+            self.blocks.pop();
+        }
+    }
+
     fn add_text(&mut self, pieces: Pieces, size: f32, weight: u16, color: Color, y: f32, width: f32) -> f32 {
         let buffer = self.writer.lay_out(&pieces, size * self.scale, weight, width * self.scale);
         let (w, h) = size_of(&buffer);
@@ -449,8 +524,22 @@ impl Card {
             }
             draw_scroll_bar(canvas, inside, area.x + area.w - 9.0, scroll, self.detail.full, s);
         }
-        if let Some(y) = self.divider {
+        for y in self.dividers.iter().copied() {
             fill_round(canvas, Area { x: PADDING, y, w: WIDTH - PADDING * 2.0, h: 1.0 }, 0.5, BUTTON, s);
+        }
+        for (area, row) in &self.jobs {
+            if self.mouse.is_some_and(|mouse| area.holds(mouse)) {
+                fill_round(canvas, *area, 10.0, BUTTON, s);
+            }
+            let dot = Area { x: PADDING, y: area.y + area.h / 2.0 - 4.0, w: 8.0, h: 8.0 };
+            fill_round(canvas, dot, 4.0, row.shade.map_or(QUIET_LINE, |shade| shade.as_rgba()), s);
+        }
+        for (area, away) in &self.attached {
+            fill_round(canvas, *area, 10.0, CODE_BOX, s);
+            if self.mouse.is_some_and(|mouse| away.holds(mouse)) {
+                fill_round(canvas, *away, 15.0, BUTTON, s);
+            }
+            draw_cross(canvas, *away, s);
         }
         for (area, option) in &self.options {
             let hovered = self.mouse.is_some_and(|mouse| area.holds(mouse));
@@ -527,8 +616,7 @@ impl Card {
 
     pub fn mouse_moved(&mut self, to: Option<(f32, f32)>) -> bool {
         let over = |mouse: Option<(f32, f32)>, card: &Self| {
-            let areas = card.buttons.iter().map(|b| b.0).chain(card.options.iter().map(|o| o.0));
-            mouse.and_then(|m| areas.chain([card.close]).position(|area| area.holds(m)))
+            mouse.and_then(|m| card.places_to_click().position(|area| area.holds(m)))
         };
         let changed = over(self.mouse, self) != over(to, self);
         self.mouse = to;
@@ -549,8 +637,13 @@ impl Card {
     }
 
     pub fn over_button(&self) -> bool {
-        let areas = self.buttons.iter().map(|b| b.0).chain(self.options.iter().map(|o| o.0));
-        self.mouse.is_some_and(|m| areas.chain([self.close]).any(|area| area.holds(m)))
+        self.mouse.is_some_and(|m| self.places_to_click().any(|area| area.holds(m)))
+    }
+
+    fn places_to_click(&self) -> impl Iterator<Item = Area> {
+        let rows = self.jobs.iter().map(|job| job.0).chain(self.attached.iter().map(|one| one.1));
+        let choices = self.buttons.iter().map(|b| b.0).chain(self.options.iter().map(|o| o.0));
+        rows.chain(choices).chain([self.close])
     }
 
     pub fn mouse_down(&mut self) -> Option<Press> {
@@ -562,6 +655,12 @@ impl Card {
             let (x, y) = self.in_field(area, mouse.0, mouse.1);
             self.input.action(&mut self.writer.fonts, Action::Click { x, y });
             self.selecting = true;
+        }
+        if let Some((_, row)) = self.jobs.iter().find(|(area, _)| area.holds(mouse)) {
+            return Some(Press::Job(row.number));
+        }
+        if let Some(at) = self.attached.iter().position(|(_, away)| away.holds(mouse)) {
+            return Some(Press::Detach(at));
         }
         if let Some(choice) = self.options.iter().position(|(area, _)| area.holds(mouse)) {
             return Some(Press::Pick(choice));
@@ -644,7 +743,7 @@ impl Detail {
     }
 }
 
-fn shorten(text: &str, most: usize) -> String {
+pub fn shorten(text: &str, most: usize) -> String {
     let text = text.trim();
     match text.char_indices().nth(most) {
         Some((end, _)) => format!("{}…", text[..end].trim_end()),
@@ -876,6 +975,7 @@ mod tests {
         let option = |label: &str, about: &str, mark, lit| Opt { label: label.into(), about: about.into(), mark, lit };
         let enter = |label: &str| Button { key: "Enter", main: true, ..Button::new(label, Press::Confirm) };
         let empty = Content { typing: true, ..Content::default() };
+        let row = |label: &str, state, shade| Row { number: 1, label: label.into(), state, shade };
         let cards = [
             Content { buttons: vec![Button::new("Open in terminal", Press::OpenTerminal), mode(Mode::AskMe)], ..empty.clone() },
             Content { headline: "Listening".into(), ..Content::default() },
@@ -944,6 +1044,36 @@ mod tests {
                     option("Lake", "Warmer, busier", Mark::Number(2), false),
                 ],
                 buttons: vec![Button::new("Back", Press::Back), Button { off: true, main: false, ..enter("Next") }],
+                ..empty.clone()
+            },
+            Content {
+                jobs: vec![
+                    row("Find a cheap flight to Delhi in March and compare the three best ones", "Working", Some(CARET)),
+                    row("Clean up my downloads", "Needs you", Some(WARNING)),
+                    row("What is a good name for a cat?", "Done", Some(ADDED)),
+                ],
+                attached: vec!["“The mitochondria is the powerhouse of the cell, and it makes most of the energy that a cell needs to live.”".into(), "holiday (folder)".into()],
+                buttons: vec![Button::new("Explain", Press::Undo), Button::new("Fix writing", Press::Undo), Button::new("Translate", Press::Undo), mode(Mode::AskMe)],
+                ..empty.clone()
+            },
+            Content {
+                headline: "Done".into(),
+                options: vec![
+                    option("Find a cheap flight to Delhi", "The cheapest is IndiGo on 4 March, for 210 dollars.", Mark::Dot, false),
+                    option("Clean up my downloads", "I moved 14 files to the bin.", Mark::Dot, false),
+                ],
+                ..Content::default()
+            },
+            Content {
+                headline: "Undo these changes?".into(),
+                detail: vec![
+                    Line::new("  ~/notes/todo.md goes back to how it was", Shade::Plain),
+                    Line::new("+ ~/Downloads/old and 12 things in it comes back", Shade::Added),
+                    Line::new("- ~/notes/new.md goes away", Shade::Removed),
+                ],
+                note: "Commands ran as well. I kept only the files they named, so something else may stay changed.".into(),
+                buttons: vec![Button { main: true, ..Button::new("Undo", Press::Undo) }, Button::new("Cancel", Press::KeepChanges)],
+                wants_yes: true,
                 ..empty
             },
             Content {
@@ -955,7 +1085,7 @@ mod tests {
         ];
         let scale = 1.5;
         let width = (WIDTH * scale) as u32 + 24;
-        let mut sheet = Pixmap::new(width * 3 + 24, 2300).unwrap();
+        let mut sheet = Pixmap::new(width * 3 + 24, 3000).unwrap();
         sheet.fill(tiny_skia::Color::from_rgba8(135, 145, 166, 255));
         let mut bottoms = [24; 3];
         for (i, content) in cards.into_iter().enumerate() {

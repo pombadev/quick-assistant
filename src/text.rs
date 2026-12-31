@@ -168,6 +168,12 @@ fn blend(under: [u8; 4], ink: [u8; 4], alpha: u8) -> [u8; 4] {
     [mix(0), mix(1), mix(2), mix(3)]
 }
 
+/// The first line without the marks for bold and the like.
+pub fn first_line(text: &str) -> String {
+    let line = text.trim().lines().next().unwrap_or_default().to_owned();
+    read_marks(&line).into_iter().map(|(words, _)| words).collect()
+}
+
 pub fn read_marks(markdown: &str) -> Pieces {
     let mut pieces = Pieces::new();
     let mut in_code = false;

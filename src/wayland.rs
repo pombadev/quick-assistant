@@ -126,6 +126,9 @@ impl SeatHandler for App {
             self.keyboard = self.seats.get_keyboard_with_repeat(qh, &seat, None, handle, repeat).ok();
         }
         if capability == Capability::Pointer && self.pointer.is_none() {
+            if let Some(drops) = &mut self.drops {
+                drops.listen(&seat, qh);
+            }
             self.pointer = self.seats.get_pointer(qh, &seat).ok();
             let (shapes, pointer) = (self.shapes.as_ref(), self.pointer.as_ref());
             self.shape = shapes.zip(pointer).map(|(shapes, pointer)| shapes.get_shape_device(pointer, qh));
@@ -223,6 +226,9 @@ impl App {
             return self.key_for_terminal(event, false);
         }
         self.card_changed = true;
+        if event.keysym == Keysym::Escape && self.undoing.take().is_some() {
+            return;
+        }
         if self.key_for_modes(event) {
             return;
         }
@@ -318,7 +324,7 @@ impl App {
                 text
             }
             Some(text) => text,
-            None => self.answer.clone(),
+            None => self.job.answer.clone(),
         };
         if !text.is_empty() {
             std::thread::spawn(move || voice::copy(&text));

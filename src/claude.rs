@@ -277,7 +277,7 @@ fn question(message: &Value) -> Question {
         }
         _ => question.detail = plain_lines(&serde_json::to_string_pretty(&input).unwrap_or_default()),
     }
-    question.input = input;
+    (question.tool, question.input) = (tool, input);
     question
 }
 

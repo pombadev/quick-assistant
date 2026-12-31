@@ -14,6 +14,7 @@ const BETWEEN_WORDS: &str = "\0";
 #[derive(Debug, Clone, PartialEq)]
 pub enum Order {
     Type,
+    Selected,
     Talk,
     TalkEnd,
     Hide,
@@ -27,6 +28,7 @@ impl Order {
     pub fn read(words: &[&str]) -> Option<Self> {
         Some(match words {
             ["type"] => Self::Type,
+            ["selected"] => Self::Selected,
             ["talk"] => Self::Talk,
             ["talk-end"] => Self::TalkEnd,
             ["hide"] => Self::Hide,

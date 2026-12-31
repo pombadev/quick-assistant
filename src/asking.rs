@@ -15,6 +15,7 @@ const FINAL_WORDS: [&str; 20] = [
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Question {
     pub id: String,
+    pub tool: String,
     pub input: Value,
     pub title: String,
     pub detail: Vec<Line>,
@@ -170,6 +171,11 @@ impl Asking {
 
     pub fn ask(&self) -> Option<&Ask> {
         self.question.asks.get(self.at)
+    }
+
+    /// It just came into view.
+    pub fn is_shown_now(&mut self) {
+        self.since = Instant::now();
     }
 
     pub fn too_soon_to_click(&self) -> bool {

@@ -215,6 +215,12 @@ pub fn clipboard_text() -> Option<String> {
     output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
+/// What is selected in any app right now, without having been copied.
+pub fn selected_text() -> Option<String> {
+    let output = Command::new("wl-paste").args(["--primary", "--no-newline", "--type", "text"]).output().ok()?;
+    output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
 pub fn copy(text: &str) {
     if let Ok(mut child) = Command::new("wl-copy").stdin(Stdio::piped()).spawn() {
         if let Some(mut stdin) = child.stdin.take() {
