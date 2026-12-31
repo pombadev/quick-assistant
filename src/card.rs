@@ -65,6 +65,8 @@ pub enum Press {
     KeepChanges,
     Close,
     Fold,
+    /// The next question at the first start.
+    Next,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -130,7 +132,14 @@ pub struct Content {
     pub options: Vec<Opt>,
     pub buttons: Vec<Button>,
     pub beside_buttons: String,
+    /// At the right end of the buttons.
+    pub count: String,
     pub typing: bool,
+    /// The field is above the choices and the buttons, with these words under it.
+    pub field_first: bool,
+    pub below_field: String,
+    /// Shown while nothing is typed, instead of the usual words.
+    pub hint: &'static str,
     pub wants_yes: bool,
 }
 
@@ -382,6 +391,15 @@ impl Card {
             y = self.add_text(vec![(content.note.clone(), Look::Normal)], 15.0, 400, DIM, y - 2.0, inner) + GAP;
         }
 
+        self.field = None;
+        self.attached.clear();
+        if content.typing && content.field_first {
+            y = self.lay_out_field(&content.attached, y, beside_controls);
+            if !content.below_field.is_empty() {
+                y = self.add_text(read_marks(&content.below_field), 15.0, 400, DIM, y - 3.0, inner) + GAP;
+            }
+        }
+
         self.options.clear();
         for option in content.options {
             let top = y;
@@ -449,40 +467,50 @@ impl Card {
                     block.area.x = x + 4.0;
                 }
             }
+            if !content.count.is_empty() {
+                self.add_text(vec![(content.count.clone(), Look::Normal)], 14.5, 400, DIM, y + 10.0, inner);
+                if let Some(block) = self.blocks.last_mut() {
+                    block.area.x = WIDTH - PADDING - block.area.w;
+                }
+            }
             y += 40.0 + GAP;
         }
 
-        self.field = None;
-        self.attached.clear();
-        if content.typing {
-            for (at, label) in content.attached.iter().enumerate() {
-                let area = Area { x: PADDING, y, w: inner, h: 36.0 };
-                self.add_line(label, 15.0, DIM, (area.x + 14.0, y + 8.0), inner - 58.0);
-                self.attached.push((area, Area { x: area.x + area.w - 34.0, y: y + 3.0, w: 30.0, h: 30.0 }));
-                y += if at + 1 == content.attached.len() { 44.0 } else { 40.0 };
-            }
-            let alone = y < PADDING;
-            let across = if alone { beside_controls - 4.0 } else { inner };
-            let fonts = &mut self.writer.fonts;
-            let tall = self.input.with_buffer_mut(|buffer| {
-                buffer.set_metrics(Metrics::new(16.0 * s, (23.0 * s).round()));
-                buffer.set_wrap(Wrap::WordOrGlyph);
-                buffer.set_size(Some((across - 28.0) * s), None);
-                buffer.shape_until_scroll(fonts, false);
-                (size_of(buffer).1 / s).clamp(23.0, TALLEST_INPUT)
-            });
-            let (width, height) = ((across - 28.0) * s, tall * s);
-            self.input.with_buffer_mut(|buffer| buffer.set_size(Some(width), Some(height + 1.0)));
-            self.input.shape_as_needed(fonts, false);
-            let area = Area { x: PADDING, y, w: across, h: tall + 22.0 };
-            if alone {
-                self.move_controls(area.y + (area.h - self.close.h) / 2.0);
-            }
-            y += area.h + GAP;
-            self.field = Some(area);
+        if content.typing && !content.field_first {
+            y = self.lay_out_field(&content.attached, y, beside_controls);
         }
         self.height = y - GAP + PADDING - 4.0;
         self.height.ceil() as u32
+    }
+
+    /// The field to type in, below what goes along with the question.
+    fn lay_out_field(&mut self, attached: &[String], mut y: f32, beside_controls: f32) -> f32 {
+        let (s, inner) = (self.scale, WIDTH - PADDING * 2.0);
+        for (at, label) in attached.iter().enumerate() {
+            let area = Area { x: PADDING, y, w: inner, h: 36.0 };
+            self.add_line(label, 15.0, DIM, (area.x + 14.0, y + 8.0), inner - 58.0);
+            self.attached.push((area, Area { x: area.x + area.w - 34.0, y: y + 3.0, w: 30.0, h: 30.0 }));
+            y += if at + 1 == attached.len() { 44.0 } else { 40.0 };
+        }
+        let alone = y < PADDING;
+        let across = if alone { beside_controls - 4.0 } else { inner };
+        let fonts = &mut self.writer.fonts;
+        let tall = self.input.with_buffer_mut(|buffer| {
+            buffer.set_metrics(Metrics::new(16.0 * s, (23.0 * s).round()));
+            buffer.set_wrap(Wrap::WordOrGlyph);
+            buffer.set_size(Some((across - 28.0) * s), None);
+            buffer.shape_until_scroll(fonts, false);
+            (size_of(buffer).1 / s).clamp(23.0, TALLEST_INPUT)
+        });
+        let (width, height) = ((across - 28.0) * s, tall * s);
+        self.input.with_buffer_mut(|buffer| buffer.set_size(Some(width), Some(height + 1.0)));
+        self.input.shape_as_needed(fonts, false);
+        let area = Area { x: PADDING, y, w: across, h: tall + 22.0 };
+        if alone {
+            self.move_controls(area.y + (area.h - self.close.h) / 2.0);
+        }
+        self.field = Some(area);
+        y + area.h + GAP
     }
 
     fn move_controls(&mut self, y: f32) {
@@ -725,6 +753,7 @@ impl Card {
             let asking = self.content.buttons.iter().any(|button| button.press == Press::No);
             let in_terminal = self.content.buttons.iter().any(|button| button.press == Press::CloseTerminal);
             let hint = match (asking, self.content.answer.is_empty()) {
+                _ if !self.content.hint.is_empty() => self.content.hint,
                 _ if in_terminal => "Type here, or click the terminal",
                 _ if self.content.wants_yes => "Type yes or no, or tell me what to do instead",
                 _ if !self.content.options.is_empty() => "Or type your own answer",
@@ -996,6 +1025,7 @@ mod tests {
     use super::*;
     use crate::changes::{compare, plain_lines};
     use crate::mode::Mode;
+    use crate::welcome::{Step, tests::at};
     use tiny_skia::{Pixmap, PixmapPaint};
 
     fn card_with(content: Content) -> Card {
@@ -1286,12 +1316,14 @@ mod tests {
                 ..Content::default()
             },
         ];
+        let steps = [Step::Assistant, Step::Owner, Step::Listening, Step::Mode, Step::Done];
+        let cards = cards.into_iter().chain(steps.map(|step| at(step).content("Assistant")));
         let scale = 1.5;
         let width = (WIDTH * scale) as u32 + 24;
-        let mut sheet = Pixmap::new(width * 3 + 24, 3000).unwrap();
+        let mut sheet = Pixmap::new(width * 3 + 24, 4200).unwrap();
         sheet.fill(tiny_skia::Color::from_rgba8(135, 145, 166, 255));
         let mut bottoms = [24; 3];
-        for (i, content) in cards.into_iter().enumerate() {
+        for (i, content) in cards.enumerate() {
             let mut card = Card::new();
             card.content = Content { can_fold: content.headline != "Done", ..content };
             card.has_keyboard = true;

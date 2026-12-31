@@ -16,9 +16,13 @@ const INK: [u8; 4] = [21, 23, 28, 255];
 const SHELL: [u8; 4] = [246, 243, 251, 255];
 const SHADE: [u8; 4] = [207, 200, 230, 255];
 const LINE: f32 = 3.0;
+/// Where the middle of the head is, counted from the hole. The body folds up into it.
+const HEAD: f32 = -232.0;
+/// A body this small is fully behind the head.
+const TOO_SMALL_TO_SEE: f32 = 0.05;
 
 /// The middle of the face inside the robot's own window, when it stands up straight.
-pub const FACE: (f32, f32) = (HOLE.0, HOLE.1 - 232.0);
+pub const FACE: (f32, f32) = (HOLE.0, HOLE.1 + HEAD);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Mood {
@@ -49,7 +53,11 @@ pub struct Robot {
     pub mouse: Option<(f32, f32)>,
     /// False sends the robot down into the hole.
     pub up: bool,
+    /// Folds the body and the hands up into the head.
+    pub head_only: bool,
     time: f32,
+    /// 1 has its whole body, 0 is only a head.
+    body: f32,
     rise: f32,
     hole: f32,
     mouth: f32,
@@ -69,7 +77,7 @@ struct Ready {
 }
 
 struct Bodies {
-    made_for: (f32, bool),
+    made_for: (f32, bool, f32),
     torso: Rc<Outline>,
     shade: Rc<Outline>,
 }
@@ -93,7 +101,9 @@ impl Robot {
             voice: 0.0,
             mouse: None,
             up: true,
+            head_only: false,
             time: 0.0,
+            body: 1.0,
             rise: 0.0,
             hole: 0.0,
             mouth: 0.0,
@@ -108,7 +118,8 @@ impl Robot {
     /// Starts over from down in the hole.
     pub fn come_back(&mut self) {
         let ready = std::mem::replace(&mut self.ready, Ready::nothing());
-        *self = Self::with(ready);
+        let head_only = self.head_only;
+        *self = Self { head_only, body: if head_only { 0.0 } else { 1.0 }, ..Self::with(ready) };
     }
 
     pub fn is_hidden(&self) -> bool {
@@ -116,7 +127,11 @@ impl Robot {
     }
 
     fn dipping(&self) -> bool {
-        self.mood == Mood::Working && !self.pointing
+        self.mood == Mood::Working && !self.pointing && !self.head_only
+    }
+
+    fn body_size(&self) -> f32 {
+        self.body * self.body * (3.0 - 2.0 * self.body)
     }
 
     fn sink(&self) -> f32 {
@@ -147,6 +162,8 @@ impl Robot {
         if self.hole > 0.6 || rise_goal <= self.rise {
             self.rise += (rise_goal - self.rise).clamp(-dt * 2.7, dt * 2.4);
         }
+        let body_goal = if self.head_only && !self.pointing { 0.0 } else { 1.0 };
+        self.body += (body_goal - self.body).clamp(-dt * 4.2, dt * 4.2);
         self.mouth += (self.voice - self.mouth) * settle(20.0, dt);
 
         let mouse = self.mouse.filter(|_| !self.pointing);
@@ -183,7 +200,7 @@ impl Robot {
     pub fn draw(&mut self, canvas: &mut PixmapMut, scale: f32) {
         self.prepare(canvas, scale);
         let (Some(bodies), Some(hole)) = (&self.ready.bodies, &self.ready.hole) else { return };
-        let mut parts = Parts { scale, side: if self.facing_right { -1.0 } else { 1.0 }, sink: self.sink(), steps: vec![] };
+        let mut parts = Parts { scale, side: if self.facing_right { -1.0 } else { 1.0 }, sink: self.sink(), size: 1.0, steps: vec![] };
         let is_open = self.hole > 0.01;
         if is_open {
             parts.steps.push(Step::Picture(&hole.back));
@@ -210,10 +227,12 @@ impl Robot {
     }
 
     fn prepare(&mut self, canvas: &PixmapMut, scale: f32) {
-        let made_for = (scale, self.facing_right);
+        let size = self.body_size();
+        let made_for = (scale, self.facing_right, size);
         if self.ready.bodies.as_ref().is_none_or(|bodies| bodies.made_for != made_for) {
             let side = if self.facing_right { -1.0 } else { 1.0 };
-            let place = Transform::from_row(side * scale, 0.0, 0.0, scale, HOLE.0 * scale, 0.0);
+            let place = Transform::from_row(side * scale, 0.0, 0.0, scale, HOLE.0 * scale, 0.0)
+                .pre_concat(Transform::from_row(size, 0.0, 0.0, size, 0.0, HEAD * (1.0 - size)));
             let edge = |path: Option<Path>| {
                 let path = path.and_then(|path| path.transform(place)).expect("the body has a fixed, valid shape");
                 Rc::new(Outline::new(&path, LINE * scale + 1.5))
@@ -265,26 +284,45 @@ impl Robot {
         };
         let (gaze, watching) = (self.gaze, self.watching);
         let tilt = tilt + gaze.0 * 0.07 * watching;
-        let head = (gaze.0 * 4.0 * watching, -232.0 + hover + gaze.1 * 4.0 * watching);
+        let head = (gaze.0 * 4.0 * watching, HEAD + hover + gaze.1 * 4.0 * watching);
 
-        self.add_jet(parts);
-        if self.pointing {
-            self.add_dust(parts);
-        }
+        let size = self.body_size();
+        let has_body = size > TOO_SMALL_TO_SEE;
+        let is_whole = size >= 1.0;
+        let add_hands = |parts: &mut Parts| {
+            if !self.dipping() {
+                parts.add_hand(self.waving_hand, 1.0, self.pointing, true);
+                parts.add_hand(self.resting_hand, -1.0, false, true);
+            }
+        };
         let skull = Form::Oval(66.0, 48.0);
-        parts.add_outline(&bodies.torso, hover, LINE, INK);
+        if has_body {
+            parts.size = size;
+            self.add_jet(parts);
+            if self.pointing {
+                self.add_dust(parts);
+            }
+            parts.add_outline(&bodies.torso, hover, LINE, INK);
+            parts.size = 1.0;
+        }
         parts.add(skull.clone(), head, tilt, &[(LINE, INK)], true);
-        parts.add_outline(&bodies.torso, hover, 0.0, SHELL);
+        if has_body {
+            parts.size = size;
+            parts.add_outline(&bodies.torso, hover, 0.0, SHELL);
+            parts.add_outline(&bodies.shade, hover, 0.0, SHADE);
+            parts.add_window(Form::Oval(17.0, 17.0), (-6.0, -134.0 + hover), 0.0, 0.0);
+            if !is_whole {
+                add_hands(parts);
+            }
+            parts.size = 1.0;
+        }
         parts.add(skull, head, tilt, &[(0.0, SHELL)], true);
-        parts.add_outline(&bodies.shade, hover, 0.0, SHADE);
-        if !self.dipping() {
-            parts.add_hand(self.waving_hand, 1.0, self.pointing, true);
-            parts.add_hand(self.resting_hand, -1.0, false, true);
+        if is_whole {
+            add_hands(parts);
         }
 
         let turned = toward((-7.0, 2.0), (gaze.0 * 11.0, 2.0 + gaze.1 * 7.0), watching);
         parts.add_window(Form::Oval(50.0, 33.0), (head.0 + turned.0, head.1 + turned.1), tilt, 0.4);
-        parts.add_window(Form::Oval(17.0, 17.0), (-6.0, -134.0 + hover), 0.0, 0.0);
 
         let eyes = toward((-9.0, 0.0), (gaze.0 * 23.0, gaze.1 * 15.0 - 2.0), watching);
         self.add_face(parts, (head.0 + eyes.0, head.1 + eyes.1), tilt);
@@ -341,19 +379,23 @@ struct Parts<'a> {
     /// -1 when the robot is mirrored.
     side: f32,
     sink: f32,
+    /// Smaller than 1 while the body folds up into the head.
+    size: f32,
     steps: Vec<Step<'a>>,
 }
 
 impl Parts<'_> {
     fn placed(&self, form: Form, (x, y): (f32, f32), turned: f32) -> Placed {
-        let k = self.scale;
+        let k = self.scale * self.size;
+        // An outline has its size and place in it already.
+        let y = if matches!(form, Form::Outline(_)) { y } else { HEAD + (y - HEAD) * self.size };
         let form = match form {
             Form::Oval(w, h) => Form::Oval(w * k, h * k),
             Form::FlatOval(w, h) => Form::FlatOval(w * k, h * k),
             Form::Rounded(w, h, corner) => Form::Rounded(w * k, h * k, corner * k),
             Form::Outline(edge) => Form::Outline(edge),
         };
-        Placed::new(form, ((HOLE.0 + self.side * x) * k, (HOLE.1 + self.sink + y) * k), self.side * turned)
+        Placed::new(form, ((HOLE.0 + self.side * x * self.size) * self.scale, (HOLE.1 + self.sink + y) * self.scale), self.side * turned)
     }
 
     fn layers(&self, layers: &[(f32, [u8; 4])]) -> Vec<shapes::Layer> {
@@ -566,6 +608,58 @@ mod tests {
         robot.mood = Mood::Working;
         run(&mut robot, 4.0);
         assert!((0.4..0.6).contains(&robot.rise));
+    }
+
+    #[test]
+    fn folds_up_into_its_head_and_grows_back() {
+        let picture_of = |robot: &mut Robot| {
+            let mut picture = Pixmap::new(WIDTH as u32, HEIGHT as u32).unwrap();
+            robot.draw(&mut picture.as_mut(), 1.0);
+            picture
+        };
+        let has_body = |picture: &Pixmap| picture.pixels()[(WIDTH as usize) * 150..].iter().any(|p| p.alpha() > 0);
+        for mood in [Mood::Ready, Mood::Working, Mood::Talking] {
+            let mut robot = Robot::new();
+            robot.mood = mood;
+            run(&mut robot, 3.0);
+            assert!(has_body(&picture_of(&mut robot)));
+            robot.head_only = true;
+            run(&mut robot, 1.5);
+            let head = picture_of(&mut robot);
+            assert!(!has_body(&head), "{mood:?} leaves something under the head");
+            assert!(head.pixel(FACE.0 as u32, FACE.1 as u32).unwrap().alpha() == 255);
+            robot.come_back();
+            run(&mut robot, 3.0);
+            assert!(!has_body(&picture_of(&mut robot)), "it stays a head on another screen");
+            robot.head_only = false;
+            run(&mut robot, 1.5);
+            assert!(has_body(&picture_of(&mut robot)));
+        }
+    }
+
+    /// Writes the body folding up into the head, step by step:
+    /// `ROBOT_FOLDS=/some/file.png cargo test --release draws_the_folding`
+    #[test]
+    fn draws_the_folding() {
+        let (w, h) = (WIDTH as u32, HEIGHT as u32);
+        let mut sheet = Pixmap::new(w * 8, h * 2).unwrap();
+        sheet.fill(Color::from_rgba8(135, 145, 166, 255));
+        for (row, mood) in [Mood::Ready, Mood::Working].into_iter().enumerate() {
+            let mut robot = Robot::new();
+            robot.mood = mood;
+            run(&mut robot, 3.0);
+            for column in 0..8 {
+                let mut one = Pixmap::new(w, h).unwrap();
+                robot.draw(&mut one.as_mut(), 1.0);
+                let spot = ((w * column) as i32, (h * row as u32) as i32);
+                sheet.as_mut().draw_pixmap(spot.0, spot.1, one.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+                robot.head_only = true;
+                run(&mut robot, if column < 6 { 0.05 } else { 1.0 });
+            }
+        }
+        if let Ok(path) = std::env::var("ROBOT_FOLDS") {
+            sheet.save_png(path).unwrap();
+        }
     }
 
     /// Writes one picture per mood so the look can be checked by eye:

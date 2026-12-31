@@ -34,6 +34,7 @@ pub enum Choice {
     Ask,
     Mode(Mode),
     AlwaysListen,
+    SetUp,
 }
 
 /// What the menu shows as chosen.
@@ -41,7 +42,7 @@ pub enum Choice {
 pub struct Settings {
     pub mode: Mode,
     pub always_listens: bool,
-    /// None if there is no wake phrase to listen for.
+    /// "Hey Assistant". None if this computer cannot listen for it.
     pub phrase: Option<String>,
 }
 
@@ -117,6 +118,8 @@ fn menu(settings: &Settings) -> Vec<Entry> {
             mark: Some(("checkmark", settings.always_listens)),
         });
     }
+    entries.push(line());
+    entries.push(Entry { label: "Names and setup".into(), choice: Some(Choice::SetUp), ..line() });
     entries
 }
 

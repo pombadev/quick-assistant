@@ -21,7 +21,8 @@ These are needed only for some things:
 | Program | Needed for |
 |---|---|
 | [voxtype](https://github.com/peteonrails/voxtype) and `pw-record` (PipeWire) | talking to it |
-| `espeak-ng` and `pw-play` (PipeWire) | reading answers aloud |
+| `espeak-ng` | reading answers aloud, listening for its name |
+| `pw-play` (PipeWire) | reading answers aloud |
 | `grim` | looking at the screen |
 | `wl-clipboard` | copy and paste, asking about selected text |
 | `wtype` | typing in other apps |
@@ -39,9 +40,12 @@ If a speech server answers at `127.0.0.1:8423/synthesize`, its voice is used ins
     cd quick-assistant
     ./setup
 
-This builds the program, puts it in `~/.local/bin`, starts it in the background now and at every login,
+This downloads a ready-built library for listening (25 MB, checked before it is used), builds the program, puts it in `~/.local/bin`, starts it in the background now and at every login,
 and adds it to the app menu. On niri it also adds the shortcuts below, with one line at the end of
 `config.kdl`. To update, run `git pull` and then `./setup` again.
+
+At the first start it asks four things: its name, your name, whether to always listen, and when to ask for
+permission.
 
 ## Use
 
@@ -60,17 +64,20 @@ The niri shortcuts need niri 25.11 or newer. On other desktops, set your own sho
 It asks before it does anything that needs your permission. Change that with the **Mode** button, or by
 right-clicking the robot in the top bar.
 
-**Hey Jarvis.** With "Always listen" on, saying "Hey Jarvis" works like tapping Super+S, and you can go on
-talking without a pause. Turn it on or off by right-clicking the robot in the top bar, or with
-`quick-assistant wake on` and `wake off`. It is off at first, and stays as you set it. While it is on, the
-microphone is open all the time. What it hears is looked at on this computer and thrown away; only what you say
-after the phrase is turned into text, also on this computer, and sent to Claude. Anyone near the microphone can
-use it, and it can sometimes wake by mistake.
+**Calling it by its name.** With "Always listen" on, saying "Hey Assistant" or "Okay Assistant" works like
+tapping Super+S, and you can go on talking without a pause. It asks for its name at the first start, and any name
+that can be said works. Longer names are heard better than short ones, and a quiet room is better than one where
+others talk.
 
-The phrase comes from the file in `~/.local/share/quick-assistant/wake`. To use another one, train a model with
-[LiveKit WakeWord](https://github.com/livekit/livekit-wakeword) and put it there instead.
+Turn it on or off by right-clicking the robot in the top bar, or with `quick-assistant wake on` and `wake off`.
+While it is on, the microphone is open all the time. When it notices something like its name, the last two seconds
+are turned into text on this computer to check for "hey" or "okay". Only what you say after that is sent to
+Claude, everything else is thrown away. Anyone near the microphone can use it, and it can sometimes wake by mistake.
 
-The dash next to the closing cross puts the box into the robot's head, and only the robot stays. Click the robot
+To change the names, always listening or the mode later, right-click the robot in the top bar and choose
+"Names and setup". They are kept in `~/.config/quick-assistant/settings.json`.
+
+The dash next to the closing cross puts the box into the robot's head, and only the head stays. Click the head
 to get the box back. It comes out by itself when Claude has a question or is done.
 
 The box shows the whole chat: scroll up, or press Page Up, for earlier messages. After 30 minutes without use

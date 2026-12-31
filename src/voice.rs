@@ -1,4 +1,4 @@
-use crate::{Event, ears};
+use crate::{Event, ears, name};
 use serde_json::json;
 use smithay_client_toolkit::reexports::calloop::channel::Sender;
 use std::io::{Read, Write};
@@ -14,41 +14,43 @@ const VOICE: &str = "bm_george";
 /// The voice server holds back while the processor is hot, so a slow answer means: use the plain voice.
 const VOICE_PATIENCE: Duration = Duration::from_secs(5);
 const LOUDNESS_STEP: f32 = 0.04;
+const JUST_THE_CALL: usize = ears::RATE * 13 / 10;
 
-/// The words in a recording, without the wake phrase they may start with.
+/// The words in a recording. If the assistant was called by this name, only those after it.
 pub fn words_in(sound: &[i16], woken_by: Option<&str>, folder: &Path) -> Result<Option<String>, String> {
-    let file = folder.join("heard.wav");
-    let _ = std::fs::create_dir_all(folder);
-    std::fs::write(&file, wav(sound)).map_err(|e| format!("I could not keep the recording: {e}"))?;
-    let done = Command::new("voxtype").arg("transcribe").arg(&file).stdin(Stdio::null()).output();
-    let _ = std::fs::remove_file(&file);
+    let words = all_words_in(sound, &folder.join("heard.wav"))?;
+    let words = woken_by.and_then(|name| name::after_call(&words, name)).unwrap_or(&words);
+    Ok(words.chars().any(char::is_alphanumeric).then(|| words.to_owned()))
+}
+
+/// Whether somebody calls the assistant in this recording: "Hey" or "Okay", and its name.
+pub fn is_call(sound: &[i16], name: &str, folder: &Path) -> Result<bool, String> {
+    let file = folder.join("called.wav");
+    // While others talk, the words come out clearer without most of what they said before.
+    for sound in [sound, &sound[sound.len().saturating_sub(JUST_THE_CALL)..]] {
+        if name::after_call(&all_words_in(sound, &file)?, name).is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn all_words_in(sound: &[i16], file: &Path) -> Result<String, String> {
+    let _ = std::fs::create_dir_all(file.parent().unwrap_or(file));
+    std::fs::write(file, wav(sound)).map_err(|e| format!("I could not keep the recording: {e}"))?;
+    let done = Command::new("voxtype").arg("transcribe").arg(file).stdin(Stdio::null()).output();
+    let _ = std::fs::remove_file(file);
     let done = done.map_err(|e| format!("I could not start voxtype: {e}"))?;
     if !done.status.success() {
         return Err("voxtype could not turn that into words.".into());
     }
-    let told = String::from_utf8_lossy(&done.stdout);
-    let words = after_progress(&told);
-    let words = woken_by.map_or(words.trim(), |phrase| without_phrase(words.trim(), phrase));
-    Ok(words.chars().any(char::is_alphanumeric).then(|| words.to_owned()))
+    Ok(after_progress(&String::from_utf8_lossy(&done.stdout)).trim().to_owned())
 }
 
 /// voxtype first tells what it is doing, then leaves a line empty.
 fn after_progress(told: &str) -> &str {
     let is_progress = told.starts_with("Loading audio file");
     if is_progress { told.split_once("\n\n").map_or("", |(_, words)| words) } else { told }
-}
-
-/// What comes after the wake phrase. It is looked for by its last word and only near the start.
-fn without_phrase<'a>(words: &'a str, phrase: &str) -> &'a str {
-    let name = phrase.split(' ').next_back().unwrap_or_default().to_lowercase();
-    let mut at = 0;
-    for word in words.split_inclusive(' ').take(6) {
-        at += word.len();
-        if word.to_lowercase().trim_matches(|c: char| !c.is_alphanumeric()) == name {
-            return words[at..].trim_start_matches(|c: char| !c.is_alphanumeric());
-        }
-    }
-    words
 }
 
 fn wav(sound: &[i16]) -> Vec<u8> {
@@ -262,16 +264,6 @@ pub fn copy(text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn leaves_out_the_wake_phrase() {
-        let rest = |words| without_phrase(words, "Hey Jarvis");
-        assert_eq!(rest("Hey Jarvis, what time is it?"), "what time is it?");
-        assert_eq!(rest("So, hey JARVIS. Stop."), "Stop.");
-        assert_eq!(rest("Hey Jarvis."), "");
-        assert_eq!(rest("What time is it?"), "What time is it?");
-        assert_eq!(rest("Tell me all there is to know about Jarvis"), "Tell me all there is to know about Jarvis");
-    }
 
     #[test]
     fn leaves_out_what_voxtype_says_about_itself() {

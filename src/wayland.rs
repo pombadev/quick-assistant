@@ -240,6 +240,9 @@ impl App {
         if self.key_for_modes(event) {
             return;
         }
+        if self.key_for_welcome(event) {
+            return;
+        }
         let number = self.take_typed_number();
         let reading = self.card.has_more_detail() && self.card.is_empty();
         match event.keysym {
@@ -315,6 +318,27 @@ impl App {
             Keysym::Down => self.lit_mode = Some((lit + 1).min(Mode::ALL.len() - 1)),
             key if is_enter(key) => self.use_mode(Mode::ALL[lit]),
             _ => {}
+        }
+        true
+    }
+
+    /// Typing a name goes on as usual.
+    fn key_for_welcome(&mut self, event: &KeyEvent) -> bool {
+        let ctrl = self.modifiers.ctrl;
+        let Some(welcome) = self.welcome() else { return false };
+        let number = event.utf8.as_deref().and_then(|text| text.parse::<usize>().ok());
+        match event.keysym {
+            Keysym::Escape => return false,
+            key if is_enter(key) => self.go_on_in_welcome(),
+            Keysym::n if ctrl => {}
+            _ if welcome.field().is_some() => return false,
+            Keysym::Up if welcome.has_choices() => welcome.move_light(-1),
+            Keysym::Down if welcome.has_choices() => welcome.move_light(1),
+            _ => {
+                if let Some(choice) = number.and_then(|number| number.checked_sub(1)) {
+                    welcome.pick(choice);
+                }
+            }
         }
         true
     }

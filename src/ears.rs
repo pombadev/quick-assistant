@@ -1,32 +1,35 @@
-//! Listens to the microphone: for the wake phrase, and to what the user says until they stop.
+//! Listens to the microphone: for somebody calling the assistant, and to what the user says until they stop.
 //! The microphone is open only while there is something to listen for, and what is heard stays on this computer.
-use crate::{Event, voice};
+use crate::{Event, name, voice};
 use earshot::Detector;
-use livekit_wakeword::WakeWordModel;
+use sherpa_onnx::{KeywordSpotter, KeywordSpotterConfig, OnlineStream};
 use smithay_client_toolkit::reexports::calloop::channel::Sender;
 use std::collections::VecDeque;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 pub const RATE: usize = 16_000;
-/// The pieces of sound the wake phrase is looked for in.
+/// The pieces of sound the name is looked for in.
 const PIECE: usize = 1280;
 /// The pieces of sound that are either speech or not.
 const FRAME: usize = 256;
 const FRAME_SECONDS: f32 = FRAME as f32 / RATE as f32;
 
-const SURE_OF_WAKE_PHRASE: f32 = 0.5;
+/// Noticing the name too often does no harm, because the words are checked before it wakes.
+const NAME_SCORE: f32 = 5.0;
+const SURE_OF_NAME: f32 = 0.03;
 const SURE_OF_SPEECH: f32 = 0.5;
-/// Enough to start looking for the wake phrase, which is far more work than telling speech from silence.
+/// Enough to start looking for the name, which is far more work than telling speech from silence.
 const MAYBE_SPEECH: f32 = 0.1;
 const KEPT_BEFORE_SPEECH: usize = RATE * 3 / 2;
 const LOOKS_ON_AFTER_SPEECH: usize = RATE * 5 / 2;
-/// The recording starts before the end of the wake phrase, so the first word after it is never cut.
-const KEPT_BEFORE_WAKING: usize = RATE * 12 / 10;
-const END_OF_WAKE_PHRASE: f32 = 0.35;
+/// The end of the name does not count as saying something.
+const END_OF_NAME: f32 = 0.35;
+/// Holds the greeting and the name. They are cut from the words later.
+const KEPT_BEFORE_NAME: usize = RATE * 2;
 
 const LEAST_SPEECH: f32 = 0.25;
 const QUIET_AFTER_SPEECH: f32 = 1.3;
@@ -42,24 +45,45 @@ pub enum Until {
     Quiet,
 }
 
-/// The wake phrase this computer has a model for. Its file is named after it: hey_jarvis.onnx.
-pub fn wake_model() -> Option<PathBuf> {
-    let data = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
-    let home = || PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share");
-    let folder = data.unwrap_or_else(home).join("quick-assistant/wake");
-    let files = std::fs::read_dir(folder).ok()?.flatten().map(|file| file.path());
-    files.filter(|file| file.extension().is_some_and(|end| end == "onnx")).min()
+/// The assistant's name, and how it sounds.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Called {
+    name: String,
+    sounds: String,
 }
 
-/// "Hey Jarvis"
-pub fn phrase_of(model: &Path) -> String {
-    let name = model.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-    let capital = |word: &str| word[..1].to_uppercase() + &word[1..];
-    name.split('_').filter(|word| word.is_ascii() && !word.is_empty()).map(capital).collect::<Vec<_>>().join(" ")
+impl Called {
+    pub fn new(name: &str) -> Result<Self, String> {
+        if !can_listen_for_name() {
+            return Err("The part that listens for my name is missing. Run the setup again.".into());
+        }
+        let dictionary = std::fs::read_to_string(model_folder().join(DICTIONARY)).unwrap_or_default();
+        Ok(Self { name: name.to_owned(), sounds: name::sounds(name, &dictionary)? })
+    }
+}
+
+const MODEL: [&str; 4] = ["encoder.onnx", "decoder.onnx", "joiner.onnx", "tokens.txt"];
+const DICTIONARY: &str = "words.txt";
+
+fn model_folder() -> PathBuf {
+    #[cfg(test)]
+    return PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/wake");
+    #[cfg(not(test))]
+    {
+        let data = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
+        let home = || PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share");
+        data.unwrap_or_else(home).join("quick-assistant/wake")
+    }
+}
+
+pub fn can_listen_for_name() -> bool {
+    MODEL.iter().all(|file| model_folder().join(file).exists())
 }
 
 enum Input {
-    Wake(Option<PathBuf>),
+    Wake(Option<Called>),
+    /// Whether the words around the noticed name were somebody calling.
+    Checked(u64, Result<bool, String>),
     Talk(Until),
     WaitForQuiet,
     Finish,
@@ -82,9 +106,9 @@ impl Ears {
         let _ = self.0.send(input);
     }
 
-    /// Listens for the phrase of this model all the time, or no longer.
-    pub fn wake_on(&self, model: Option<PathBuf>) {
-        self.tell(Input::Wake(model));
+    /// Listens for this name all the time, or no longer.
+    pub fn wake_on(&self, called: Option<Called>) {
+        self.tell(Input::Wake(called));
     }
 
     pub fn start(&self, until: Until) {
@@ -116,6 +140,7 @@ struct Listener {
     recent: VecDeque<i16>,
     watch: Option<Watch>,
     talk: Option<Talk>,
+    checks_started: u64,
 }
 
 impl Listener {
@@ -131,6 +156,7 @@ impl Listener {
             recent: VecDeque::new(),
             watch: None,
             talk: None,
+            checks_started: 0,
         }
     }
 
@@ -152,13 +178,14 @@ impl Listener {
     fn take(&mut self, input: Input) {
         match input {
             Input::Wake(None) => self.watch = None,
-            Input::Wake(Some(model)) => match Watch::new(&model) {
+            Input::Wake(Some(called)) => match Watch::new(called) {
                 Ok(watch) => self.watch = Some(watch),
                 Err(error) => {
                     self.watch = None;
-                    self.say(Event::CannotHear(format!("I cannot listen for the wake phrase: {error}")));
+                    self.say(Event::CannotHear(format!("I cannot listen for my name: {error}")));
                 }
             },
+            Input::Checked(check, was_called) => self.checked(check, was_called),
             Input::Talk(until) => self.talk = Some(Talk::new(until)),
             Input::WaitForQuiet => {
                 if let Some(talk) = &mut self.talk {
@@ -235,6 +262,7 @@ impl Listener {
     fn hear_piece(&mut self, piece: &[i16]) {
         if let Some(talk) = &mut self.talk {
             match talk.hear(piece) {
+                _ if talk.is_checked_as.is_some() => {}
                 Outcome::GoesOn => {}
                 Outcome::Finished => self.finish(),
                 Outcome::Nothing => {
@@ -245,17 +273,46 @@ impl Listener {
             return;
         }
         self.recent.extend(piece);
-        let too_many = self.recent.len().saturating_sub(KEPT_BEFORE_WAKING);
+        let too_many = self.recent.len().saturating_sub(KEPT_BEFORE_NAME);
         self.recent.drain(..too_many);
-        if self.watch.as_mut().is_some_and(|watch| watch.hears_phrase(piece)) {
-            // Whoever is told may not want it, and then cancels. Until then nothing is missed.
-            self.talk = Some(Talk {
-                sound: self.recent.drain(..).collect(),
-                woken_by: self.watch.as_ref().map(|watch| watch.phrase.clone()),
-                counts_from: END_OF_WAKE_PHRASE,
-                ..Talk::new(Until::Quiet)
-            });
-            self.say(Event::Woken);
+        if self.watch.as_mut().is_some_and(|watch| watch.notices_name(piece)) {
+            self.check();
+        }
+    }
+
+    /// The name was noticed. What follows is recorded while its words are checked, so nothing is missed.
+    fn check(&mut self) {
+        let Some(name) = self.watch.as_ref().map(|watch| watch.called.name.clone()) else { return };
+        self.checks_started += 1;
+        let sound: Vec<i16> = self.recent.drain(..).collect();
+        self.talk = Some(Talk {
+            sound: sound.clone(),
+            woken_by: Some(name.clone()),
+            is_checked_as: Some(self.checks_started),
+            counts_from: END_OF_NAME,
+            ..Talk::new(Until::Quiet)
+        });
+        let (check, folder, own) = (self.checks_started, self.folder.clone(), self.own.clone());
+        std::thread::spawn(move || own.send(Input::Checked(check, voice::is_call(&sound, &name, &folder))));
+    }
+
+    fn checked(&mut self, check: u64, was_called: Result<bool, String>) {
+        let Some(mut talk) = self.talk.take_if(|talk| talk.is_checked_as == Some(check)) else { return };
+        match was_called {
+            Ok(true) => {
+                talk.is_checked_as = None;
+                self.talk = Some(talk);
+                // Whoever is told may not want it, and then cancels.
+                self.say(Event::Woken);
+            }
+            Ok(false) => {
+                let since: Vec<i16> = talk.sound.drain(talk.sound.len() - talk.heard_samples()..).collect();
+                self.recent.extend(talk.sound);
+                for piece in since.as_chunks::<PIECE>().0 {
+                    self.hear_piece(piece);
+                }
+            }
+            Err(problem) => self.say(Event::CannotHear(problem)),
         }
     }
 
@@ -301,30 +358,42 @@ fn speech_in(detector: &mut Detector, piece: &[i16]) -> impl Iterator<Item = f32
     piece.as_chunks::<FRAME>().0.iter().map(|frame| detector.predict(&frame[..]).as_f32())
 }
 
-/// Looks for the wake phrase, but only while somebody seems to be speaking.
+/// Looks for the name, but only while somebody seems to be speaking.
 struct Watch {
-    phrase: String,
-    model: WakeWordModel,
+    called: Called,
+    spotter: KeywordSpotter,
+    stream: OnlineStream,
     speech: Detector,
     before: VecDeque<i16>,
     looks_on_for: usize,
 }
 
 impl Watch {
-    fn new(model: &Path) -> Result<Self, String> {
-        let phrase = phrase_of(model);
-        let model = WakeWordModel::new(&[model], RATE as u32).map_err(|e| e.to_string())?;
-        Ok(Self { phrase, model, speech: Detector::default(), before: VecDeque::new(), looks_on_for: 0 })
+    fn new(called: Called) -> Result<Self, String> {
+        let [encoder, decoder, joiner, tokens] =
+            MODEL.map(|file| Some(model_folder().join(file).to_string_lossy().into_owned()));
+        let mut config = KeywordSpotterConfig {
+            keywords_score: NAME_SCORE,
+            keywords_threshold: SURE_OF_NAME,
+            keywords_buf: Some(called.sounds.clone()),
+            ..KeywordSpotterConfig::default()
+        };
+        let model = &mut config.model_config;
+        (model.transducer.encoder, model.transducer.decoder, model.transducer.joiner) = (encoder, decoder, joiner);
+        (model.tokens, model.num_threads) = (tokens, 1);
+        let spotter = KeywordSpotter::create(&config).ok_or("its files do not work. Run the setup again.")?;
+        let stream = spotter.create_stream();
+        Ok(Self { called, spotter, stream, speech: Detector::default(), before: VecDeque::new(), looks_on_for: 0 })
     }
 
     fn forget(&mut self) {
-        let _ = self.model.reset();
+        self.stream = self.spotter.create_stream();
         self.speech.reset();
         self.before.clear();
         self.looks_on_for = 0;
     }
 
-    fn hears_phrase(&mut self, piece: &[i16]) -> bool {
+    fn notices_name(&mut self, piece: &[i16]) -> bool {
         let is_speech = speech_in(&mut self.speech, piece).fold(0.0, f32::max) > MAYBE_SPEECH;
         self.before.extend(piece);
         if is_speech {
@@ -335,16 +404,20 @@ impl Watch {
             return false;
         }
         self.looks_on_for = self.looks_on_for.saturating_sub(piece.len());
-        let sound: Vec<i16> = self.before.drain(..).collect();
-        let scores = self.model.predict(&sound).unwrap_or_default();
-        let is_phrase = scores.into_values().any(|score| score > SURE_OF_WAKE_PHRASE);
-        if is_phrase {
-            // Or the same words would wake it again.
+        let sound: Vec<f32> = self.before.drain(..).map(|sample| f32::from(sample) / 32768.0).collect();
+        self.stream.accept_waveform(RATE as i32, &sound);
+        let mut is_noticed = false;
+        while !is_noticed && self.spotter.is_ready(&self.stream) {
+            self.spotter.decode(&self.stream);
+            is_noticed = self.spotter.get_result(&self.stream).is_some_and(|found| !found.keyword.is_empty());
+        }
+        if is_noticed {
+            // Or the same words would be noticed again.
             self.forget();
         } else if self.looks_on_for == 0 {
-            let _ = self.model.reset();
+            self.stream = self.spotter.create_stream();
         }
-        is_phrase
+        is_noticed
     }
 }
 
@@ -363,15 +436,32 @@ struct Talk {
     heard: f32,
     spoken: f32,
     quiet: f32,
+    /// The name that was called.
     woken_by: Option<String>,
-    /// The wake phrase itself does not count as saying something.
+    /// The number of the check that is still running, on whether it was called at all.
+    is_checked_as: Option<u64>,
     counts_from: f32,
 }
 
 impl Talk {
     fn new(until: Until) -> Self {
         let speech = Detector::default();
-        Self { until, sound: vec![], speech, heard: 0.0, spoken: 0.0, quiet: 0.0, woken_by: None, counts_from: 0.0 }
+        Self {
+            until,
+            sound: vec![],
+            speech,
+            heard: 0.0,
+            spoken: 0.0,
+            quiet: 0.0,
+            woken_by: None,
+            is_checked_as: None,
+            counts_from: 0.0,
+        }
+    }
+
+    /// How much of the sound came after the talk began.
+    fn heard_samples(&self) -> usize {
+        ((self.heard / FRAME_SECONDS).round() as usize * FRAME).min(self.sound.len())
     }
 
     fn hear(&mut self, piece: &[i16]) -> Outcome {
@@ -426,51 +516,38 @@ mod tests {
     }
 
     #[test]
-    fn knows_the_phrase_by_the_file() {
-        assert_eq!(phrase_of(Path::new("/a/hey_jarvis.onnx")), "Hey Jarvis");
+    fn silence_is_not_the_name() {
+        let mut watch = Watch::new(Called::new("Assistant").unwrap()).unwrap();
+        assert!((0..20).all(|_| !watch.notices_name(&[0; PIECE])));
     }
 
-    #[test]
-    fn the_model_loads_and_silence_is_not_the_phrase() {
-        let model = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/wake/hey_jarvis.onnx");
-        let mut watch = Watch::new(&model).unwrap();
-        assert!((0..20).all(|_| !watch.hears_phrase(&[0; PIECE])));
-    }
-
-    /// Plays recordings (16 kHz, one channel, no header), each followed by silence, and says what was noticed.
+    /// Plays recordings (16 kHz, one channel, no header), each followed by silence, and says what was noticed:
+    /// `NAME=Luna RECORDINGS="a.s16 b.s16" cargo test --release try_recordings -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn try_recordings() {
-        let model = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/wake/hey_jarvis.onnx");
-        let mut watch = Watch::new(&model).unwrap();
+        let name = std::env::var("NAME").unwrap();
+        let folder = std::env::temp_dir().join(format!("quick-assistant-ears-{}", std::process::id()));
+        let mut watch = Watch::new(Called::new(&name).unwrap()).unwrap();
         for file in std::env::var("RECORDINGS").unwrap().split_whitespace() {
             let bytes = std::fs::read(file).unwrap();
             let mut sound: Vec<i16> = bytes.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).collect();
-            let mut noise = 1_u32;
-            sound.extend((0..RATE * 12).map(|_| {
-                noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                (noise >> 16) as i16 % 21
-            }));
+            sound.extend([0; RATE]);
             watch.forget();
-            let started = Instant::now();
-            let (mut woken, mut talk) = (vec![], None);
+            let (mut noticed, mut work) = (vec![], Duration::ZERO);
             for (at, piece) in sound.as_chunks::<PIECE>().0.iter().enumerate() {
-                let at = at as f32 * PIECE as f32 / RATE as f32;
-                if let Some(following) = &mut talk {
-                    let following: &mut Talk = following;
-                    let outcome = following.hear(piece);
-                    if outcome != Outcome::GoesOn {
-                        woken.push(format!("{outcome:?} at {at:.1}"));
-                        talk = None;
-                    }
-                } else if watch.hears_phrase(piece) {
-                    woken.push(format!("woken at {at:.1}"));
-                    talk = Some(Talk { counts_from: END_OF_WAKE_PHRASE, ..Talk::new(Until::Quiet) });
+                let started = Instant::now();
+                let is_noticed = watch.notices_name(piece);
+                work += started.elapsed();
+                if is_noticed {
+                    let end = (at + 1) * PIECE;
+                    let sound = &sound[end.saturating_sub(KEPT_BEFORE_NAME)..end];
+                    let is_call = voice::is_call(sound, &name, &folder).unwrap();
+                    noticed.push(if is_call { "CALLED" } else { "refused" });
                 }
             }
-            let work = started.elapsed().as_secs_f32() * 1000.0 / (sound.len() as f32 / RATE as f32);
-            let left = talk.map(|talk| format!("STUCK spoken {:.1} quiet {:.1}", talk.spoken, talk.quiet));
-            println!("{file} {} {} work {work:.1} ms per second", woken.join(", "), left.unwrap_or_default());
+            let work = work.as_secs_f32() * 1000.0 / (sound.len() as f32 / RATE as f32);
+            println!("{file} {} work {work:.1}", noticed.join(","));
         }
     }
 }

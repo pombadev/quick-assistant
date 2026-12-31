@@ -10,12 +10,14 @@ mod flight;
 mod job;
 mod mode;
 mod mouse;
+mod name;
 mod notes;
 mod place;
 mod panel;
 mod pty;
 mod remote;
 mod robot;
+mod settings;
 mod shapes;
 mod text;
 mod terminal;
@@ -23,6 +25,7 @@ mod tray;
 mod undo;
 mod voice;
 mod wayland;
+mod welcome;
 
 use asking::{Asking, Meaning, Outcome, Question, TOO_SOON_TO_CLICK, TypedNumber};
 use attach::Attached;
@@ -30,7 +33,7 @@ use card::{Button, Card, Content, Mark, Opt, Press, Row};
 use changes::Line;
 use claude::{Claude, Reply};
 use drop::Drops;
-use ears::{Ears, Until};
+use ears::{Called, Ears, Until};
 use flight::{Flight, Route, Way};
 use job::{Job, Phase, Told};
 use mode::{Decision, Mode};
@@ -38,6 +41,7 @@ use panel::{Panel, Screen, Spot, Touch};
 use place::{Moved, ScreenArea};
 use remote::Order;
 use robot::{Mood, Robot};
+use settings::Settings;
 use smithay_client_toolkit::{
     output::OutputState,
     reexports::{
@@ -64,10 +68,13 @@ use tiny_skia::{Pixmap, PixmapMut, PixmapPaint, Transform};
 use tray::{Choice, Icon};
 use undo::{Kept, Undo};
 use voice::{Loudness, Speech};
+use welcome::{Answers, Step, Welcome};
 
 const ROBOT_SCALE: f32 = 0.85;
 /// The robot's head and body, which can be grabbed to drag it.
 const ROBOT_BODY: Touch = Touch::Only(61, 18, 119, 203);
+/// All there is to grab while the box is in the head.
+const ROBOT_HEAD: Touch = Touch::Only(61, 14, 122, 98);
 const PICTURE_WIDTH: f32 = 1536.0;
 const CHAT_KEPT_FOR: Duration = Duration::from_secs(30 * 60);
 const SPOKEN_CARD_STAYS_FOR: Duration = Duration::from_secs(12);
@@ -90,7 +97,7 @@ quick-assistant talk-end      the keys were let go: after a hold, answer; after 
 quick-assistant ask WORDS     ask something right away
 quick-assistant hide          put it away
 quick-assistant mode [MODE]   show or set the mode: ask, always yes, always no, afk
-quick-assistant wake [on|off] show or set listening for \"Hey Jarvis\" all the time
+quick-assistant wake [on|off] show or set listening for its name all the time
 quick-assistant chats [WORDS] search what was said in earlier chats
 quick-assistant remember NOTE add a note about you, read at the start of every chat
 quick-assistant forget WORDS  remove the note with these words
@@ -102,8 +109,9 @@ pub enum Event {
     Order(Order, mpsc::Sender<String>),
     BarIconClicked,
     ChosenInBar(Choice),
-    /// The wake phrase was said, and what follows it is being recorded.
+    /// The assistant was called by its name, and what follows is being recorded.
     Woken,
+    FirstStart,
     TalkEnded,
     Heard(Option<String>),
     CannotHear(String),
@@ -220,6 +228,11 @@ pub struct App {
     /// The box shows only what got done while it was closed.
     notice: bool,
     mode: Mode,
+    /// The names, and the mode to start with next time.
+    settings: Settings,
+    is_set_up: bool,
+    /// The questions of the first start, while they are on the card.
+    welcome: Option<Welcome>,
     /// The highlighted mode while the list of modes is on the card.
     pub lit_mode: Option<usize>,
     /// What undo will do, while the card asks whether to do it.
@@ -288,6 +301,9 @@ fn run() -> Result<(), String> {
     let ears = Ears::new(remote::folder(), events.clone());
     let now = Instant::now();
     undo::forget_old_copies(&chat_folder());
+    let saved = Settings::saved();
+    let is_set_up = saved.is_some();
+    let settings = saved.unwrap_or_default();
     let earlier = chats::unfinished(&chat_folder(), CHAT_KEPT_FOR);
     let mut app = App {
         registry: RegistryState::new(&globals),
@@ -337,7 +353,10 @@ fn run() -> Result<(), String> {
         jobs_started: 0,
         claudes_started: 0,
         notice: false,
-        mode: Mode::default(),
+        mode: settings.mode,
+        settings,
+        is_set_up,
+        welcome: None,
         lit_mode: None,
         undoing: None,
         last_undo: None,
@@ -359,7 +378,13 @@ fn run() -> Result<(), String> {
         app.job.last_used = now.checked_sub(earlier.age).unwrap_or(now);
         app.job.show_talk(earlier.talk);
     }
-    app.listen_always(chat_folder().join(ALWAYS_LISTENS).exists());
+    if chat_folder().join(ALWAYS_LISTENS).exists() {
+        app.listen_always(true);
+    }
+    app.tell_bar();
+    if !is_set_up {
+        let _ = app.events.send(Event::FirstStart);
+    }
     loop {
         event_loop.dispatch(app.next_check(), &mut app).map_err(|e| e.to_string())?;
         app.tick();
@@ -464,7 +489,17 @@ impl App {
             Event::BarIconClicked if self.is_in_use() => self.hide(),
             Event::BarIconClicked | Event::ChosenInBar(Choice::Ask) => self.open_to_type(),
             Event::ChosenInBar(Choice::Mode(mode)) => self.use_mode(mode),
-            Event::ChosenInBar(Choice::AlwaysListen) => self.listen_always(!self.always_listens),
+            Event::ChosenInBar(Choice::AlwaysListen) => {
+                let wanted = !self.always_listens;
+                self.listen_always(wanted);
+                if self.always_listens != wanted {
+                    self.show(false);
+                }
+            }
+            Event::ChosenInBar(Choice::SetUp) | Event::FirstStart => {
+                self.open_to_type();
+                self.begin_welcome();
+            }
             Event::Woken => self.woken(),
             Event::TalkEnded => {
                 if matches!(self.job.phase, Phase::Listening) {
@@ -533,17 +568,16 @@ impl App {
                 if let Some(wanted) = wanted {
                     self.listen_always(wanted);
                 }
-                let state = match (ears::wake_model(), self.always_listens) {
-                    (None, _) => "I have no wake phrase. Run the setup again.".to_owned(),
-                    (Some(model), true) => format!("Listening for \"{}\"", ears::phrase_of(&model)),
-                    (_, false) => "Off".to_owned(),
-                };
-                let _ = reply.send(state);
+                let [hey, okay] = name::calls(&self.settings.assistant);
+                let state = if self.always_listens { format!("Listening for \"{hey}\" and \"{okay}\"") } else { "Off".into() };
+                let problem = self.job.problem.clone().filter(|_| wanted == Some(true) && !self.always_listens);
+                let _ = reply.send(problem.unwrap_or(state));
             }
             Order::Point(..) if self.mode == Mode::Away => {
                 let _ = reply.send("The user is away, so there is nobody to show this to.".into());
             }
             Order::Ask(words) => {
+                self.leave_welcome();
                 self.notice = false;
                 let needs_own_chat = self.job.is_busy() && self.terminal.is_none();
                 let has_place = !needs_own_chat || self.start_another();
@@ -595,6 +629,7 @@ impl App {
             if let Some(robot) = &self.robot_panel {
                 robot.share_keyboard();
             }
+            self.resize_robot_touch();
         }
     }
 
@@ -701,7 +736,7 @@ impl App {
         if self.robot_is_home {
             let spot = self.home_spot(&output);
             self.robot.facing_right = self.robot_on_left;
-            self.place_robot(Some(output), &spot, &ROBOT_BODY);
+            self.place_robot(Some(output), &spot, &self.robot_touch());
         }
     }
 
@@ -742,6 +777,10 @@ impl App {
         self.close_at = None;
         self.send_keys_to_terminal(false);
         self.show(true);
+        let has_nothing_else = self.job.is_blank() && self.terminal.is_none() && self.parked.is_empty();
+        if !self.is_set_up && self.welcome.is_none() && has_nothing_else {
+            self.begin_welcome();
+        }
     }
 
     /// Back to where the box was before it came out by itself.
@@ -792,7 +831,7 @@ impl App {
 
     fn put_robot_on_top(&mut self, output: &WlOutput) {
         self.old_robot_panel = self.robot_panel.take();
-        self.place_robot(Some(output.clone()), &self.home_spot(output), &ROBOT_BODY);
+        self.place_robot(Some(output.clone()), &self.home_spot(output), &self.robot_touch());
         if let (Some(new), Some(old)) = (&mut self.robot_panel, &self.old_robot_panel) {
             new.scale = old.scale;
         }
@@ -856,7 +895,17 @@ impl App {
         self.robot.come_back();
         self.robot.facing_right = self.robot_on_left;
         self.robot_is_home = true;
-        self.place_robot(Some(output), &spot, &ROBOT_BODY);
+        self.place_robot(Some(output), &spot, &self.robot_touch());
+    }
+
+    fn robot_touch(&self) -> Touch {
+        if self.folded { ROBOT_HEAD } else { ROBOT_BODY }
+    }
+
+    fn resize_robot_touch(&self) {
+        if let Some(robot) = self.robot_panel.as_ref().filter(|_| self.robot_is_home) {
+            robot.touch(&self.screen, &self.robot_touch());
+        }
     }
 
     fn place_robot(&mut self, output: Option<WlOutput>, spot: &Spot, touch: &Touch) {
@@ -906,7 +955,7 @@ impl App {
         }
         let Some(trip) = self.trip.take() else { return };
         let same_screen = self.robot_panel.as_ref().is_some_and(|panel| panel.output == trip.output);
-        let touch = if trip.pointing { Touch::Nowhere } else { ROBOT_BODY };
+        let touch = if trip.pointing { Touch::Nowhere } else { self.robot_touch() };
         match &self.robot_panel {
             Some(panel) if same_screen => {
                 panel.move_to(&trip.spot);
@@ -970,7 +1019,7 @@ impl App {
     fn new_claude(&mut self, earlier_chat: Option<String>) -> Option<Claude> {
         self.claudes_started += 1;
         let (number, events) = (self.claudes_started, self.events.clone());
-        let started = Claude::start(number, &chat_folder(), &remote::folder(), earlier_chat.as_deref(), events);
+        let started = Claude::start(number, &chat_folder(), &remote::folder(), &self.settings, earlier_chat.as_deref(), events);
         started.map_err(|error| self.job.problem = Some(format!("I could not start the claude program: {error}"))).ok()
     }
 
@@ -992,7 +1041,7 @@ impl App {
         }
     }
 
-    /// Puts the box into the robot's head. Its window stays, empty, so that the robot can still be dragged.
+    /// Puts the box into the robot's head. Its window stays, empty, so that the head can still be dragged.
     fn fold(&mut self) {
         self.stop_talking();
         self.card.mouse_moved(None);
@@ -1008,6 +1057,7 @@ impl App {
         if let Some(robot) = &self.robot_panel {
             robot.refuse_keyboard();
         }
+        self.resize_robot_touch();
         self.go_home();
         if self.flight.is_none() {
             self.draw_card();
@@ -1173,6 +1223,7 @@ impl App {
         }
         self.notice = false;
         self.open_to_type();
+        self.leave_welcome();
         match text {
             Some(text) => {
                 self.job.problem = None;
@@ -1189,6 +1240,7 @@ impl App {
         if !self.is_in_use() || !self.card.has_keyboard {
             self.open_to_type();
         }
+        self.leave_welcome();
         self.job.problem = files.is_empty().then(|| "I can only take files and folders.".into());
         for file in files.iter().filter_map(|file| file.canonicalize().ok()).map(Attached::File) {
             if self.job.attached.len() < MOST_DROPPED && !self.job.attached.contains(&file) {
@@ -1362,6 +1414,7 @@ impl App {
     fn show_question(&mut self) {
         let Some(asking) = self.job.asking() else { return };
         let aloud = asking.aloud();
+        self.leave_welcome();
         self.notice = false;
         (self.lit_mode, self.undoing) = (None, None);
         if self.job.spoken {
@@ -1377,6 +1430,10 @@ impl App {
     pub fn use_mode(&mut self, mode: Mode) {
         self.mode = mode;
         self.lit_mode = None;
+        if self.is_set_up && self.settings.mode != mode {
+            self.settings.mode = mode;
+            self.settings.save();
+        }
         self.tell_bar();
         self.job.last_used = Instant::now();
         self.card_changed = true;
@@ -1602,6 +1659,7 @@ impl App {
         self.speech = None;
         self.loudness = None;
         self.close_at = None;
+        self.leave_welcome();
         self.make_way();
         self.show(false);
         self.job.phase = match std::mem::take(&mut self.job.phase) {
@@ -1625,25 +1683,22 @@ impl App {
 
     fn woken(&mut self) {
         let is_listening = matches!(self.job.phase, Phase::Listening | Phase::Hearing | Phase::HearingReply(_));
-        if is_listening || self.look.is_some() || self.says_wake_phrase() {
+        if is_listening || self.look.is_some() || self.says_own_name() {
             return self.ears.cancel();
         }
         self.show_listening(true);
     }
 
-    /// Reading the phrase aloud must not wake the assistant itself.
-    fn says_wake_phrase(&self) -> bool {
-        let Some(phrase) = self.speech.as_ref().and_then(|_| ears::wake_model()).map(|model| ears::phrase_of(&model)) else {
-            return false;
-        };
-        let name = phrase.split(' ').next_back().unwrap_or_default().to_lowercase();
-        self.job.answer.to_lowercase().contains(&name)
+    /// Reading its name aloud must not wake the assistant itself.
+    fn says_own_name(&self) -> bool {
+        self.speech.is_some() && self.job.answer.to_lowercase().contains(&self.settings.assistant.to_lowercase())
     }
 
     fn cannot_hear(&mut self, problem: String) {
         if matches!(self.job.phase, Phase::Listening | Phase::Hearing | Phase::HearingReply(_)) {
             self.job.back_from_listening();
         }
+        self.leave_welcome();
         self.notice = false;
         self.show(false);
         self.job.problem = Some(problem);
@@ -1652,17 +1707,22 @@ impl App {
 
     /// Stays set when the computer restarts.
     fn listen_always(&mut self, wanted: bool) {
-        let model = ears::wake_model().filter(|_| wanted);
-        self.always_listens = model.is_some();
+        let called = wanted.then(|| Called::new(&self.settings.assistant)).transpose();
+        let called = called.unwrap_or_else(|problem| {
+            self.job.problem = Some(problem);
+            None
+        });
+        self.always_listens = called.is_some();
         let _ = std::fs::create_dir_all(chat_folder());
         let mark = chat_folder().join(ALWAYS_LISTENS);
         let _ = if self.always_listens { std::fs::write(mark, "") } else { std::fs::remove_file(mark) };
-        self.ears.wake_on(model);
+        self.ears.wake_on(called);
         self.tell_bar();
     }
 
     fn tell_bar(&self) {
-        let phrase = ears::wake_model().map(|model| ears::phrase_of(&model));
+        let [hey, _] = name::calls(&self.settings.assistant);
+        let phrase = ears::can_listen_for_name().then_some(hey);
         self.icon.show(tray::Settings { mode: self.mode, always_listens: self.always_listens, phrase });
     }
 
@@ -1701,11 +1761,102 @@ impl App {
         }
     }
 
+    // ---- the first start
+
+    fn begin_welcome(&mut self) {
+        let knows_listening = self.is_set_up || self.always_listens;
+        let answers = Answers {
+            assistant: self.settings.assistant.clone(),
+            owner: self.settings.owner.clone(),
+            listens: knows_listening.then_some(self.always_listens),
+            mode: self.mode,
+        };
+        let draft = self.leave_welcome().unwrap_or_else(|| self.card.typed());
+        (self.lit_mode, self.undoing) = (None, None);
+        self.welcome = Some(Welcome::new(answers, draft));
+        self.fill_welcome_field();
+    }
+
+    fn fill_welcome_field(&mut self) {
+        self.card.clear_input();
+        if let Some(words) = self.welcome.as_ref().and_then(Welcome::field) {
+            self.card.insert(words);
+            self.card.select_all();
+        }
+        self.card.scroll_to_top();
+        self.card_changed = true;
+    }
+
+    /// Something else needs the box. Gives back what was typed there before.
+    fn leave_welcome(&mut self) -> Option<String> {
+        let welcome = self.welcome.take()?;
+        self.card.clear_input();
+        self.card.insert(&welcome.draft);
+        self.card_changed = true;
+        Some(welcome.draft)
+    }
+
+    pub fn go_on_in_welcome(&mut self) {
+        let typed = self.card.typed();
+        let Some(welcome) = &mut self.welcome else { return };
+        welcome.keep_typed(&typed);
+        if welcome.step == Step::Listening && welcome.answers.listens == Some(true) {
+            welcome.problem = Called::new(&welcome.answers.assistant).err();
+        }
+        if !welcome.can_go_on() {
+            return;
+        }
+        if welcome.step == Step::Done {
+            self.leave_welcome();
+            return;
+        }
+        welcome.go(1);
+        if welcome.step == Step::Done {
+            let answers = welcome.answers.clone();
+            self.use_answers(answers);
+        }
+        self.fill_welcome_field();
+    }
+
+    fn go_back_in_welcome(&mut self) {
+        let typed = self.card.typed();
+        if let Some(welcome) = &mut self.welcome {
+            welcome.keep_typed(&typed);
+            welcome.go(-1);
+        }
+        self.fill_welcome_field();
+    }
+
+    fn use_answers(&mut self, answers: Answers) {
+        let Answers { assistant, owner, listens, mode } = answers;
+        self.settings = Settings { assistant, owner, mode };
+        self.settings.save();
+        self.is_set_up = true;
+        self.use_mode(mode);
+        self.listen_always(listens == Some(true));
+        // Claude is told the names when it starts.
+        if !self.job.is_busy() && self.terminal.is_none() {
+            self.job.claude = None;
+            self.wake_claude();
+        }
+    }
+
+    pub fn welcome(&mut self) -> Option<&mut Welcome> {
+        self.welcome.as_mut()
+    }
+
     pub fn pressed(&mut self, press: Press) {
         match press {
             Press::Close if self.notice => self.put_away(),
             Press::Close => self.hide(),
             Press::Fold => self.fold(),
+            Press::Next => self.go_on_in_welcome(),
+            Press::Back if self.welcome.is_some() => self.go_back_in_welcome(),
+            Press::Pick(choice) if self.welcome.is_some() => {
+                if let Some(welcome) = &mut self.welcome {
+                    welcome.pick(choice);
+                }
+            }
             Press::Stop => {
                 self.job.stopped = true;
                 self.job.tell_claude(Claude::stop_working);
@@ -1967,6 +2118,9 @@ impl App {
     }
 
     fn mood(&self) -> Mood {
+        if self.welcome.as_ref().is_some_and(|welcome| welcome.step == Step::Listening) {
+            return Mood::Listening;
+        }
         match self.job.phase {
             Phase::Listening | Phase::HearingReply(_) => Mood::Listening,
             _ if self.speech.is_some() && self.loudness.is_some() => Mood::Talking,
@@ -1979,6 +2133,9 @@ impl App {
     fn content(&self) -> Content {
         if self.notice {
             return self.notice_content();
+        }
+        if let Some(welcome) = &self.welcome {
+            return welcome.content(&self.card.typed());
         }
         if let Some(plan) = &self.undoing {
             return self.undo_content(plan);
@@ -2174,6 +2331,7 @@ impl App {
 
     fn refresh_card(&mut self) {
         self.robot.mood = self.mood();
+        self.robot.head_only = self.folded;
         self.robot.voice = self.loudness.as_ref().map_or(0.0, Loudness::now);
         if !self.open {
             return;

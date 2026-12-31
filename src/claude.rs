@@ -1,5 +1,6 @@
 use crate::asking::{Ask, Question};
 use crate::changes::{Before, compare, file_name, file_now, path_line, plain_lines};
+use crate::settings::Settings;
 use crate::{Event, notes};
 use serde_json::{Value, json};
 use smithay_client_toolkit::reexports::calloop::channel::Sender;
@@ -59,6 +60,7 @@ impl Claude {
         number: u64,
         home: &Path,
         pictures: &Path,
+        settings: &Settings,
         earlier_chat: Option<&str>,
         events: Sender<Event>,
     ) -> std::io::Result<Self> {
@@ -70,7 +72,7 @@ impl Claude {
             .args(["--verbose", "--include-partial-messages", "--permission-prompt-tool", "stdio"])
             .args(["--permission-mode", "default", "--model", "sonnet", "--effort", "low"])
             .args(["--setting-sources", "", "--strict-mcp-config", "--chrome"])
-            .args(["--append-system-prompt", &format!("{INSTRUCTIONS}{}", notes::for_claude())])
+            .args(["--append-system-prompt", &format!("{INSTRUCTIONS}{}{}", settings.for_claude(), notes::for_claude())])
             .arg("--add-dir")
             .arg(pictures)
             .arg("--allowedTools")

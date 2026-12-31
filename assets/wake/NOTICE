@@ -1,12 +1,10 @@
-livekit-wakeword
-Copyright 2025-2026 LiveKit, Inc.
+The files here find a spoken name in sound. They come from
+sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20, published by the k2-fsa project at
+https://github.com/k2-fsa/sherpa-onnx/releases/tag/kws-models
 
-This product includes software and machine learning models developed at LiveKit, Inc.
-(https://livekit.io/), including the pretrained encoders livekit-wakeword-encoder-standard
-and livekit-wakeword-encoder-micro and the models built from them.
+encoder.onnx is encoder-epoch-13-avg-2-chunk-16-left-64.int8.onnx there,
+decoder.onnx is decoder-epoch-13-avg-2-chunk-16-left-64.onnx,
+joiner.onnx is joiner-epoch-13-avg-2-chunk-16-left-64.int8.onnx,
+words.txt is en.phone, and tokens.txt has the same name.
 
-The source code and the model weights (*.onnx, *.tflite, encoders.tar.gz) are licensed
-under the Apache License, Version 2.0. See LICENSE.
-
-The models were trained in part on synthetic speech. LiveKit makes no representation
-about how suitable they are for any particular use; see LICENSE for the warranty disclaimer.
+The project's code is under the Apache License, Version 2.0. The published model has no license file of its own.

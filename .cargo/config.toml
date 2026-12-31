@@ -1,2 +1,4 @@
 [env]
 GHOSTTY_DIR = { value = "vendor/ghostty", relative = true }
+# setup puts the ready-built sherpa-onnx library here, after checking that it is the right one.
+SHERPA_ONNX_ARCHIVE_DIR = { value = "target/downloads", relative = true }
