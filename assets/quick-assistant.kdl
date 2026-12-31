@@ -1,0 +1,8 @@
+// Quick Assistant: tap Super+A to type, hold Super+S to talk.
+binds {
+    Mod+A repeat=false { spawn "@HOME@/.local/bin/quick-assistant" "type"; }
+    Mod+S repeat=false {
+        press { spawn "@HOME@/.local/bin/quick-assistant" "talk"; }
+        release { spawn "@HOME@/.local/bin/quick-assistant" "talk-end"; }
+    }
+}

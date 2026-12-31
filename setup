@@ -1,0 +1,41 @@
+#!/usr/bin/env zsh
+# Builds Quick Assistant and installs it for the current user. Safe to run again.
+set -eu
+cd ${0:A:h}
+
+config=${XDG_CONFIG_HOME:-$HOME/.config}
+data=${XDG_DATA_HOME:-$HOME/.local/share}
+program=$HOME/.local/bin/quick-assistant
+
+for needed in cargo claude; do
+  (( $+commands[$needed] )) || { print -u2 "Install $needed first, see README.md."; exit 1 }
+done
+for tool use in \
+  voxtype "talking to it" pw-play "reading answers aloud" espeak-ng "reading answers aloud" \
+  grim "looking at the screen" wl-copy "copy and paste" wtype "typing in other apps"; do
+  (( $+commands[$tool] )) || print "Without $tool, this will not work: $use."
+done
+
+cargo build --release
+install -Dm755 target/release/quick-assistant $program
+install -Dm644 assets/icon.png $data/icons/hicolor/256x256/apps/quick-assistant.png
+install -Dm644 assets/quick-assistant.service $config/systemd/user/quick-assistant.service
+mkdir -p $data/applications
+sed "s#@HOME@#$HOME#" assets/quick-assistant.desktop > $data/applications/quick-assistant.desktop
+
+include='include "quick-assistant.kdl"'
+if [[ -f $config/niri/config.kdl ]]; then
+  sed "s#@HOME@#$HOME#" assets/quick-assistant.kdl > $config/niri/quick-assistant.kdl
+  if ! grep -qxF $include $config/niri/config.kdl; then
+    cp $config/niri/config.kdl $config/niri/config.kdl.before-quick-assistant
+    print "\n$include" >> $config/niri/config.kdl
+    print "Added the shortcuts to $config/niri/config.kdl. The old file is next to it."
+  fi
+else
+  print "No niri settings found. Set the shortcuts yourself, see README.md."
+fi
+
+systemctl --user daemon-reload
+systemctl --user enable quick-assistant.service
+systemctl --user restart quick-assistant.service
+print "Quick Assistant is running. Open it with: $program type"

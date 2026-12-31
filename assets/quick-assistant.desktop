@@ -2,7 +2,7 @@
 Type=Application
 Name=Quick Assistant
 Comment=Ask Claude, or tell it what to do
-Exec=/home/pomba/.local/bin/quick-assistant type
+Exec=@HOME@/.local/bin/quick-assistant type
 Icon=quick-assistant
 Terminal=false
 StartupNotify=false
