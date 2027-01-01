@@ -4,10 +4,12 @@ use crate::acp::SEVERAL_FILES;
 use crate::changes::{Line, Shade, path_line};
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::ffi::{c_int, c_ulong};
+use std::fs::File;
 use std::io::{Error, ErrorKind, Result};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const FOLDER: &str = "undo";
@@ -15,6 +17,8 @@ const MOST_THINGS: usize = 5000;
 const MOST_BYTES: u64 = 300_000_000;
 /// Files larger than this are kept only if the disk can do it without using more room.
 const LARGE_FILE: u64 = 50_000_000;
+/// Linux calls this FICLONE.
+const SHARE_CONTENTS: c_ulong = 0x4004_9409;
 
 /// Size, when it was changed, and who may use it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -355,7 +359,8 @@ impl Store {
         }
     }
 
-    fn keep(&mut self, file: &Path) -> Result<PathBuf> {
+    /// Where the next copy goes.
+    fn place(&mut self) -> Result<PathBuf> {
         if self.used == 0 {
             std::fs::DirBuilder::new()
                 .recursive(true)
@@ -363,7 +368,11 @@ impl Store {
                 .create(&self.folder)?;
         }
         self.used += 1;
-        let copy = self.folder.join(self.used.to_string());
+        Ok(self.folder.join(self.used.to_string()))
+    }
+
+    fn keep(&mut self, file: &Path) -> Result<PathBuf> {
+        let copy = self.place()?;
         copy_file(file, &copy)?;
         Ok(copy)
     }
@@ -382,39 +391,37 @@ pub fn forget_old_copies(home: &Path) {
     let _ = std::fs::remove_dir_all(home.join(FOLDER));
 }
 
-/// On some disks this takes no time and no room, however large the file is.
-fn clone_file(from: &Path, to: &Path) -> bool {
-    let mut cp = Command::new("cp");
-    cp.args(["--reflink=always", "--preserve=mode,timestamps", "--"])
-        .arg(from)
-        .arg(to);
-    cp.stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
+unsafe extern "C" {
+    fn ioctl(file: c_int, request: c_ulong, ...) -> c_int;
+}
+
+/// On some disks this takes no time and no room, however large the file is. Fails on the others.
+fn clone_file(from: &Path, to: &Path) -> Result<()> {
+    let from = File::open(from)?;
+    let about = from.metadata()?;
+    let to = File::options()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(to)?;
+    // SAFETY: both files stay open during the call, which takes the second as a plain number.
+    if unsafe { ioctl(to.as_raw_fd(), SHARE_CONTENTS, from.as_raw_fd()) } != 0 {
+        return Err(Error::last_os_error());
+    }
+    to.set_permissions(about.permissions())?;
+    to.set_modified(about.modified()?)
 }
 
 fn copy_file(from: &Path, to: &Path) -> Result<()> {
     let about = std::fs::metadata(from)?;
-    if about.len() > LARGE_FILE && clone_file(from, to) {
+    if about.len() > LARGE_FILE && clone_file(from, to).is_ok() {
         return Ok(());
     }
     std::fs::copy(from, to)?;
-    // A copy of a file that may not be written still gets its time.
-    let keep_time = || {
-        std::fs::File::options()
-            .write(true)
-            .open(to)?
-            .set_modified(about.modified()?)
-    };
-    if keep_time().is_err() {
-        let _ = Command::new("touch")
-            .arg("-r")
-            .arg(from)
-            .arg("--")
-            .arg(to)
-            .status();
-    }
+    // Opened only for reading, because the copy of a file that may not be written may not be either.
+    // A copy with another time is still better than none.
+    let _ = File::open(to).and_then(|copy| copy.set_modified(about.modified()?));
     Ok(())
 }
 
@@ -452,8 +459,8 @@ fn look_through(
                 .ok_or(Error::other("too large"))?;
             *copy = Some(store.keep(path)?);
         } else {
-            let place = store.keep(Path::new("/dev/null"))?;
-            if !clone_file(path, &place) {
+            let place = store.place()?;
+            if clone_file(path, &place).is_err() {
                 budget.bytes = budget
                     .bytes
                     .checked_sub(*size)
@@ -759,6 +766,8 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
 
     struct Place(PathBuf);
 
@@ -892,6 +901,61 @@ mod tests {
             "echo three > DIR/a.txt; mkdir DIR/new; echo x > DIR/new/x",
         );
         place.run(&mut undo, "echo y > DIR/new/x; mv DIR/new DIR/newer");
+        undo.settle();
+        undo.swap();
+        assert_alike(&place.everything(), &before);
+    }
+
+    #[test]
+    fn a_large_file_comes_back() {
+        let place = Place::new("undo-large");
+        place.write("large", "the start");
+        let file = fs::File::options().write(true).open(place.file("large"));
+        file.unwrap().set_len(LARGE_FILE + 1).unwrap();
+        let before = place.everything();
+        let mut undo = Undo::default();
+        place.run(&mut undo, "echo small > DIR/large");
+        undo.settle();
+        undo.swap();
+        assert_alike(&place.everything(), &before);
+        let start = fs::read(place.file("large")).unwrap();
+        assert!(start.starts_with(b"the start"));
+    }
+
+    /// Run it with `TMPDIR` on btrfs or XFS to see such a file kept.
+    #[test]
+    fn a_huge_file_is_kept_only_where_that_takes_no_room() {
+        let place = Place::new("undo-huge");
+        place.write("huge", "the start");
+        let huge = place.file("huge");
+        let file = fs::File::options().write(true).open(&huge).unwrap();
+        file.set_len(MOST_BYTES + 1).unwrap();
+        let takes_no_room = clone_file(&huge, &place.0.join("try")).is_ok();
+        println!("A copy takes no room here: {takes_no_room}");
+        let before = place.everything();
+        let mut undo = Undo::default();
+        place.run(&mut undo, "echo small > DIR/huge");
+        undo.settle();
+        undo.swap();
+        if takes_no_room {
+            assert_alike(&place.everything(), &before);
+        } else {
+            assert_eq!(place.read("huge").unwrap(), "small\n");
+        }
+    }
+
+    #[test]
+    fn a_file_that_may_not_be_written_keeps_its_time() {
+        let place = Place::new("undo-read-only");
+        place.write("a.txt", "one");
+        let file = fs::File::open(place.file("a.txt")).unwrap();
+        let long_ago = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        file.set_modified(long_ago).unwrap();
+        file.set_permissions(fs::Permissions::from_mode(0o400))
+            .unwrap();
+        let before = place.everything();
+        let mut undo = Undo::default();
+        place.run(&mut undo, "rm -f DIR/a.txt");
         undo.settle();
         undo.swap();
         assert_alike(&place.everything(), &before);
