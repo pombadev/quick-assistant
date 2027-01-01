@@ -10,6 +10,7 @@ mod drop;
 mod ears;
 mod flight;
 mod job;
+mod look;
 mod mode;
 mod mouse;
 mod name;
@@ -67,7 +68,7 @@ use smithay_client_toolkit::{
     shell::wlr_layer::{Anchor, KeyboardInteractivity},
 };
 use std::path::PathBuf;
-use std::process::{Command, ExitCode, Stdio};
+use std::process::ExitCode;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use terminal::{News, Terminal};
@@ -1154,21 +1155,16 @@ impl App {
             .as_ref()
             .map_or((1920.0, 1080.0), |o| self.output_size(o));
         let pixels_per_unit = (PICTURE_WIDTH / width.max(height)).min(1.0);
+        let pixels = |units: f32| (units * pixels_per_unit).round().max(1.0) as u32;
+        let size = (pixels(width), pixels(height));
         let events = self.events.clone();
         std::thread::spawn(move || {
             let path = remote::folder().join("screen.png");
-            let mut grim = Command::new("grim");
-            grim.arg("-s").arg(pixels_per_unit.to_string());
-            if let Some(name) = name {
-                grim.arg("-o").arg(name);
+            let taken = look::take(name.as_deref(), size, &path);
+            if let Err(problem) = &taken {
+                eprintln!("No picture of the screen: {problem}");
             }
-            let taken = grim
-                .arg(&path)
-                .stderr(Stdio::null())
-                .status()
-                .is_ok_and(|s| s.success());
-            let size = picture_size(&path);
-            let picture = size.filter(|_| taken).map(|size| Picture {
+            let picture = taken.is_ok().then_some(Picture {
                 path,
                 pixels_per_unit,
                 size,
@@ -2929,16 +2925,6 @@ fn row(job: &Job) -> Row {
         state,
         shade,
     }
-}
-
-fn picture_size(path: &std::path::Path) -> Option<(u32, u32)> {
-    use std::io::Read;
-    let mut head = [0u8; 24];
-    std::fs::File::open(path).ok()?.read_exact(&mut head).ok()?;
-    let number =
-        |at: usize| u32::from_be_bytes([head[at], head[at + 1], head[at + 2], head[at + 3]]);
-    head.starts_with(b"\x89PNG")
-        .then(|| (number(16), number(20)))
 }
 
 #[cfg(test)]

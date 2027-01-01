@@ -23,7 +23,7 @@ Release builds use full link-time optimisation and are slow. For quicker test bu
 CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_TARGET_DIR=target/quick cargo test --release
 ```
 
-- Ignored tests measure speed (`speed_of_the_card`, `speed_of_the_robot`, `speed_of_the_terminal`) or play recordings to the name listener (`try_recordings`). Run them with `-- --ignored --nocapture`.
+- Ignored tests measure speed (`speed_of_the_card`, `speed_of_the_robot`, `speed_of_the_terminal`), play recordings to the name listener (`try_recordings`) or take a picture of the real screen (`try_screen`). Run them with `-- --ignored --nocapture`.
 - To look at drawings without a desktop, give a drawing test a file to write: `CARD_SHEET=/tmp/card.png cargo test --release draws_every_card`. `src/robot.rs` has `ROBOT_SHEET`, `ROBOT_LOOKS`, `ROBOT_FOLDS` and `ROBOT_ICON`.
 - `examples/click.rs` and `examples/keys.rs` are a pretend mouse and keyboard for trying the program on a hidden desktop. Give such a desktop its own `XDG_RUNTIME_DIR`, `XDG_STATE_HOME` and `XDG_CONFIG_HOME`, so it does not touch the installed assistant.
 

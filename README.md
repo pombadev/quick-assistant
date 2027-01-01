@@ -23,15 +23,13 @@ These are needed only for some things:
 |---|---|
 | [voxtype](https://github.com/peteonrails/voxtype) and `pw-record` (PipeWire) | talking to it |
 | `espeak-ng` | listening for its name |
-| `grim` | looking at the screen |
-| `wl-clipboard` | copy and paste, asking about selected text |
 | `wtype` | typing in other apps |
 | `playerctl`, `wpctl` | music and sound volume |
 | [Antigravity's `agy`](https://antigravity.google/docs/cli), signed in with `agy login` | using Antigravity in place of Claude |
 
 On Arch, all but voxtype:
 
-    sudo pacman -S --needed zsh rustup espeak-ng pipewire-audio grim wl-clipboard wtype playerctl wireplumber
+    sudo pacman -S --needed zsh rustup espeak-ng pipewire-audio wtype playerctl wireplumber
 
 ## Install
 

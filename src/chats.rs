@@ -3,7 +3,6 @@ use serde_json::{Value, json};
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
-use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const RECORD: &str = "chats.jsonl";
@@ -39,9 +38,9 @@ fn seconds_now() -> u64 {
 }
 
 fn local_time() -> String {
-    let date = Command::new("date").arg("+%Y-%m-%d %H:%M").output();
-    date.map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
-        .unwrap_or_default()
+    jiff::ZonedDateTime::now()
+        .strftime("%Y-%m-%d %H:%M")
+        .to_string()
 }
 
 pub fn record(folder: &Path, chat: &str, asked: &str, answer: &str) {

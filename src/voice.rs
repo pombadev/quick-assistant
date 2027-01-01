@@ -1,7 +1,8 @@
 use crate::{ears, name};
-use std::io::Write;
+use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use wl_clipboard_rs::{copy, paste};
 
 const JUST_THE_CALL: usize = ears::RATE * 13 / 10;
 
@@ -94,35 +95,26 @@ pub fn yes_or_no(heard: &str) -> Option<bool> {
 }
 
 pub fn clipboard_text() -> Option<String> {
-    let output = Command::new("wl-paste")
-        .args(["--no-newline", "--type", "text"])
-        .output()
-        .ok()?;
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+    text_in(paste::ClipboardType::Regular)
 }
 
 /// What is selected in any app right now, without having been copied.
 pub fn selected_text() -> Option<String> {
-    let output = Command::new("wl-paste")
-        .args(["--primary", "--no-newline", "--type", "text"])
-        .output()
-        .ok()?;
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+    text_in(paste::ClipboardType::Primary)
 }
 
+fn text_in(clipboard: paste::ClipboardType) -> Option<String> {
+    let (mut pipe, _) =
+        paste::get_contents(clipboard, paste::Seat::Unspecified, paste::MimeType::Text).ok()?;
+    let mut text = vec![];
+    pipe.read_to_end(&mut text).ok()?;
+    Some(String::from_utf8_lossy(&text).into_owned())
+}
+
+/// A thread of its own goes on handing out the text, until something else is copied.
 pub fn copy(text: &str) {
-    if let Ok(mut child) = Command::new("wl-copy").stdin(Stdio::piped()).spawn() {
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(text.as_bytes());
-        }
-        let _ = child.wait();
-    }
+    let text = copy::Source::Bytes(text.as_bytes().into());
+    let _ = copy::Options::new().copy(text, copy::MimeType::Text);
 }
 
 #[cfg(test)]
