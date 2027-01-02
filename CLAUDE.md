@@ -4,6 +4,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Quick Assistant is a floating robot for Wayland desktops that puts an AI (Claude, or Google's Antigravity) in a small box, called up by typing or by voice. It is one Rust program that draws everything itself: no GTK, Qt or Quickshell.
 
+The mascot is called Bendy.
+
 ## Commands
 
 Run cargo from the repository folder. `.cargo/config.toml` points to `vendor/ghostty` and `target/downloads`, and is not found from elsewhere, not even with `--manifest-path`.
