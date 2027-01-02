@@ -10,7 +10,7 @@ const FILE: &str = "plans.json";
 const MOST_PLANS: usize = 50;
 /// Each run uses the subscription while nobody is looking.
 const MOST_JOBS: usize = 10;
-/// Something that comes back every day or week is left out if it is later than this, and waits for its next time.
+/// A job that comes back every day or week is left out if it is later than this, and waits for its next time.
 const LATEST_REPEAT: Duration = Duration::from_secs(12 * 60 * 60);
 /// The clock is looked at every minute, so anything later than this was missed.
 const MISSED_AFTER: Duration = Duration::from_secs(2 * 60);
@@ -56,6 +56,10 @@ struct Plan {
     repeat: Option<Repeat>,
     /// A reminder that was shown, but not seen yet. The file does not say so: after a restart it is shown again.
     is_shown: bool,
+    /// When a reminder that comes back was shown last, until it is seen.
+    unseen: Option<Timestamp>,
+    /// That was before a restart, so it is shown once more.
+    comes_again: bool,
 }
 
 /// Something whose time has come.
@@ -145,6 +149,8 @@ impl Plans {
             next,
             repeat,
             is_shown: false,
+            unseen: None,
+            comes_again: false,
         };
         let answer = format!("Set. {}", plan.in_words(now));
         self.plans.push(plan);
@@ -199,7 +205,7 @@ impl Plans {
     }
 
     fn is_due(plan: &Plan, now: Timestamp) -> bool {
-        !plan.is_shown && plan.next <= now
+        plan.comes_again || !plan.is_shown && plan.next <= now
     }
 
     pub fn has_due(&self, now: Timestamp) -> bool {
@@ -227,21 +233,26 @@ impl Plans {
                 .repeat
                 .as_ref()
                 .and_then(|repeat| repeat.last_before(now));
-            let meant = last.map_or(plan.next, |last| last.max(plan.next));
+            let first = plan.unseen.unwrap_or(plan.next);
+            let meant = last.map_or(first, |last| last.max(first));
             let late = Duration::try_from(meant.duration_until(moment)).unwrap_or_default();
             let next = plan
                 .repeat
                 .as_ref()
                 .and_then(|repeat| repeat.next_after(now));
             match next {
-                Some(next) => self.plans[at].next = next,
+                Some(next) => {
+                    self.plans[at].next = next;
+                    self.plans[at].comes_again = false;
+                    self.plans[at].unseen = (plan.kind == Kind::Reminder).then_some(meant);
+                }
                 None if plan.kind == Kind::Reminder => self.plans[at].is_shown = true,
                 None => {
                     self.plans.remove(at);
                 }
             }
             self.save_or_complain();
-            if next.is_some() && late > LATEST_REPEAT {
+            if next.is_some() && late > LATEST_REPEAT && plan.kind != Kind::Reminder {
                 continue;
             }
             return Some(Due {
@@ -257,12 +268,17 @@ impl Plans {
 
     /// The user saw this reminder, so it need not come again after a restart.
     pub fn was_seen(&mut self, number: u64) {
-        let before = self.plans.len();
-        self.plans
-            .retain(|plan| !(plan.number == number && plan.is_shown));
-        if self.plans.len() != before {
-            self.save_or_complain();
+        let was_shown =
+            |plan: &Plan| plan.number == number && (plan.is_shown || plan.unseen.is_some());
+        let Some(at) = self.plans.iter().position(was_shown) else {
+            return;
+        };
+        if self.plans[at].is_shown {
+            self.plans.remove(at);
+        } else {
+            self.plans[at].unseen = None;
         }
+        self.save_or_complain();
     }
 }
 
@@ -288,6 +304,7 @@ impl Plan {
                 at: time(repeat["at"].as_str()?)?,
             }),
         };
+        let unseen: Option<Timestamp> = saved["unseen"].as_str().and_then(|at| at.parse().ok());
         Some(Self {
             number: saved["number"].as_u64()?,
             kind,
@@ -295,6 +312,8 @@ impl Plan {
             next: saved["next"].as_str()?.parse().ok()?,
             repeat,
             is_shown: false,
+            comes_again: unseen.is_some(),
+            unseen,
         })
     }
 
@@ -311,6 +330,9 @@ impl Plan {
                 .map(|file| file.to_string_lossy().into_owned())
                 .collect();
             plan["job"] = json!({"chrome": access.chrome, "files": files});
+        }
+        if let Some(unseen) = self.unseen {
+            plan["unseen"] = json!(unseen.to_string());
         }
         if let Some(repeat) = &self.repeat {
             plan["repeat"] = json!({
@@ -693,6 +715,33 @@ mod tests {
         let too_late = plans.take_due(&at(8, 7, 0), true);
         assert_eq!(too_late, None, "yesterday's is no use any more");
         assert!(plans.take_due(&at(8, 8, 0), true).is_some());
+    }
+
+    #[test]
+    fn a_reminder_that_repeats_comes_until_it_is_seen() {
+        let folder = Folder::new("repeats-unseen");
+        let mut plans = Plans::load(&folder.0);
+        plans
+            .add(Kind::Reminder, "every monday 19:00 bins", &at(2, 15, 0))
+            .unwrap();
+        let due = plans.take_due(&at(4, 19, 0), true).unwrap();
+        assert!(!due.was_missed);
+        assert_eq!(plans.take_due(&at(4, 19, 1), true), None, "only once");
+
+        let mut plans = Plans::load(&folder.0);
+        assert!(plans.has_due(at(5, 9, 0).timestamp()));
+        let due = plans.take_due(&at(5, 9, 0), true).unwrap();
+        assert_eq!(due.time, "yesterday at 19:00");
+        assert!(due.was_missed);
+        plans.was_seen(due.number);
+
+        let mut plans = Plans::load(&folder.0);
+        assert_eq!(plans.take_due(&at(5, 9, 0), true), None);
+        let late = plans.take_due(&at(13, 12, 0), true).unwrap();
+        assert_eq!(
+            late.time, "Monday 11 January at 19:00",
+            "also after more than 12 hours"
+        );
     }
 
     #[test]

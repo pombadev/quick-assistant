@@ -1,6 +1,6 @@
 //! Things that go along with a question: text that was selected in another app, and dropped files.
 use crate::asking::Question;
-use crate::undo::split_command;
+use crate::undo::{MEANS_MORE_TO_THE_SHELL, split_command};
 use std::path::{Path, PathBuf};
 
 const LONGEST_TEXT: usize = 100_000;
@@ -81,7 +81,7 @@ impl Attached {
         }
     }
 
-    fn for_claude(&self) -> String {
+    fn for_the_ai(&self) -> String {
         match self {
             // The text must not be able to close its own marks and pass the rest off as the user's words.
             Self::Text(text) => {
@@ -97,7 +97,7 @@ impl Attached {
 
 pub fn message(words: &str, attached: &[Attached]) -> String {
     std::iter::once(words.to_owned())
-        .chain(attached.iter().map(Attached::for_claude))
+        .chain(attached.iter().map(Attached::for_the_ai))
         .collect::<Vec<_>>()
         .join("\n\n")
 }
@@ -171,11 +171,11 @@ fn is_given(path: &Path, given: &[PathBuf]) -> bool {
 
 /// Whether a command does nothing but list and show given files. Anything out of the ordinary counts as no.
 fn only_reads(command: &str, given: &[PathBuf]) -> bool {
-    const HAS_A_MEANING_TO_THE_SHELL: [char; 16] = [
-        '$', '`', '<', '>', '*', '?', '[', '{', '~', '\\', '!', '#', '^', '=', '(', '&',
-    ];
     let command = command.replace(" 2>/dev/null", "").replace("&&", ";");
-    if given.is_empty() || command.contains(HAS_A_MEANING_TO_THE_SHELL) {
+    if given.is_empty()
+        || command.contains(MEANS_MORE_TO_THE_SHELL)
+        || command.contains(['^', '=', '&'])
+    {
         return false;
     }
     let mut folder = PathBuf::new();

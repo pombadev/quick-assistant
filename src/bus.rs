@@ -13,7 +13,7 @@ pub const SIGNAL: u8 = 4;
 const WANTS_NO_ANSWER: u8 = 1;
 const LARGEST_MESSAGE: usize = 1 << 20;
 
-/// Values laid out the way D-Bus wants them: little-endian, each lined up to its own size.
+/// Values laid out the way D-Bus wants them: the smallest byte first, each lined up to its own size.
 #[derive(Default)]
 pub struct Packer(pub Vec<u8>);
 

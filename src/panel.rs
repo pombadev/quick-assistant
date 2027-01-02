@@ -100,8 +100,8 @@ impl Screen {
         Ok(Self {
             compositor: CompositorState::bind(globals, qh).map_err(|_| missing("windows"))?,
             layers: LayerShell::bind(globals, qh)
-                .map_err(|_| missing("floating windows (layer shell)"))?,
-            shm: Shm::bind(globals, qh).map_err(|_| missing("shared memory"))?,
+                .map_err(|_| missing("windows above all others (\"layer shell\")"))?,
+            shm: Shm::bind(globals, qh).map_err(|_| missing("a way to hand over pictures"))?,
             viewporter: globals.bind(qh, 1..=1, Quiet).ok(),
             scales: globals.bind(qh, 1..=1, Quiet).ok(),
         })

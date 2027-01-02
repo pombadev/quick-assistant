@@ -2,7 +2,7 @@
 use crate::ai::{Ai, Reply, RunningAi, Setup, said_instead};
 use crate::asking::{Ask, Question};
 use crate::claude::{self, INSTRUCTIONS};
-use crate::{Event, notes};
+use crate::{Event, chat_folder, notes};
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use smithay_client_toolkit::reexports::calloop::channel::Sender;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::future::{Future, poll_fn};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll, Wake, Waker};
@@ -631,6 +631,16 @@ impl Field {
 
 pub const SEVERAL_FILES: &str = "Files";
 
+/// For the shell, so that it stays one word whatever is in it.
+fn quoted(path: &str) -> String {
+    let is_plain = |c: char| c.is_alphanumeric() || "/._-+,@".contains(c);
+    if path.chars().all(is_plain) {
+        path.to_owned()
+    } else {
+        format!("'{}'", path.replace('\'', "'\\''"))
+    }
+}
+
 /// The tool and its input as Claude would have called it, so that the card, Undo and dropped files work the same.
 fn in_claudes_terms(call: &Value) -> (String, Value) {
     let given = &call["rawInput"];
@@ -645,10 +655,18 @@ fn in_claudes_terms(call: &Value) -> (String, Value) {
         .as_str()
         .or(word(["Path", "path"]));
     match (call["kind"].as_str(), changes.as_slice()) {
-        (Some("execute"), _) if let Some(command) = word(["CommandLine", "command"]) => (
-            "Bash".into(),
-            json!({"command": command, "description": word(["toolSummary", "description"])}),
-        ),
+        (Some("execute"), _) if let Some(command) = word(["CommandLine", "command"]) => {
+            let command = match word(["Cwd", "cwd"]) {
+                Some(folder) if !folder.is_empty() && Path::new(folder) != chat_folder() => {
+                    format!("cd {} && {command}", quoted(folder))
+                }
+                _ => command.to_owned(),
+            };
+            (
+                "Bash".into(),
+                json!({"command": command, "description": word(["toolSummary", "description"])}),
+            )
+        }
         (Some("edit"), [change]) => match change["oldText"].as_str() {
             Some(old) => {
                 let input = json!({
@@ -733,10 +751,11 @@ fn in_words(ai: Ai, error: &Error) -> String {
             ai.program()
         );
     }
-    match &error.data {
+    let why = match &error.data {
         Some(Value::String(more)) => format!("{}: {more}", error.message),
         _ => error.message.clone(),
-    }
+    };
+    format!("{} reported a problem: {why}", ai.name())
 }
 
 /// Runs one task on this thread until it is done.
@@ -775,6 +794,20 @@ mod tests {
     }
 
     #[test]
+    fn a_command_for_another_folder_says_so() {
+        let command = |folder: &str| {
+            let call = json!({"kind": "execute",
+                "rawInput": {"CommandLine": "rm a.txt", "Cwd": folder}});
+            let (_, input) = in_claudes_terms(&call);
+            input["command"].as_str().unwrap().to_owned()
+        };
+        assert_eq!(command("/x/y"), "cd /x/y && rm a.txt");
+        assert_eq!(command("/x/it's here"), r"cd '/x/it'\''s here' && rm a.txt");
+        assert_eq!(command(chat_folder().to_str().unwrap()), "rm a.txt");
+        assert_eq!(command(""), "rm a.txt");
+    }
+
+    #[test]
     fn a_file_change_is_shown_and_kept_like_claudes() {
         let file = std::env::temp_dir().join(format!("bendy-acp-{}", std::process::id()));
         std::fs::write(&file, "aa\nbb\naa\n").unwrap();
@@ -802,7 +835,7 @@ mod tests {
         let call = json!({"kind": "other", "title": "Send mail", "rawInput": {"to": "Sam"}});
         let (tool, input) = in_claudes_terms(&call);
         let question = claude::question("1", &tool, &input);
-        assert_eq!(question.title, "Use Send mail?");
+        assert_eq!(question.title, "Use “Send mail”?");
         assert!(question.detail.iter().any(|line| line.text.contains("Sam")));
         let (tool, input) = in_claudes_terms(
             &json!({"kind": "delete", "locations": [{"path": "/x/a"}, {"path": "/x/b"}]}),

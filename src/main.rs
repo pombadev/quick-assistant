@@ -112,6 +112,7 @@ const MOST_AT_ONCE: usize = 4;
 /// Comes before what was said by voice. The instructions tell the AI what it means.
 const SAID_ALOUD: &str = "[Said aloud]\n\n";
 const MOST_LISTED: usize = 5;
+const SCROLL_FIRST: &str = "Scroll to the end of it first, then say yes.";
 const MOST_RECENT: usize = 3;
 /// How long the button says that it copied the answer.
 const COPIED_FOR: Duration = Duration::from_secs(2);
@@ -586,6 +587,7 @@ impl App {
         let idle = idle && self.mode != Mode::Away;
         if idle
             && (self.job.ai.is_some() || self.job.chat.is_some())
+            && self.job.attached.is_empty()
             && self.job.last_used.elapsed() > CHAT_KEPT_FOR
         {
             self.forget_chat();
@@ -594,11 +596,15 @@ impl App {
             let is_notice = self.notice;
             let is_old = |job: &Job| {
                 let is_needed = job.unseen && (is_notice || job.waits_for_user);
-                !job.is_busy() && !is_needed && job.last_used.elapsed() > CHAT_KEPT_FOR
+                let is_done = !job.is_busy() && !is_needed && !job.has_something_unsent();
+                is_done && job.last_used.elapsed() > CHAT_KEPT_FOR
             };
             while let Some(at) = self.parked.iter().position(is_old) {
                 self.parked.remove(at).delete_backup();
             }
+        }
+        if self.shows_jobs() {
+            self.job.unseen = false;
         }
         self.copied_at.take_if(|at| at.elapsed() >= COPIED_FOR);
         self.tray.tell(self.news_for_tray());
@@ -684,7 +690,7 @@ impl App {
             Event::Ai(number, reply) => self.ai_says(number, reply),
             Event::Heard(words) => self.heard(words),
             Event::TalksOverHim(check, words) => self.talks_over_him(check, &words),
-            Event::TalksLouder => self.is_interrupted(),
+            Event::TalksLouder => self.was_interrupted(),
             Event::Loudness(loudness) => {
                 self.card_changed |= self.is_hearing() && self.card.heard(loudness);
             }
@@ -704,8 +710,10 @@ impl App {
             Event::Selected(text) => self.selected(text.as_deref().and_then(Attached::text)),
             Event::Dropped(files) => self.dropped(files),
             Event::Kept(number, kept) => {
-                if let Some(job) = self.every_job().find(|job| job.number == number) {
-                    job.was_kept(*kept);
+                let rules = self.rules();
+                let job = self.every_job().find(|job| job.number == number);
+                if let Some(told) = job.map(|job| job.was_kept(*kept, &rules)) {
+                    self.was_told(number, told);
                 }
             }
             Event::Undone(number, done) => self.undone(number, *done),
@@ -1071,22 +1079,31 @@ impl App {
         if self.notice {
             self.news_was_seen();
         }
-        if self.is_in_use() && self.welcome.is_none() && self.settings_screen.is_none() {
+        let has_shown_jobs = self.shows_jobs();
+        if has_shown_jobs {
             self.job.unseen = false;
             self.forget_reminders(usize::MAX);
         }
+        let may_tell = self.is_in_use() && !has_shown_jobs && self.terminal.is_none();
         for job in self.every_job() {
             if !job.is_busy() && !job.unseen {
                 job.delete_backup();
             }
         }
         self.hide();
+        let has_news = self
+            .finished_unseen()
+            .iter()
+            .any(|job| job.is_reminder() || self.mode != Mode::Away);
+        if may_tell && has_news {
+            self.show_news();
+        }
     }
 
     fn hide(&mut self) {
         self.end_conversation();
         self.leave_settings();
-        self.stop_talking();
+        self.stop_hearing();
         self.hush();
         self.open = false;
         (self.folded, self.unfolding, self.folds_again) = (false, false, false);
@@ -1417,7 +1434,15 @@ impl App {
             Ai::Claude => Claude::start(setup).map(|ai| Box::new(ai) as _),
             _ => Acp::start(ai, setup).map(|ai| Box::new(ai) as _),
         };
-        started.map_err(|error| format!("I could not start the {} program: {error}", ai.program()))
+        started.map_err(|error| {
+            eprintln!("Could not start {}: {error}", ai.program());
+            let why = if error.kind() == std::io::ErrorKind::NotFound {
+                "It does not seem to be installed."
+            } else {
+                "The system did not let me."
+            };
+            format!("I could not start the program {}. {why}", ai.program())
+        })
     }
 
     // ---- several jobs at once
@@ -1427,21 +1452,24 @@ impl App {
     }
 
     /// The box is there, with more than a note that something is done.
-    fn is_in_use(&self) -> bool {
-        self.open && !self.notice && !self.folded
+    /// Whether the user sees the chat and the list of others, and not something that stands in their place.
+    fn shows_jobs(&self) -> bool {
+        self.is_in_use()
+            && self.welcome.is_none()
+            && self.settings_screen.is_none()
+            && self.undoing.is_none()
+            && !self.offers_download
+            && !self.shows_old_chats
     }
 
-    fn stop_talking(&mut self) {
-        if matches!(self.job.phase, Phase::Listening) {
-            self.ears.cancel();
-            self.job.back_from_listening();
-        }
+    fn is_in_use(&self) -> bool {
+        self.open && !self.notice && !self.folded
     }
 
     /// Puts the box into the robot's head. Its window stays, empty, so that the head can still be dragged.
     fn fold(&mut self) {
         self.end_conversation();
-        self.stop_talking();
+        self.stop_hearing();
         self.card.mouse_moved(None);
         self.fly(Way::IntoHead);
         self.leave_cards();
@@ -1565,7 +1593,7 @@ impl App {
 
     fn put_in_box(&mut self, job: Job) {
         self.end_conversation();
-        self.stop_talking();
+        self.stop_hearing();
         let mut old = std::mem::replace(&mut self.job, job);
         // Words that wait for files to be put back wait in their own chat.
         old.draft = self.held_words.take().unwrap_or_else(|| self.card.typed());
@@ -1582,7 +1610,7 @@ impl App {
     }
 
     fn park(&mut self, mut job: Job) {
-        if job.is_blank() && job.draft.is_empty() && job.attached.is_empty() {
+        if job.is_blank() && !job.has_something_unsent() {
             return job.delete_backup();
         }
         if !job.is_busy() {
@@ -1593,7 +1621,7 @@ impl App {
             && let Some(at) = self
                 .parked
                 .iter()
-                .position(|job| !job.is_busy() && !job.unseen)
+                .position(|job| !job.is_busy() && !job.unseen && !job.has_something_unsent())
         {
             self.parked.remove(at).delete_backup();
         }
@@ -1668,7 +1696,11 @@ impl App {
             return;
         };
         self.notice = false;
-        self.job.unseen &= number != self.job.number;
+        // The note showed only the beginning of the others, so they stay until they are opened.
+        for job in self.every_job() {
+            job.unseen &= number != job.number;
+            job.waits_for_user |= job.unseen && job.is_idle();
+        }
         self.bring(number);
     }
 
@@ -2077,6 +2109,10 @@ impl App {
             return;
         };
         (job.ai, job.chat, job.turns) = (connection, None, 0);
+        job.remark = Some(
+            "The AI no longer has this chat, so a new one began. It does not know what was said before."
+                .into(),
+        );
         if matches!(job.phase, Phase::Working) {
             job.turns = 1;
             let message = job.sent.clone();
@@ -2214,7 +2250,7 @@ impl App {
             return;
         };
         if !self.card.has_shown_all(&asking.question.detail) {
-            asking.nudge = Some("Scroll to the end of it first, then say yes.");
+            asking.nudge = Some(SCROLL_FIRST);
             return;
         }
         let covers_request = asking.question.yes_covers_request;
@@ -2239,10 +2275,15 @@ impl App {
         let Phase::Asking(asking) = &mut self.job.phase else {
             return;
         };
-        match asking.settle(own_words) {
+        let outcome = asking.settle(own_words);
+        self.settled(outcome);
+    }
+
+    fn settled(&mut self, outcome: Outcome) {
+        match outcome {
             Outcome::Unanswered => {}
             Outcome::NextQuestion => {
-                let own_words = asking.own_words();
+                let own_words = self.job.asking().map(Asking::own_words).unwrap_or_default();
                 self.card.clear_input();
                 self.card.insert(&own_words);
             }
@@ -2258,15 +2299,22 @@ impl App {
         let Phase::Asking(asking) = &mut self.job.phase else {
             return self.submit(words);
         };
-        match asking.what_is_meant(words) {
+        let meaning = asking.what_is_meant(words);
+        let lacks = asking
+            .what_a_spoken_yes_lacks()
+            .filter(|_| spoken && self.conversation.is_some());
+        match meaning {
+            Meaning::Yes | Meaning::Picked if lacks.is_some() => asking.nudge = lacks,
+            Meaning::OwnWords if lacks.is_some() && voice::starts_with_yes(words) => {
+                asking.nudge = lacks;
+            }
+            Meaning::OwnWords if lacks.is_some() && asking.ask().is_some() => {
+                asking.own_words_started();
+                let outcome = asking.settle_without_a_yes(words);
+                self.settled(outcome);
+            }
             Meaning::Yes => self.approve(),
             Meaning::No => self.refuse(),
-            // Others in the room can say yes too, and here nobody called him.
-            Meaning::Picked
-                if spoken && self.conversation.is_some() && asking.needs_a_clear_yes() =>
-            {
-                asking.nudge = Some("For this one, click Choose, or type yes.");
-            }
             Meaning::Picked => self.settle(""),
             Meaning::WhichOne => asking.nudge = Some("Which one? Say its name or number."),
             Meaning::OwnWords => {
@@ -2359,8 +2407,7 @@ impl App {
     fn finished(&mut self, number: u64) {
         let (is_in_box, is_in_use) = (number == self.job.number, self.is_in_use());
         // They close together with the box, so the note about it comes then.
-        let settings = self.settings_screen.as_ref();
-        let is_behind_settings = settings.is_some_and(|screen| !screen.box_was_open);
+        let is_covered = is_in_use && !self.shows_jobs();
         let Some(job) = self.every_job().find(|job| job.number == number) else {
             return;
         };
@@ -2370,7 +2417,7 @@ impl App {
         let spoken = job.spoken_answer().map(str::to_owned);
         // The user may not notice something that started by itself, even with the box open.
         job.waits_for_user = job.planned.is_some() && !is_in_box;
-        job.unseen = !is_in_use || is_behind_settings || job.waits_for_user;
+        job.unseen = !is_in_use || is_covered || job.waits_for_user;
         if !is_in_use && self.terminal.is_none() && self.mode != Mode::Away {
             self.show_news();
         }
@@ -2680,7 +2727,7 @@ impl App {
         self.notice = false;
         self.end_conversation();
         self.send_keys_to_terminal(false);
-        self.stop_talking();
+        self.stop_hearing();
         self.show(true);
         self.folds_again = folds_again;
         let draft = self.leave_screens().unwrap_or_else(|| self.card.typed());
@@ -3188,7 +3235,8 @@ impl App {
             said.push((talk.asked.clone(), talk.answer.trim().to_owned()));
             self.job.show_talk(said);
             if talk.waits_for_answer {
-                let cut_off = "The terminal closed before Claude was done. Ask again to carry on.";
+                let cut_off =
+                    "The terminal closed before the answer was done. Ask again to carry on.";
                 self.job.problem = Some(
                     if talk.was_stopped_by_user() {
                         "Stopped."
@@ -3448,6 +3496,7 @@ impl App {
     }
 
     fn job_content(&self) -> Content {
+        let remark = self.job.remark.clone().unwrap_or_default();
         let asked = self.job.asked.clone();
         let problem = self.job.problem.clone().unwrap_or_default();
         match &self.job.phase {
@@ -3474,7 +3523,11 @@ impl App {
                     String::new()
                 },
                 answer: self.job.answer.clone(),
-                note: problem,
+                note: [problem, remark]
+                    .into_iter()
+                    .filter(|one| !one.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
                 typing: true,
                 ..Content::default()
             },
@@ -3518,6 +3571,7 @@ impl App {
                     asked,
                     answer: self.job.answer.clone(),
                     buttons,
+                    note: remark,
                     quiet_buttons: self.buttons_under_answer(),
                     typing: true,
                     ..Content::default()
@@ -3605,7 +3659,7 @@ impl App {
             content.detail = question.detail.clone();
             content.note = asking
                 .nudge
-                .filter(|_| !all_shown)
+                .filter(|nudge| !all_shown || *nudge != SCROLL_FIRST)
                 .map_or(question.note.clone(), str::to_owned);
             let no = Button {
                 key: typed_key(false),

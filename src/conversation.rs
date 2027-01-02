@@ -239,11 +239,11 @@ impl App {
         let is_user = !voice::is_his(words, &said, &self.settings.assistant);
         self.ears.talks_over_him(check, is_user);
         if is_user {
-            self.is_interrupted();
+            self.was_interrupted();
         }
     }
 
-    pub fn is_interrupted(&mut self) {
+    pub fn was_interrupted(&mut self) {
         let Some(conversation) = &mut self.conversation else {
             return;
         };
@@ -330,6 +330,12 @@ impl App {
             self.listen_on();
             return true;
         }
+        // Noise is often written down as a small word, and must not keep the microphone open for ever.
+        if voice::needs_no_answer(words) {
+            self.job.back_from_listening();
+            self.listen_on();
+            return true;
+        }
         conversation.last_word = Instant::now();
         self.is_hushed = false;
         if voice::ends_talk(words, &self.settings.assistant) {
@@ -340,9 +346,6 @@ impl App {
             if self.job.is_busy() {
                 self.stop_work();
             }
-            self.listen_on();
-        } else if voice::needs_no_answer(words) {
-            self.job.back_from_listening();
             self.listen_on();
         } else {
             return false;

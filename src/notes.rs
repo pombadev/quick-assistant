@@ -1,5 +1,5 @@
-//! A short list of things to know about the user. Claude reads it at the start of every chat.
-//! It is a plain file the user can edit; Claude adds to it only after the user says yes on the card.
+//! A short list of things to know about the user. The AI reads it at the start of every chat.
+//! It is a plain file the user can edit; the AI adds to it only after the user says yes on the card.
 use std::path::PathBuf;
 
 const LIMIT: usize = 2000;

@@ -393,8 +393,14 @@ impl Listener {
             Err(error) => {
                 self.watch = None;
                 self.talk = None;
+                eprintln!("Could not start pw-record: {error}");
+                let why = if error.kind() == std::io::ErrorKind::NotFound {
+                    "The program pw-record is missing. It belongs to PipeWire."
+                } else {
+                    "The system did not let me."
+                };
                 self.say(Event::CannotHear(format!(
-                    "I could not open the microphone with pw-record: {error}"
+                    "I could not open the microphone. {why}"
                 )));
             }
         }
@@ -405,8 +411,9 @@ impl Listener {
         let started = std::fs::create_dir_all(&self.folder)
             .and_then(|()| std::fs::write(&file, FILTER))
             .and_then(|()| {
-                Command::new("pipewire")
-                    .arg("-c")
+                // It ends together with this program, however that comes about.
+                Command::new("setpriv")
+                    .args(["--pdeathsig", "KILL", "pipewire", "-c"])
                     .arg(&file)
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
@@ -507,6 +514,7 @@ impl Listener {
         self.talk = Some(Talk {
             sound: sound.clone(),
             woken_by: Some(name.clone()),
+            call_ended: Some(sound.len()),
             is_checked_as: Some(self.checks_started),
             counts_from: END_OF_NAME,
             ..Talk::new(Until::Quiet)
@@ -621,12 +629,10 @@ impl Listener {
         self.say(Event::TalkEnded);
         let events = self.events.clone();
         std::thread::spawn(move || {
-            let _ = events.send(
-                match voice::words_in(&talk.sound, talk.woken_by.as_deref()) {
-                    Ok(words) => Event::Heard(words),
-                    Err(problem) => Event::CannotHear(problem),
-                },
-            );
+            let _ = events.send(match talk.words() {
+                Ok(words) => Event::Heard(words),
+                Err(problem) => Event::CannotHear(problem),
+            });
         });
     }
 }
@@ -807,8 +813,10 @@ struct Talk {
     loud: Vec<f32>,
     /// Of the speech in the last piece of sound, or 0 without any.
     latest_loudness: f32,
-    /// The name that was called.
+    /// The name he listens for.
     woken_by: Option<String>,
+    /// Where in the sound he was called by it.
+    call_ended: Option<usize>,
     /// The number of the check that is still running, on whether it was called at all.
     is_checked_as: Option<u64>,
     /// He is speaking, so it may be his own voice.
@@ -834,11 +842,19 @@ impl Talk {
             loud: vec![],
             latest_loudness: 0.0,
             woken_by: None,
+            call_ended: None,
             is_checked_as: None,
             is_over_him: false,
             goes_on_for: None,
             counts_from: 0.0,
             least_loudness: 0.0,
+        }
+    }
+
+    fn words(&self) -> Result<Option<String>, String> {
+        match (&self.woken_by, self.call_ended) {
+            (Some(name), Some(at)) => voice::words_after_call(&self.sound, name, at),
+            (name, _) => voice::words_in(&self.sound, name.as_deref()),
         }
     }
 

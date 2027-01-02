@@ -15,7 +15,7 @@ You need:
   sway. GNOME does not have it.
 - A 64-bit Intel or AMD computer. The ready-built terminal part in `vendor/ghostty` is only for those.
 - [Claude Code](https://claude.com/claude-code), logged in: run `claude` once to check.
-- [Rust](https://rustup.rs) and [Node.js](https://nodejs.org), which runs `setup`. Node.js has to be 20.19, or 22.7 and newer. Tested with Rust 1.99.1 and Node.js 24.
+- [Rust](https://rustup.rs) with a C compiler such as gcc, and [Node.js](https://nodejs.org), which runs `setup`. Node.js has to be 20.19, or 22.7 and newer. Tested with Rust 1.99.1 and Node.js 24.
 
 These are needed only for some things:
 
@@ -31,7 +31,8 @@ These are needed only for some things:
 
 On Arch, all but Antigravity:
 
-    sudo pacman -S --needed nodejs rustup pipewire-audio xdg-utils wtype playerctl wireplumber
+    sudo pacman -S --needed nodejs rustup gcc pipewire-audio xdg-utils wtype playerctl wireplumber
+    rustup default stable
 
 ## Install
 
@@ -42,6 +43,11 @@ On Arch, all but Antigravity:
 This downloads a ready-built library for listening (25 MB), checks it, builds the program, puts
 it in `~/.local/bin`, starts it in the background now and at every login, and adds it to the app menu. On
 niri it also adds the shortcuts below, with one line at the end of `config.kdl`. To update, run `git pull` and then `./setup` again.
+
+Sway does not tell the system when it has started, so there add this line at the end of its settings, or Bendy does not
+start at login:
+
+    exec systemctl --user start bendy.service
 
 At the first start it asks for its name, your name, whether you want to talk to it, whether to always listen, and when to
 ask for permission.
@@ -59,7 +65,7 @@ meanwhile. If the download breaks off, it goes on from there. Afterwards this ta
 | Super+S, tapped | talk; it answers when you stop talking, or when you tap again |
 | Super+Shift+A | ask about the text you have selected, in any app |
 
-The niri shortcuts need niri 26.12 or newer: 26.04 refuses the one for talking, and with it the whole settings file. After updating niri, log out and in again, because the old version runs until then. On other desktops, set your own shortcuts to run
+The niri shortcuts need niri 26.12 or newer: 26.04 refuses the one for talking, and with it the whole settings file, so `setup` leaves them out there. After updating niri, log out and in again, because the old version runs until then. On other desktops, set your own shortcuts to run
 `bendy type`, `bendy talk` (key down), `bendy talk-end` (key up) and
 `bendy selected`.
 `bendy help` lists everything else it can do.
@@ -143,7 +149,7 @@ answer.
 **Reminders:** say or type "remind me at 5 to call the bank" or "tell me in 20 minutes to take the pizza out". It comes up
 at that time, also when you are "Away", and says it aloud unless you chose "Only show". Click the reminder to answer it, for example
 "again in 10 minutes". Reminders can come back on the days of the week you choose. What came while the computer was off or
-asleep is shown when it is back.
+asleep is shown when it is back, and what you have not seen yet comes again after a restart.
 
 **Jobs at a set time:** "every weekday at 8, tell me what is on my calendar". The job runs by itself, with your
 subscription, and the answer waits until you have seen it. Nobody is there to say yes, so the rules are strict and no mode loosens
@@ -172,6 +178,8 @@ files before changing them" in the settings. Know its limits:
 - It does not cover the built-in terminal. That runs the full Claude Code with your own settings, which may let
   it change files without asking. The mode does not apply there either.
 - For commands, it covers only files the command names. If others may have changed, it says so.
+- If something cannot be copied, for example because the disk is full or a folder to be deleted has more than 5000 things in it, you
+  are asked once more. With "Always yes" it goes ahead and says so under the answer.
 - There is no limit on size. Copying a very large file can take a while, unless the disk can share the contents (btrfs and
   XFS do). The box then says how much it is backing up. **Stop** stops at once; the file being copied is
   finished in the background and then deleted.

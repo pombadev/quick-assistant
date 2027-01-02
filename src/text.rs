@@ -1,3 +1,4 @@
+use crate::colors::DARK;
 use cosmic_text::{
     Attrs, Buffer, Color, Family, FontSystem, Metrics, Shaping, SwashCache, SwashContent,
     SwashImage, Weight, Wrap,
@@ -29,7 +30,7 @@ impl Writer {
         let mut writer = Self {
             fonts: FontSystem::new(),
             cache: SwashCache::new(),
-            link_color: Color::rgb(120, 215, 255),
+            link_color: DARK.caret,
             family: None,
         };
         writer.family = writer.first_installed(&PREFERRED_FONTS);

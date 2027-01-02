@@ -4,16 +4,33 @@ use wl_clipboard_rs::{copy, paste};
 
 const JUST_THE_CALL: usize = ears::RATE * 13 / 10;
 
-/// The words in a recording. If the assistant was called by this name, only those after it.
-pub fn words_in(sound: &[i16], woken_by: Option<&str>) -> Result<Option<String>, String> {
-    let words = hearing::words(sound, woken_by)?;
-    let words = woken_by
-        .and_then(|name| name::after_call(&words, name))
-        .unwrap_or(&words);
-    Ok(words
-        .chars()
-        .any(char::is_alphanumeric)
-        .then(|| words.to_owned()))
+/// The words in a recording. If the assistant is called by this name in it, only those after that.
+pub fn words_in(sound: &[i16], name: Option<&str>) -> Result<Option<String>, String> {
+    let words = hearing::words(sound, name)?;
+    let after_call = name.and_then(|name| name::after_call(&words, name));
+    Ok(unless_empty(after_call.unwrap_or(&words)))
+}
+
+/// Only the words after the call, which ended about here in the recording. What was said before it was not meant
+/// for him, so it is left out even if the name is not understood this time.
+pub fn words_after_call(
+    sound: &[i16],
+    name: &str,
+    call_ended: usize,
+) -> Result<Option<String>, String> {
+    let call_ended = call_ended.min(sound.len());
+    let call_began = call_ended.saturating_sub(JUST_THE_CALL);
+    for (sound, listens_for) in [(sound, Some(name)), (&sound[call_began..], None)] {
+        if let Some(words) = name::after_call(&hearing::words(sound, listens_for)?, name) {
+            return Ok(unless_empty(words));
+        }
+    }
+    Ok(unless_empty(&hearing::words(&sound[call_ended..], None)?))
+}
+
+fn unless_empty(words: &str) -> Option<String> {
+    let has_words = words.chars().any(char::is_alphanumeric);
+    has_words.then(|| words.to_owned())
 }
 
 /// Whether somebody calls the assistant in this recording: "Hey" or "Okay", and its name.
@@ -51,6 +68,23 @@ fn bare(heard: &str) -> String {
         .filter(|word| !word.is_empty())
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// "Yes, please buy it now" and the like, but not "Yes, but make it two".
+pub fn starts_with_yes(heard: &str) -> bool {
+    let words = bare(heard);
+    let wants_something_else = ["but", "no", "not", "dont", "instead"];
+    if words
+        .split(' ')
+        .any(|word| wants_something_else.contains(&word))
+    {
+        return false;
+    }
+    [
+        "yes", "yeah", "yep", "sure", "ok", "okay", "go ahead", "do it",
+    ]
+    .into_iter()
+    .any(|yes| words == yes || words.starts_with(&format!("{yes} ")))
 }
 
 /// The user is done talking. Any other words may be meant for the AI.
@@ -194,6 +228,28 @@ pub fn copy(text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn knows_a_yes_with_more_words() {
+        for yes in [
+            "Yes, please buy it now.",
+            "Okay, send the mail",
+            "Sure!",
+            "Go ahead and buy",
+        ] {
+            assert!(starts_with_yes(yes), "{yes}");
+        }
+        for other in [
+            "Yes, but make it two",
+            "No",
+            "Yesterday's",
+            "Two, please",
+            "Okay, don't",
+            "",
+        ] {
+            assert!(!starts_with_yes(other), "{other}");
+        }
+    }
 
     #[test]
     fn knows_when_the_talk_is_over() {

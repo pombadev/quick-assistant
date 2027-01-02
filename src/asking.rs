@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 /// A click this soon was aimed at whatever was on the card before.
 pub const TOO_SOON_TO_CLICK: Duration = Duration::from_millis(400);
 const FINAL_STEP: &str = "final step";
+const NO_YES: &str = " [Said aloud. This is not a yes to the final step: change what they want changed, then ask again.]";
 const FINAL_WORDS: [&str; 20] = [
     "buy",
     "purchase",
@@ -43,6 +44,8 @@ pub struct Question {
     /// One yes is enough for the rest of this request.
     pub yes_covers_request: bool,
     pub sends_a_file: bool,
+    /// It was allowed, but some of its files could not be copied before.
+    pub lacks_backup: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -171,6 +174,8 @@ struct Picks {
     lit: Option<usize>,
     ticked: Vec<bool>,
     own_words: String,
+    /// The AI must not take the own words for a yes.
+    is_no_yes: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -314,6 +319,16 @@ impl Asking {
         ask.final_step && !lit.is_some_and(backs_out)
     }
 
+    /// Others in the room can say yes too, so a spoken one is not enough for buying, sending and the like.
+    pub fn what_a_spoken_yes_lacks(&self) -> Option<&'static str> {
+        if self.ask().is_none() {
+            let sends = self.question.sends_a_file;
+            return sends.then_some("For this one, click Yes, or type yes.");
+        }
+        self.needs_a_clear_yes()
+            .then_some("For this one, click Choose, or type yes.")
+    }
+
     pub fn move_light(&mut self, by: isize) {
         let Some(count) = self
             .ask()
@@ -427,8 +442,18 @@ impl Asking {
         (!parts.is_empty()).then(|| parts.join(", "))
     }
 
+    /// Words said aloud for a final step go to the AI, but it may not act on them.
+    pub fn settle_without_a_yes(&mut self, own_words: &str) -> Outcome {
+        self.settle_as(own_words, true)
+    }
+
     pub fn settle(&mut self, own_words: &str) -> Outcome {
-        self.picks[self.at].own_words = own_words.to_owned();
+        self.settle_as(own_words, false)
+    }
+
+    fn settle_as(&mut self, own_words: &str, is_no_yes: bool) -> Outcome {
+        let picks = &mut self.picks[self.at];
+        (picks.own_words, picks.is_no_yes) = (own_words.to_owned(), is_no_yes);
         self.nudge = None;
         if self.answer(self.at).is_none() {
             return Outcome::Unanswered;
@@ -440,7 +465,14 @@ impl Asking {
         }
         Outcome::AllAnswered(
             (0..self.picks.len())
-                .map(|at| self.answer(at).unwrap_or_default())
+                .map(|at| {
+                    let answer = self.answer(at).unwrap_or_default();
+                    if self.picks[at].is_no_yes {
+                        format!("{answer}{NO_YES}")
+                    } else {
+                        answer
+                    }
+                })
                 .collect(),
         )
     }
@@ -469,6 +501,48 @@ pub struct TypedNumber {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_spoken_yes_is_not_enough_to_send_or_buy() {
+        let sends = |sends_a_file| {
+            Asking::new(Question {
+                sends_a_file,
+                ..Question::default()
+            })
+        };
+        assert!(sends(true).what_a_spoken_yes_lacks().is_some());
+        assert_eq!(sends(false).what_a_spoken_yes_lacks(), None);
+
+        let choices = ["Yes, buy it", "No"].map(|label| Choice {
+            label: label.into(),
+            ..Choice::default()
+        });
+        let ask = Ask {
+            text: "Buy the lamp?".into(),
+            choices: choices.into(),
+            final_step: true,
+            ..Ask::default()
+        };
+        let mut buy = Asking::new(Question {
+            asks: vec![ask],
+            ..Question::default()
+        });
+        assert!(buy.what_a_spoken_yes_lacks().is_some());
+        let Outcome::AllAnswered(answers) = buy.settle_without_a_yes("make it two") else {
+            panic!("not answered");
+        };
+        assert!(answers[0].starts_with("make it two [") && answers[0].contains("not a yes"));
+        assert_eq!(
+            buy.settle("make it two"),
+            Outcome::AllAnswered(vec!["make it two".into()])
+        );
+        assert_eq!(buy.what_is_meant("no"), Meaning::Picked);
+        assert_eq!(
+            buy.what_a_spoken_yes_lacks(),
+            None,
+            "backing out is always fine"
+        );
+    }
     use serde_json::json;
 
     fn asking(questions: Value) -> Asking {

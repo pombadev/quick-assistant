@@ -1,6 +1,7 @@
 use crate::ai::{Ai, Reply, RunningAi, Setup, said_instead};
 use crate::asking::{Ask, Question};
 use crate::changes::{Before, compare, file_name, file_now, path_line, plain_lines};
+use crate::undo::MEANS_MORE_TO_THE_SHELL;
 use crate::{Event, notes};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
@@ -11,8 +12,8 @@ pub const INSTRUCTIONS: &str = include_str!("../assets/instructions.md");
 const ABOUT_CHROME: &str = include_str!("../assets/chrome.md");
 
 const CHROME: &str = "mcp__claude-in-chrome__";
-const CHROME_UPLOAD_FILE: &str = "mcp__claude-in-chrome__file_upload";
-const CHROME_UPLOAD_PICTURE: &str = "mcp__claude-in-chrome__upload_image";
+/// What sends a file to a web page.
+const UPLOADS: [&str; 2] = ["file_upload", "upload_image"];
 
 const NEVER_ASKS_FOR: [&str; 18] = [
     "WebSearch",
@@ -252,11 +253,9 @@ pub fn only_reads_a_page(question: &Question) -> bool {
 
 /// Whether this is one of the commands above and nothing more. Anything with a meaning to the shell counts as more.
 pub fn never_asks_for(command: &str, unattended: bool) -> bool {
-    const HAS_A_MEANING_TO_THE_SHELL: [char; 18] = [
-        '$', '`', ';', '&', '|', '<', '>', '(', ')', '{', '}', '[', '*', '?', '~', '#', '!', '\\',
-    ];
-    let is_plain =
-        !command.contains(HAS_A_MEANING_TO_THE_SHELL) && !command.contains(char::is_control);
+    let is_plain = !command.contains(MEANS_MORE_TO_THE_SHELL)
+        && !command.contains([';', '&', '|'])
+        && !command.contains(char::is_control);
     let mut rules =
         free_to_use(unattended).filter_map(|rule| rule.strip_prefix("Bash(")?.strip_suffix(')'));
     let fits = |rule: &str| match rule.strip_suffix(":*") {
@@ -364,7 +363,7 @@ pub fn question(id: &str, tool: &str, input: &Value) -> Question {
         id: id.to_owned(),
         tool: tool.to_owned(),
         input: input.clone(),
-        title: format!("Use {tool}?"),
+        title: title_for(tool),
         ..Question::default()
     };
     match tool {
@@ -394,10 +393,10 @@ pub fn question(id: &str, tool: &str, input: &Value) -> Question {
             question.title = "Look through this folder?".into();
             question.detail = plain_lines(&text(&input["path"]));
         }
-        _ if [CHROME_UPLOAD_FILE, CHROME_UPLOAD_PICTURE].contains(&tool) => {
+        _ if sends_a_file(tool, input) => {
             question.title = "Send a file to this web page?".into();
             question.sends_a_file = true;
-            question.detail = plain_lines(&serde_json::to_string_pretty(input).unwrap_or_default());
+            question.detail = plain_lines(&in_plain_lines(input));
         }
         _ if tool.starts_with(CHROME) => {
             question.title = "Use Chrome for this request?".into();
@@ -408,11 +407,85 @@ pub fn question(id: &str, tool: &str, input: &Value) -> Question {
                 question.detail = plain_lines(&format!("Open {url}"));
             }
         }
-        _ => {
-            question.detail = plain_lines(&serde_json::to_string_pretty(input).unwrap_or_default())
-        }
+        _ => question.detail = plain_lines(&in_plain_lines(input)),
     }
     question
+}
+
+/// Several steps in Chrome can come as one, with their names written in full or not.
+fn sends_a_file(tool: &str, input: &Value) -> bool {
+    let Some(tool) = tool.strip_prefix(CHROME) else {
+        return false;
+    };
+    let is_upload = |step: &Value| {
+        let name = step["name"].as_str().unwrap_or_default();
+        UPLOADS.contains(&name.strip_prefix(CHROME).unwrap_or(name))
+    };
+    UPLOADS.contains(&tool)
+        || input["actions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(is_upload)
+}
+
+/// Tools that were added to Claude are called "mcp__calendar__create_event".
+fn title_for(tool: &str) -> String {
+    let plain = |name: &str| name.replace(['_', '-'], " ");
+    let added = tool.strip_prefix("mcp__");
+    match added.and_then(|added| added.split_once("__")) {
+        Some((from, tool)) => format!("Use \u{201c}{}\u{201d} from {}?", plain(tool), plain(from)),
+        None => format!("Use \u{201c}{}\u{201d}?", plain(tool)),
+    }
+}
+
+/// Everything that is in there, without the brackets and quotes.
+fn in_plain_lines(value: &Value) -> String {
+    fn is_one_line(value: &Value) -> bool {
+        match value {
+            Value::Object(parts) => parts.is_empty(),
+            Value::Array(parts) => parts.is_empty(),
+            Value::String(text) => !text.contains('\n'),
+            _ => true,
+        }
+    }
+    fn write(value: &Value, indent: usize, lines: &mut Vec<String>) {
+        let space = "  ".repeat(indent);
+        match value {
+            value if is_one_line(value) => lines.push(format!("{space}{}", on_one_line(value))),
+            Value::Object(parts) => {
+                for (name, value) in parts {
+                    if is_one_line(value) {
+                        lines.push(format!("{space}{name}: {}", on_one_line(value)));
+                    } else {
+                        lines.push(format!("{space}{name}:"));
+                        write(value, indent + 1, lines);
+                    }
+                }
+            }
+            Value::Array(parts) => {
+                for value in parts {
+                    let at = lines.len();
+                    write(value, indent + 1, lines);
+                    lines[at].replace_range(space.len()..space.len() + 2, "- ");
+                }
+            }
+            Value::String(text) => {
+                lines.extend(text.split('\n').map(|line| format!("{space}{line}")))
+            }
+            _ => {}
+        }
+    }
+    fn on_one_line(value: &Value) -> String {
+        match value {
+            Value::String(text) => text.clone(),
+            Value::Object(_) | Value::Array(_) | Value::Null => "nothing".into(),
+            other => other.to_string(),
+        }
+    }
+    let mut lines = vec![];
+    write(value, 0, &mut lines);
+    lines.join("\n")
 }
 
 fn show_file_change(question: &mut Question, tool: &str, input: &Value) {
@@ -493,6 +566,65 @@ mod tests {
             .map(|choice| choice.label.as_str())
             .collect();
         assert_eq!(labels, ["Yes", "Later"]);
+    }
+
+    #[test]
+    fn a_file_sent_in_one_of_several_steps_is_noticed() {
+        let steps = |name: &str| {
+            let input = json!({"actions": [
+                {"name": "find", "input": {"query": "the field"}},
+                {"name": name, "input": {"paths": ["/home/sam/tax.pdf"], "ref": "ref_1"}}]});
+            question("1", &format!("{CHROME}browser_batch"), &input)
+        };
+        for name in [
+            "file_upload",
+            "upload_image",
+            "mcp__claude-in-chrome__file_upload",
+        ] {
+            let question = steps(name);
+            assert!(
+                question.sends_a_file && !question.yes_covers_request,
+                "{name}"
+            );
+            let shown: Vec<&str> = question
+                .detail
+                .iter()
+                .map(|line| line.text.trim())
+                .collect();
+            assert!(shown.contains(&"- /home/sam/tax.pdf"), "{shown:?}");
+            assert!(shown.contains(&"- name: find"), "{shown:?}");
+        }
+        let harmless = steps("computer");
+        assert!(!harmless.sends_a_file && harmless.yes_covers_request);
+    }
+
+    #[test]
+    fn other_tools_are_shown_in_plain_words_with_everything_they_get() {
+        let input = json!({"title": "Dentist", "guests": ["ana@x.org", "bo@x.org"],
+            "all_day": false, "note": "Bring:\n- card", "place": {"city": "Rome"}, "more": []});
+        let question = question("1", "mcp__my-calendar__create_event", &input);
+        assert_eq!(question.title, "Use “create event” from my calendar?");
+        let mut shown: Vec<&str> = question
+            .detail
+            .iter()
+            .map(|one| one.text.as_str())
+            .collect();
+        shown.sort_unstable();
+        let mut all = vec![
+            "title: Dentist",
+            "guests:",
+            "  - ana@x.org",
+            "  - bo@x.org",
+            "all_day: false",
+            "note:",
+            "  Bring:",
+            "  - card",
+            "place:",
+            "  city: Rome",
+            "more: nothing",
+        ];
+        all.sort_unstable();
+        assert_eq!(shown, all);
     }
 
     #[test]

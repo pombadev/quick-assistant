@@ -1,4 +1,4 @@
-//! What happens when Claude needs a permission or an answer.
+//! What happens when the AI needs a permission or an answer.
 use crate::asking::Question;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

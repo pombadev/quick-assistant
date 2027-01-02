@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 
 pub const FOLDER: &str = "undo";
 const MOST_THINGS: usize = 5000;
+/// Commands after which something is no longer where or what it was.
+const TAKES_AWAY: [&str; 7] = ["rm", "rmdir", "unlink", "shred", "mv", "rsync", "-delete"];
 /// A copy that takes less time than this is not worth telling.
 const SOON_DONE: Duration = Duration::from_millis(400);
 
@@ -71,6 +73,7 @@ pub struct Touched {
     paths: Vec<PathBuf>,
     pub by_command: bool,
     unsure: bool,
+    takes_away: bool,
 }
 
 impl Touched {
@@ -115,7 +118,16 @@ pub fn touched_by(tool: &str, input: &Value, base: &Path) -> Touched {
         paths,
         by_command,
         unsure,
+        takes_away: !by_command || takes_away(input["command"].as_str().unwrap_or_default()),
     }
+}
+
+fn takes_away(command: &str) -> bool {
+    let words = split_command(command).into_iter().flatten();
+    words.into_iter().any(|word| {
+        let name = word.text.rsplit('/').next().unwrap_or_default();
+        TAKES_AWAY.contains(&name)
+    })
 }
 
 /// The path itself or, if the folder it is in is missing too, the outermost missing folder.
@@ -218,6 +230,11 @@ pub struct Word {
     /// Where the first quotation mark was. Stars and ~ mean something only outside of them.
     quoted_from: Option<usize>,
 }
+
+/// Without these, and without what joins commands, every word means just itself.
+pub const MEANS_MORE_TO_THE_SHELL: [char; 15] = [
+    '$', '`', '<', '>', '(', ')', '{', '}', '[', '*', '?', '~', '#', '!', '\\',
+];
 
 /// The words of every simple command in a line of shell.
 pub fn split_command(command: &str) -> Vec<Vec<Word>> {
@@ -424,8 +441,12 @@ fn copy_file(from: &Path, to: &Path) -> Result<()> {
 }
 
 /// Everything at this place, but not more than `most` things.
+fn is_too_much(error: &Error) -> bool {
+    error.kind() == ErrorKind::Other && error.to_string() == TOO_MUCH
+}
+
 fn look_through(path: &Path, most: &mut usize, found: &mut Things) -> Result<()> {
-    *most = most.checked_sub(1).ok_or(Error::other("too many files"))?;
+    *most = most.checked_sub(1).ok_or(Error::other(TOO_MUCH))?;
     let state = State::now(path)?;
     let is_folder = matches!(state, State::Folder);
     found.insert(path.to_owned(), state);
@@ -436,6 +457,8 @@ fn look_through(path: &Path, most: &mut usize, found: &mut Things) -> Result<()>
     }
     Ok(())
 }
+
+const TOO_MUCH: &str = "too many files";
 
 /// Copies that are being made right now.
 #[derive(Debug)]
@@ -477,6 +500,7 @@ pub struct Kept {
     before: Things,
     store: Store,
     unsure: bool,
+    missing: Vec<(PathBuf, &'static str)>,
 }
 
 impl Kept {
@@ -486,6 +510,7 @@ impl Kept {
             before: Things::new(),
             store: Store::new(inside),
             unsure: touched.unsure,
+            missing: vec![],
         };
         // A folder that turns out to be too large must not cost the single files their copies.
         let (folders, files): (Vec<_>, Vec<_>) =
@@ -495,7 +520,9 @@ impl Kept {
             let mut found = Things::new();
             match look_through(&path, &mut MOST_THINGS.clone(), &mut found) {
                 Ok(()) => all.push((path, found)),
-                Err(_) => kept.unsure = true,
+                // Most commands that name a folder this large only look at it.
+                Err(error) if is_too_much(&error) && !touched.takes_away => kept.unsure = true,
+                Err(error) => kept.failed(path, &error),
             }
         }
         let size = |state: &State| match state {
@@ -511,14 +538,38 @@ impl Kept {
                     kept.paths.push(path);
                 }
                 Err(error) => {
-                    if !copying.is_given_up() {
-                        eprintln!("Could not back up {}: {error}", path.display());
+                    if copying.is_given_up() {
+                        kept.unsure = true;
+                    } else {
+                        kept.failed(path, &error);
                     }
-                    kept.unsure = true;
                 }
             }
         }
         kept
+    }
+
+    fn failed(&mut self, path: PathBuf, error: &Error) {
+        eprintln!("Could not back up {}: {error}", path.display());
+        let why = match error.kind() {
+            _ if is_too_much(error) => "there are too many files in it",
+            ErrorKind::StorageFull | ErrorKind::QuotaExceeded => "the disk is full",
+            ErrorKind::PermissionDenied => "I may not read all of it",
+            _ => "something went wrong",
+        };
+        self.unsure = true;
+        self.missing.push((path, why));
+    }
+
+    /// What has no copy and why, in words for the user. None if nothing is missing.
+    pub fn lacks(&self) -> Option<String> {
+        let (path, why) = self.missing.first()?;
+        let more = match self.missing.len() - 1 {
+            0 => String::new(),
+            more => format!(" and {more} more"),
+        };
+        let path = path_line(&path.display().to_string()).text;
+        Some(format!("I could not back up {path}{more}: {why}."))
     }
 }
 
@@ -1096,7 +1147,33 @@ mod tests {
             &Copying::new(),
         );
         assert!(kept.unsure && !kept.before.contains_key(&place.file("1")));
+        assert_eq!(kept.lacks(), None, "it only looks at them");
         assert!(matches!(kept.before[&small], State::File(_, Some(_))));
+    }
+
+    #[test]
+    fn says_what_it_could_not_copy_before_it_goes() {
+        let place = Place::new("undo-lacks");
+        let chats = place.0.join("chats");
+        let lacks = |command: String| {
+            let touched = touched_by("Bash", &json!({"command": command}), &chats);
+            Kept::copy(touched, &chats.join(FOLDER), &Copying::new()).lacks()
+        };
+        place.write("a.txt", "one");
+        let folder = place.file("").display().to_string();
+        assert_eq!(lacks(format!("rm -r {folder}")), None);
+        for i in 0..MOST_THINGS + 1 {
+            fs::write(place.file(&format!("{i}")), "").unwrap();
+        }
+        assert_eq!(lacks(format!("du -sh {folder}")), None);
+        let why = lacks(format!("cd /tmp && /usr/bin/rm -r {folder}")).unwrap();
+        assert!(why.contains("too many files"), "{why}");
+
+        place.write("secret/b.txt", "two");
+        let secret = place.file("secret/b.txt");
+        fs::set_permissions(&secret, fs::Permissions::from_mode(0o000)).unwrap();
+        let why = lacks(format!("rm -f {}", secret.display())).unwrap();
+        assert!(why.ends_with("I may not read all of it."), "{why}");
     }
 
     #[test]

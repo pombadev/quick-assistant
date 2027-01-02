@@ -103,6 +103,8 @@ pub struct Job {
     pub planned: Option<Planned>,
     /// What the AI must know before the next message, because it happened without it.
     pub background: Option<String>,
+    /// Something the user must know about this answer.
+    pub remark: Option<String>,
 }
 
 impl Planned {
@@ -148,6 +150,7 @@ impl Job {
             waits_for_user: false,
             planned: None,
             background: None,
+            remark: None,
         }
     }
 
@@ -213,6 +216,11 @@ impl Job {
         }
     }
 
+    /// The user typed or added something that only exists here.
+    pub fn has_something_unsent(&self) -> bool {
+        !self.draft.is_empty() || !self.attached.is_empty()
+    }
+
     /// Nothing was asked here yet.
     pub fn is_blank(&self) -> bool {
         self.asked.is_empty() && !self.is_busy()
@@ -220,6 +228,7 @@ impl Job {
 
     /// Something new is asked. What was said until now moves up.
     pub fn ask(&mut self, asked: String) {
+        self.remark = None;
         let before = std::mem::replace(&mut self.asked, asked);
         let answer = std::mem::take(&mut self.answer);
         if before.is_empty() && answer.is_empty() {
@@ -379,6 +388,12 @@ impl Job {
 
     /// Files that may change are copied first. Only then does the AI get its yes, in `was_kept`.
     pub fn allow(&mut self, question: Question, rules: &Rules) {
+        if question.lacks_backup {
+            if rules.mode == Mode::AlwaysYes {
+                self.remark = Some(format!("{} Undo cannot bring it back.", question.note));
+            }
+            return self.tell_ai(|ai| ai.allow(&question));
+        }
         let mut touched = undo::touched_by(&question.tool, &question.input, &chat_folder());
         self.undo.ran_a_command |= touched.by_command;
         self.undo.leave_out_kept(&mut touched);
@@ -396,13 +411,24 @@ impl Job {
         });
     }
 
-    pub fn was_kept(&mut self, (copying, kept): (Arc<Copying>, Kept)) {
+    /// Without a copy of everything, the user is asked once more.
+    pub fn was_kept(&mut self, (copying, kept): (Arc<Copying>, Kept), rules: &Rules) -> Told {
         let is_this = |(one, _): &(Arc<Copying>, Question)| Arc::ptr_eq(one, &copying);
-        if let Some(at) = self.copying.iter().position(is_this) {
-            let (_, question) = self.copying.remove(at);
-            self.undo.add(kept);
+        let Some(at) = self.copying.iter().position(is_this) else {
+            return Told::Nothing;
+        };
+        let (_, mut question) = self.copying.remove(at);
+        let lacks = kept.lacks();
+        self.undo.add(kept);
+        let Some(lacks) = lacks else {
             self.tell_ai(|ai| ai.allow(&question));
-        }
+            return Told::Nothing;
+        };
+        question.title = "Do it without a backup?".into();
+        question.note = lacks;
+        question.lacks_backup = true;
+        self.waiting.push_front(question);
+        self.next_question(rules)
     }
 
     /// How many bytes are being copied, if that takes a while.
@@ -580,12 +606,41 @@ mod tests {
         let copying = job.copying[0].0.clone();
         let touched = undo::touched_by("Edit", &question.input, &chat_folder());
         let kept = Kept::copy(touched, rules.copies.as_ref().unwrap(), &copying);
-        job.was_kept((copying, kept));
+        job.was_kept((copying, kept), &rules);
         assert_eq!(*heard.borrow(), ["yes"]);
         (rules.copies, job.undo) = (None, Undo::default());
         job.allow(question.clone(), &rules);
         assert!(job.copying.is_empty());
         assert_eq!(*heard.borrow(), ["yes", "yes"]);
+        remove_changed_file(&question);
+    }
+
+    #[test]
+    fn without_a_backup_the_user_is_asked_once_more() {
+        use std::os::unix::fs::PermissionsExt;
+        let (mut job, question, heard, mut rules) = about_to_change_a_file("job-no-backup");
+        let file = question.input["file_path"].as_str().unwrap();
+        std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o000)).unwrap();
+        for (mode, told, answers) in [
+            (Mode::AskMe, Told::Asks, 0),
+            (Mode::AlwaysYes, Told::Nothing, 1),
+        ] {
+            rules.mode = mode;
+            job.allow(question.clone(), &rules);
+            let copying = job.copying[0].0.clone();
+            let touched = undo::touched_by("Edit", &question.input, &chat_folder());
+            let kept = Kept::copy(touched, rules.copies.as_ref().unwrap(), &copying);
+            assert_eq!(job.was_kept((copying, kept), &rules), told);
+            assert_eq!(heard.borrow().len(), answers);
+            if let Phase::Asking(asking) = std::mem::take(&mut job.phase) {
+                assert!(asking.question.note.contains("could not back up"));
+                job.allow(asking.question, &rules);
+                assert_eq!(heard.borrow_mut().drain(..).count(), 1);
+                assert!(job.copying.is_empty() && job.remark.is_none());
+                job.start_working("Thinking");
+            }
+        }
+        assert!(job.remark.unwrap().contains("Undo cannot"));
         remove_changed_file(&question);
     }
 
@@ -597,7 +652,7 @@ mod tests {
         job.stop_working();
         assert!(copying.is_given_up() && job.backing_up().is_none());
         let kept = Kept::copy(undo::Touched::default(), &chat_folder(), &copying);
-        job.was_kept((copying, kept));
+        job.was_kept((copying, kept), &rules);
         assert_eq!(*heard.borrow(), ["no", "stop"]);
         remove_changed_file(&question);
     }
