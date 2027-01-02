@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Quick Assistant is a floating robot for Wayland desktops that puts an AI (Claude, or Google's Antigravity) in a small box, called up by typing or by voice. It is one Rust program that draws everything itself: no GTK, Qt or Quickshell.
 
-The mascot is called Bendy.
+The mascot is called Bendy, a steel robot of our own. He must not become a copy of a character from a film or series.
 
 ## Commands
 
@@ -14,7 +14,7 @@ Run cargo from the repository folder. `.cargo/config.toml` points to `vendor/gho
 ./setup                    # first build: downloads the sherpa-onnx library, builds, installs, restarts the service
 cargo build --release      # target/release/quick-assistant
 cargo fmt                  # before every commit; standard settings, no rustfmt.toml
-cargo clippy --all-targets # 4 known warnings: manual_clamp in shapes.rs, result_large_err in main.rs and wayland.rs
+cargo clippy --all-targets # 2 known warnings: result_large_err in main.rs and wayland.rs
 cargo test --release       # drawing-speed tests need an optimised build
 cargo test --release only_harmless    # one test, by part of its name
 ```
@@ -26,7 +26,7 @@ CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_TARGE
 ```
 
 - Ignored tests measure speed (`speed_of_the_card`, `speed_of_the_robot`, `speed_of_the_terminal`), play recordings to the name listener (`try_recordings`) or take a picture of the real screen (`try_screen`). Run them with `-- --ignored --nocapture`.
-- To look at drawings without a desktop, give a drawing test a file to write: `CARD_SHEET=/tmp/card.png cargo test --release draws_every_card`, or `SETTINGS_SHEET` for `draws_the_settings`. `src/robot.rs` has `ROBOT_SHEET`, `ROBOT_LOOKS`, `ROBOT_FOLDS` and `ROBOT_ICON`.
+- To look at drawings without a desktop, give a drawing test a file to write: `CARD_SHEET=/tmp/card.png cargo test --release draws_every_card`, or `SETTINGS_SHEET` for `draws_the_settings`. `CARD_LIGHT=1` draws the cards in the light colours. `src/robot.rs` has `ROBOT_SHEET`, `ROBOT_LOOKS`, `ROBOT_FOLDS` and `ROBOT_ICON`.
 - `examples/click.rs` and `examples/keys.rs` are a pretend mouse and keyboard for trying the program on a hidden desktop. Give such a desktop its own `XDG_RUNTIME_DIR`, `XDG_STATE_HOME` and `XDG_CONFIG_HOME`, so it does not touch the installed assistant.
 
 ## How it fits together
@@ -47,13 +47,15 @@ Antigravity's habits that `acp.rs` and its instructions work around: it changes 
 
 **Permission.** An AI's request becomes a `Question` (`asking.rs`). `Mode::decide` shows, allows or refuses it. Only a click on Yes or No, or a typed or spoken yes or no, answers it; Enter on an empty box does nothing. Long details must be scrolled to the end before a yes counts. "Always yes" still asks for choices and for sending files, and choices include the "final step" question before buying, sending or deleting online. Before an allowed change, `undo.rs` copies the files it names, whatever their size, and only then does the AI get its yes (`Event::Kept`). The user can turn that off in the settings. The copies go when the user moves on (`Job::delete_backup`): with the next question, a new chat, the terminal or closing the box, but not before the answer was seen.
 
+**Colours.** `colors.rs` has all colours of the box, dark and light. `daylight.rs` hears over D-Bus (`bus.rs`) which of them the desktop uses, for people who chose "System". The terminal is always dark, because the programs in it expect that.
+
 **Settings.** `settings_screen.rs` is the screen and says what a click changes, `App::change_setting` does it at once, and `settings.rs` keeps it in a file. The menu of the icon in the top bar (`tray.rs`) only opens it.
 
 **Built-in terminal.** `terminal.rs` runs the AI's own full program above the box, on the same chat (`pty.rs` plus Ghostty's library). The modes and Undo do not reach in there. For Claude, hooks report what was said; for other AIs the box does not learn it.
 
 **Voice.** `ears.rs` listens for the name with sherpa-onnx, then `voxtype` turns the last seconds into text and `name.rs` checks for "hey" or "okay" plus the name. Answers are text only.
 
-**Drawing.** `shapes.rs` draws soft-edged shapes pixel by pixel, in a form the compiler can speed up. Its `.max(0.0).min(1.0)` is on purpose: unlike `clamp`, it turns an invalid number into 0. Text goes through cosmic-text (`text.rs`), pictures through tiny-skia.
+**Drawing.** Text goes through cosmic-text (`text.rs`), everything else through tiny-skia. In `robot.rs` a `Mood` has a `Pose`, a list of numbers for the mouth, the arms and so on, and every number swings to its new value like a weight on a spring. `Robot::next_picture` says how soon he must be drawn again: seldom while he only breathes. The box is his speech bubble: its tail is drawn in his window, so that it follows his mouth.
 
 ## Decisions to keep
 

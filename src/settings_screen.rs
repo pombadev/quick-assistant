@@ -1,6 +1,7 @@
 //! The settings on the card. Every change counts at once.
 use crate::ai::Ai;
 use crate::card::{Button, Choice, Content, Press, Setting};
+use crate::colors::Theme;
 use crate::mode::Mode;
 use crate::name;
 use crate::settings::Settings;
@@ -14,6 +15,7 @@ enum Line {
     Mode,
     Listens,
     BacksUp,
+    Theme,
 }
 
 /// What the user changed.
@@ -24,6 +26,7 @@ pub enum Change {
     Mode(Mode),
     Listens(bool),
     BacksUp(bool),
+    Theme(Theme),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -71,6 +74,7 @@ impl SettingsScreen {
             Line::Mode,
             Line::Listens,
             Line::BacksUp,
+            Line::Theme,
         ];
         let is_shown = |line: &Line| *line != Line::Listens || self.can_listen;
         all.into_iter().filter(is_shown).collect()
@@ -101,6 +105,7 @@ impl SettingsScreen {
             Line::Mode => return Mode::ALL.get(choice).copied().map(Change::Mode),
             Line::Listens => return Some(Change::Listens(choice == 1)),
             Line::BacksUp => return Some(Change::BacksUp(choice == 1)),
+            Line::Theme => return Theme::ALL.get(choice).copied().map(Change::Theme),
         }
         None
     }
@@ -212,6 +217,20 @@ impl SettingsScreen {
                 about: "Copies stay on this computer".into(),
                 on: now.settings.backs_up,
             },
+            Line::Theme => Setting::Choice {
+                label: "Colors".into(),
+                about: match now.settings.theme {
+                    Theme::System => "The same as the rest of your desktop".into(),
+                    _ => String::new(),
+                },
+                choices: Theme::ALL
+                    .map(|theme| Choice {
+                        label: theme.name().into(),
+                        lit: theme == now.settings.theme,
+                        off: false,
+                    })
+                    .into(),
+            },
         }
     }
 }
@@ -250,6 +269,9 @@ pub mod tests {
                     }
                     Setting::Choice { label, .. } if label.starts_with("Who") => {
                         assert_eq!(screen.set(line, 1), Some(Change::Ai(Ai::Antigravity)));
+                    }
+                    Setting::Choice { label, .. } if label == "Colors" => {
+                        assert_eq!(screen.set(line, 1), Some(Change::Theme(Theme::Light)));
                     }
                     Setting::Choice { .. } => {
                         assert_eq!(screen.set(line, 1), Some(Change::Mode(Mode::AlwaysYes)));

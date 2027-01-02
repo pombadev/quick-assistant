@@ -34,6 +34,14 @@ pub enum Phase {
     HearingReply(Asking),
 }
 
+/// How the last request ended.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum End {
+    Answered(Instant),
+    Stopped,
+    Failed,
+}
+
 /// What the user should hear about.
 #[derive(Debug, PartialEq)]
 pub enum Told {
@@ -59,6 +67,7 @@ pub struct Job {
     pub status: String,
     pub answer: String,
     pub problem: Option<String>,
+    pub end: Option<End>,
     answer_restarts: bool,
     pub stopped: bool,
     pub rest_is_approved: bool,
@@ -94,6 +103,7 @@ impl Job {
             status: String::new(),
             answer: String::new(),
             problem: None,
+            end: None,
             answer_restarts: false,
             stopped: false,
             rest_is_approved: false,
@@ -168,6 +178,7 @@ impl Job {
         self.status = status.to_owned();
         self.answer.clear();
         self.problem = None;
+        self.end = None;
         self.stopped = false;
     }
 
@@ -336,7 +347,13 @@ impl Job {
         }
         self.status.clear();
         self.undo.settle();
-        self.problem = if std::mem::take(&mut self.stopped) {
+        let was_stopped = std::mem::take(&mut self.stopped);
+        self.end = Some(match &error {
+            _ if was_stopped => End::Stopped,
+            Some(_) => End::Failed,
+            None => End::Answered(Instant::now()),
+        });
+        self.problem = if was_stopped {
             Some("Stopped.".into())
         } else {
             error

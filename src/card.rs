@@ -1,4 +1,5 @@
 use crate::changes::{Line, Shade};
+use crate::colors::{Colors, DARK};
 use crate::robot::rounded;
 use crate::text::{Look, Pieces, Window, Writer, paint, read_marks, size_of, write};
 use cosmic_text::{
@@ -21,33 +22,6 @@ const TALLEST_DETAIL: f32 = 200.0;
 const DETAIL_LINE: f32 = 20.0;
 const SETTING_SIDE: f32 = 16.0;
 const PILL: f32 = 32.0;
-const KNOB: [u8; 4] = [23, 20, 29, 255];
-
-const BACKGROUND: [u8; 4] = [21, 19, 26, 246];
-pub const EDGE: Color = Color::rgba(226, 218, 240, 92);
-const FIELD: [u8; 4] = [36, 33, 43, 255];
-pub const CODE_BOX: [u8; 4] = [7, 6, 10, 255];
-const BUTTON: [u8; 4] = [48, 44, 56, 255];
-const BUTTON_HOVER: [u8; 4] = [66, 61, 77, 255];
-const BUBBLE: [u8; 4] = [36, 33, 43, 255];
-const OWN_BUBBLE: [u8; 4] = [70, 62, 96, 255];
-const OPTION: [u8; 4] = [34, 31, 41, 255];
-const LIT_OPTION: [u8; 4] = [53, 48, 64, 255];
-const LIGHT: [u8; 4] = [120, 215, 255, 255];
-const QUIET_LINE: [u8; 4] = [119, 112, 127, 255];
-const MAIN_BUTTON: [u8; 4] = [242, 239, 245, 255];
-const MAIN_BUTTON_HOVER: [u8; 4] = [255, 255, 255, 255];
-const BRIGHT: Color = Color::rgb(242, 239, 245);
-pub const DIM: Color = Color::rgb(168, 161, 178);
-const DARK: Color = Color::rgb(23, 20, 29);
-pub const WARNING: Color = Color::rgb(255, 200, 110);
-const OFF: Color = Color::rgb(127, 120, 136);
-const DARK_DIM: Color = Color::rgb(103, 98, 112);
-const REMOVED: Color = Color::rgb(255, 157, 145);
-pub const ADDED: Color = Color::rgb(143, 224, 168);
-pub const CARET: Color = Color::rgb(120, 215, 255);
-const SELECTED: Color = Color::rgb(66, 84, 122);
-
 #[derive(Clone, Debug, PartialEq)]
 pub enum Press {
     Yes,
@@ -127,13 +101,31 @@ pub struct Opt {
     pub lit: bool,
 }
 
+/// How another job is doing, shown as a colour.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Sign {
+    NeedsYou,
+    Working,
+    Done,
+}
+
+impl Sign {
+    fn color(self, colors: &Colors) -> Color {
+        match self {
+            Self::NeedsYou => colors.warning,
+            Self::Working => colors.caret,
+            Self::Done => colors.added,
+        }
+    }
+}
+
 /// Another job, on one line.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
     pub number: u64,
     pub label: String,
     pub state: &'static str,
-    pub shade: Option<Color>,
+    pub sign: Option<Sign>,
 }
 
 impl Button {
@@ -270,6 +262,7 @@ struct Block {
 
 pub struct Card {
     pub content: Content,
+    colors: &'static Colors,
     pub has_keyboard: bool,
     /// The keys go to the terminal instead of the box.
     pub terminal_has_keys: bool,
@@ -311,6 +304,7 @@ impl Card {
         let input = Editor::new(Buffer::new(&mut writer.fonts, Metrics::new(16.0, 23.0)));
         let mut card = Self {
             content: Content::default(),
+            colors: &DARK,
             has_keyboard: false,
             terminal_has_keys: false,
             writer,
@@ -342,6 +336,17 @@ impl Card {
         };
         card.clear_input();
         card
+    }
+
+    pub fn colors(&self) -> &'static Colors {
+        self.colors
+    }
+
+    pub fn use_colors(&mut self, colors: &'static Colors) {
+        self.colors = colors;
+        // What is kept laid out has its colours in it.
+        self.past.scale = 0.0;
+        self.detail.scale = 0.0;
     }
 
     pub fn typed(&self) -> String {
@@ -415,7 +420,8 @@ impl Card {
                 vec![(row.state.into(), Look::Normal)],
                 14.0,
                 400,
-                row.shade.unwrap_or(DIM),
+                row.sign
+                    .map_or(self.colors.dim, |sign| sign.color(self.colors)),
                 y + 5.5,
                 120.0,
             );
@@ -426,7 +432,7 @@ impl Card {
             self.add_line(
                 &row.label,
                 15.0,
-                DIM,
+                self.colors.dim,
                 (PADDING + 18.0, y + 5.0),
                 state - PADDING - 34.0,
             );
@@ -445,7 +451,7 @@ impl Card {
                 vec![(content.step.clone(), Look::Normal)],
                 15.0,
                 400,
-                DIM,
+                self.colors.dim,
                 y - 1.0,
                 80.0,
             );
@@ -466,7 +472,7 @@ impl Card {
                 (format!("{question} "), Look::Normal),
                 (answer, Look::Strong),
             ];
-            y = self.add_text(pieces, 15.0, 400, DIM, y, inner) + 4.0;
+            y = self.add_text(pieces, 15.0, 400, self.colors.dim, y, inner) + 4.0;
             under_earlier = Some(y + 5.0);
         }
         if let Some(divider) = under_earlier {
@@ -483,7 +489,7 @@ impl Card {
                 vec![(content.headline.clone(), Look::Normal)],
                 20.0,
                 600,
-                BRIGHT,
+                self.colors.text,
                 y,
                 room,
             ) + GAP;
@@ -506,8 +512,14 @@ impl Card {
                     1 => "1 more line, scroll to read it".to_owned(),
                     more => format!("{more} more lines, scroll to read them"),
                 };
-                y = self.add_text(vec![(words, Look::Normal)], 14.0, 400, DIM, y - 4.0, inner)
-                    + GAP;
+                y = self.add_text(
+                    vec![(words, Look::Normal)],
+                    14.0,
+                    400,
+                    self.colors.dim,
+                    y - 4.0,
+                    inner,
+                ) + GAP;
             }
         }
         if !content.note.is_empty() {
@@ -515,7 +527,7 @@ impl Card {
                 vec![(content.note.clone(), Look::Normal)],
                 15.0,
                 400,
-                DIM,
+                self.colors.dim,
                 y - 2.0,
                 inner,
             ) + GAP;
@@ -530,7 +542,7 @@ impl Card {
                     read_marks(&content.below_field),
                     15.0,
                     400,
-                    DIM,
+                    self.colors.dim,
                     y - 3.0,
                     inner,
                 ) + GAP;
@@ -541,9 +553,14 @@ impl Card {
         for option in content.options {
             let top = y;
             let label = vec![(option.label.clone(), Look::Normal)];
-            let mut texts = vec![(label, 16.0, 600, BRIGHT)];
+            let mut texts = vec![(label, 16.0, 600, self.colors.text)];
             if !option.about.is_empty() {
-                texts.push((vec![(option.about.clone(), Look::Normal)], 14.5, 400, DIM));
+                texts.push((
+                    vec![(option.about.clone(), Look::Normal)],
+                    14.5,
+                    400,
+                    self.colors.dim,
+                ));
             }
             y += 9.0;
             for (pieces, size, weight, color) in texts {
@@ -558,7 +575,11 @@ impl Card {
                 Mark::Tick(_) => String::new(),
             };
             if !mark.is_empty() {
-                let color = if option.lit { CARET } else { DIM };
+                let color = if option.lit {
+                    self.colors.caret
+                } else {
+                    self.colors.dim
+                };
                 self.add_text(
                     vec![(mark, Look::Normal)],
                     16.0,
@@ -632,7 +653,14 @@ impl Card {
             }
             if !content.beside_buttons.is_empty() {
                 let words = vec![(content.beside_buttons.clone(), Look::Normal)];
-                self.add_text(words, 14.0, 400, DIM, y + 10.0, WIDTH - PADDING - x);
+                self.add_text(
+                    words,
+                    14.0,
+                    400,
+                    self.colors.dim,
+                    y + 10.0,
+                    WIDTH - PADDING - x,
+                );
                 if let Some(block) = self.blocks.last_mut() {
                     block.area.x = x + 4.0;
                 }
@@ -642,7 +670,7 @@ impl Card {
                     vec![(content.count.clone(), Look::Normal)],
                     14.5,
                     400,
-                    DIM,
+                    self.colors.dim,
                     y + 10.0,
                     inner,
                 );
@@ -668,9 +696,15 @@ impl Card {
                 let change = self.add_pill("Change", (0.0, top + 7.0), Press::Set(at, 0));
                 change.area.x = right + 6.0 - change.area.w;
                 let end = change.area.x;
-                self.add_line(label, 16.0, DIM, (left, y), 200.0);
+                self.add_line(label, 16.0, self.colors.dim, (left, y), 200.0);
                 let after = self.blocks.last().map_or(left, |b| b.area.x + b.area.w);
-                self.add_line(value, 16.0, BRIGHT, (after + 8.0, y), end - after - 20.0);
+                self.add_line(
+                    value,
+                    16.0,
+                    self.colors.text,
+                    (after + 8.0, y),
+                    end - after - 20.0,
+                );
                 y = top + 46.0;
             }
             Setting::Choice {
@@ -719,7 +753,10 @@ impl Card {
     }
 
     fn add_setting_text(&mut self, label: &str, about: &str, mut y: f32, width: f32) -> f32 {
-        for (text, size, weight, color) in [(label, 16.0, 600, BRIGHT), (about, 14.5, 400, DIM)] {
+        for (text, size, weight, color) in [
+            (label, 16.0, 600, self.colors.text),
+            (about, 14.5, 400, self.colors.dim),
+        ] {
             if !text.is_empty() {
                 let pieces = vec![(text.to_owned(), Look::Normal)];
                 y = self.add_text(pieces, size, weight, color, y, width);
@@ -755,7 +792,7 @@ impl Card {
     fn draw_settings(&mut self, canvas: &mut PixmapMut) {
         let s = self.scale;
         for area in &self.settings {
-            fill_round(canvas, *area, 12.0, OPTION, s);
+            fill_round(canvas, *area, 12.0, self.colors.option, s);
         }
         for setter in &mut self.setters {
             let area = setter.area;
@@ -765,13 +802,13 @@ impl Card {
             match &mut setter.look {
                 SetterLook::Pill { label, lit, off } => {
                     let (fill, ink) = match (*lit, *off) {
-                        (true, _) => (LIGHT, DARK),
-                        (_, true) => (OPTION, OFF),
-                        _ if hovered => (BUTTON_HOVER, BRIGHT),
-                        _ => (BUTTON, BRIGHT),
+                        (true, _) => (self.colors.lit, self.colors.on_lit),
+                        (_, true) => (self.colors.option, self.colors.off),
+                        _ if hovered => (self.colors.button_hover, self.colors.text),
+                        _ => (self.colors.button, self.colors.text),
                     };
                     if *off {
-                        fill_round(canvas, area, PILL / 2.0, BUTTON, s);
+                        fill_round(canvas, area, PILL / 2.0, self.colors.button, s);
                         let inside = Area {
                             x: area.x + 1.0,
                             y: area.y + 1.0,
@@ -797,18 +834,23 @@ impl Card {
                 }
                 SetterLook::Switch { on, .. } => {
                     let fill = match (*on, hovered) {
-                        (true, _) => LIGHT,
-                        (false, true) => BUTTON_HOVER,
-                        (false, false) => QUIET_LINE,
+                        (true, _) => self.colors.lit,
+                        (false, true) => self.colors.button_hover,
+                        (false, false) => self.colors.switched_off,
                     };
                     fill_round(canvas, area, 12.0, fill, s);
+                    let knob_fill = if *on {
+                        self.colors.on_lit.as_rgba()
+                    } else {
+                        self.colors.knob_off
+                    };
                     let knob = Area {
                         x: area.x + if *on { 21.0 } else { 3.0 },
                         y: area.y + 3.0,
                         w: 18.0,
                         h: 18.0,
                     };
-                    fill_round(canvas, knob, 9.0, if *on { KNOB } else { MAIN_BUTTON }, s);
+                    fill_round(canvas, knob, 9.0, knob_fill, s);
                 }
             }
         }
@@ -824,7 +866,13 @@ impl Card {
                 w: inner,
                 h: 36.0,
             };
-            self.add_line(label, 15.0, DIM, (area.x + 14.0, y + 8.0), inner - 58.0);
+            self.add_line(
+                label,
+                15.0,
+                self.colors.dim,
+                (area.x + 14.0, y + 8.0),
+                inner - 58.0,
+            );
             self.attached.push((
                 area,
                 Area {
@@ -884,10 +932,10 @@ impl Card {
                 );
                 let height = (size_of(&buffer).1 / s).max(DETAIL_LINE);
                 let color = match line.shade {
-                    Shade::Plain => BRIGHT,
-                    Shade::Dim => DIM,
-                    Shade::Removed => REMOVED,
-                    Shade::Added => ADDED,
+                    Shade::Plain => self.colors.text,
+                    Shade::Dim => self.colors.dim,
+                    Shade::Removed => self.colors.removed,
+                    Shade::Added => self.colors.added,
                 };
                 top += height;
                 DetailRow {
@@ -996,11 +1044,21 @@ impl Card {
             From::User => (
                 vec![(shorten(words, LONGEST_QUESTION), Look::Normal)],
                 widest * 0.8,
-                BRIGHT,
-                OWN_BUBBLE,
+                self.colors.text,
+                self.colors.own_bubble,
             ),
-            From::Ai => (read_marks(words), widest, BRIGHT, BUBBLE),
-            From::Assistant => (vec![(words.to_owned(), Look::Normal)], widest, DIM, BUBBLE),
+            From::Ai => (
+                read_marks(words),
+                widest,
+                self.colors.text,
+                self.colors.bubble,
+            ),
+            From::Assistant => (
+                vec![(words.to_owned(), Look::Normal)],
+                widest,
+                self.colors.dim,
+                self.colors.bubble,
+            ),
         };
         let buffer = self.writer.lay_out_again(
             earlier,
@@ -1073,9 +1131,9 @@ impl Card {
 
     pub fn draw(&mut self, canvas: &mut PixmapMut) {
         let s = self.scale;
-        draw_background(canvas, BACKGROUND, EDGE, s);
+        draw_background(canvas, self.colors.background, self.colors.edge, s);
         if let Some(area) = self.code_box {
-            fill_round(canvas, area, 10.0, CODE_BOX, s);
+            fill_round(canvas, area, 10.0, self.colors.code_box, s);
             let inside = Area {
                 x: area.x + 14.0,
                 y: area.y + 10.0,
@@ -1102,6 +1160,7 @@ impl Card {
                 scroll,
                 self.detail.full,
                 s,
+                self.colors,
             );
         }
         for y in self.dividers.iter().copied() {
@@ -1114,13 +1173,13 @@ impl Card {
                     h: 1.0,
                 },
                 0.5,
-                BUTTON,
+                self.colors.button,
                 s,
             );
         }
         for (area, row) in &self.jobs {
             if self.mouse.is_some_and(|mouse| area.holds(mouse)) {
-                fill_round(canvas, *area, 10.0, BUTTON, s);
+                fill_round(canvas, *area, 10.0, self.colors.button, s);
             }
             let dot = Area {
                 x: PADDING,
@@ -1132,16 +1191,18 @@ impl Card {
                 canvas,
                 dot,
                 4.0,
-                row.shade.map_or(QUIET_LINE, |shade| shade.as_rgba()),
+                row.sign.map_or(self.colors.quiet_line, |sign| {
+                    sign.color(self.colors).as_rgba()
+                }),
                 s,
             );
         }
         for (area, away) in &self.attached {
-            fill_round(canvas, *area, 10.0, CODE_BOX, s);
+            fill_round(canvas, *area, 10.0, self.colors.code_box, s);
             if self.mouse.is_some_and(|mouse| away.holds(mouse)) {
-                fill_round(canvas, *away, 15.0, BUTTON, s);
+                fill_round(canvas, *away, 15.0, self.colors.button, s);
             }
-            draw_cross(canvas, *away, s);
+            draw_cross(canvas, *away, s, self.colors);
         }
         for (area, option) in &self.options {
             let hovered = self.mouse.is_some_and(|mouse| area.holds(mouse));
@@ -1152,14 +1213,18 @@ impl Card {
                 h: area.h - 4.0,
             };
             if option.lit {
-                fill_round(canvas, *area, 12.0, LIGHT, s);
-                fill_round(canvas, inside, 10.0, LIT_OPTION, s);
+                fill_round(canvas, *area, 12.0, self.colors.lit, s);
+                fill_round(canvas, inside, 10.0, self.colors.lit_option, s);
             } else {
                 fill_round(
                     canvas,
                     *area,
                     12.0,
-                    if hovered { BUTTON } else { OPTION },
+                    if hovered {
+                        self.colors.button
+                    } else {
+                        self.colors.option
+                    },
                     s,
                 );
             }
@@ -1174,6 +1239,7 @@ impl Card {
                     },
                     ticked,
                     s,
+                    self.colors,
                 );
             }
         }
@@ -1192,11 +1258,19 @@ impl Card {
         let hovered = |area: &Area| self.mouse.is_some_and(|mouse| area.holds(mouse));
         for (area, buffer, key, button) in &mut self.buttons {
             let (color, ink, key_ink) = match (button.main, hovered(area)) {
-                _ if button.off => (BUTTON, OFF, OFF),
-                (true, false) => (MAIN_BUTTON, DARK, DARK_DIM),
-                (true, true) => (MAIN_BUTTON_HOVER, DARK, DARK_DIM),
-                (false, false) => (BUTTON, BRIGHT, DIM),
-                (false, true) => (BUTTON_HOVER, BRIGHT, DIM),
+                _ if button.off => (self.colors.button, self.colors.off, self.colors.off),
+                (true, false) => (
+                    self.colors.main_button,
+                    self.colors.on_main,
+                    self.colors.on_main_dim,
+                ),
+                (true, true) => (
+                    self.colors.main_button_hover,
+                    self.colors.on_main,
+                    self.colors.on_main_dim,
+                ),
+                (false, false) => (self.colors.button, self.colors.text, self.colors.dim),
+                (false, true) => (self.colors.button_hover, self.colors.text, self.colors.dim),
             };
             fill_round(canvas, *area, 12.0, color, s);
             let label = Area {
@@ -1231,11 +1305,11 @@ impl Card {
             .flatten()
             .filter(hovered)
         {
-            fill_round(canvas, control, 15.0, BUTTON, s);
+            fill_round(canvas, control, 15.0, self.colors.button, s);
         }
-        draw_cross(canvas, self.close, s);
+        draw_cross(canvas, self.close, s, self.colors);
         if let Some(fold) = self.fold {
-            draw_dash(canvas, fold, s);
+            draw_dash(canvas, fold, s, self.colors);
         }
         self.draw_field(canvas);
     }
@@ -1281,14 +1355,22 @@ impl Card {
                 said.color,
             );
         }
-        draw_scroll_bar(canvas, area, WIDTH - 12.0, self.scroll, full, s);
+        draw_scroll_bar(
+            canvas,
+            area,
+            WIDTH - 12.0,
+            self.scroll,
+            full,
+            s,
+            self.colors,
+        );
     }
 
     fn draw_field(&mut self, canvas: &mut PixmapMut) {
         let (Some(area), s) = (self.field, self.scale) else {
             return;
         };
-        fill_round(canvas, area, 12.0, FIELD, s);
+        fill_round(canvas, area, 12.0, self.colors.field, s);
         let inside = Area {
             x: area.x + 14.0,
             y: area.y + 11.0,
@@ -1322,10 +1404,16 @@ impl Card {
                 400,
                 inside.w * s,
             );
-            write(canvas, &mut self.writer, &mut buffer, &window, DIM);
+            write(
+                canvas,
+                &mut self.writer,
+                &mut buffer,
+                &window,
+                self.colors.dim,
+            );
         }
         let caret = if self.has_keyboard && !self.terminal_has_keys {
-            CARET
+            self.colors.caret
         } else {
             Color::rgba(0, 0, 0, 0)
         };
@@ -1333,10 +1421,10 @@ impl Card {
         self.input.draw(
             fonts,
             cache,
-            BRIGHT,
+            self.colors.text,
             caret,
-            SELECTED,
-            BRIGHT,
+            self.colors.selected,
+            self.colors.text,
             |x, y, w, h, color| {
                 let w = if color == caret {
                     w.max((2.0 * s) as u32)
@@ -1619,7 +1707,15 @@ fn draw_background_part(
     }
 }
 
-fn draw_scroll_bar(canvas: &mut PixmapMut, area: Area, x: f32, scroll: f32, full: f32, scale: f32) {
+fn draw_scroll_bar(
+    canvas: &mut PixmapMut,
+    area: Area,
+    x: f32,
+    scroll: f32,
+    full: f32,
+    scale: f32,
+    colors: &Colors,
+) {
     if full > area.h + 1.0 {
         let height = (area.h / full * area.h).max(18.0);
         let y = area.y + scroll / (full - area.h) * (area.h - height);
@@ -1632,13 +1728,13 @@ fn draw_scroll_bar(canvas: &mut PixmapMut, area: Area, x: f32, scroll: f32, full
                 h: height,
             },
             2.0,
-            BUTTON_HOVER,
+            colors.button_hover,
             scale,
         );
     }
 }
 
-fn draw_tick(canvas: &mut PixmapMut, area: Area, ticked: bool, scale: f32) {
+fn draw_tick(canvas: &mut PixmapMut, area: Area, ticked: bool, scale: f32, colors: &Colors) {
     let inside = Area {
         x: area.x + 1.5,
         y: area.y + 1.5,
@@ -1649,11 +1745,15 @@ fn draw_tick(canvas: &mut PixmapMut, area: Area, ticked: bool, scale: f32) {
         canvas,
         area,
         5.0,
-        if ticked { LIGHT } else { QUIET_LINE },
+        if ticked {
+            colors.lit
+        } else {
+            colors.quiet_line
+        },
         scale,
     );
     if !ticked {
-        fill_round(canvas, inside, 3.5, OPTION, scale);
+        fill_round(canvas, inside, 3.5, colors.option, scale);
         return;
     }
     let mut path = PathBuilder::new();
@@ -1669,7 +1769,7 @@ fn draw_tick(canvas: &mut PixmapMut, area: Area, ticked: bool, scale: f32) {
         };
         canvas.stroke_path(
             &path,
-            &paint_of([23, 20, 29, 255]),
+            &paint_of(colors.on_lit.as_rgba()),
             &stroke,
             Transform::from_scale(scale, scale),
             None,
@@ -1677,25 +1777,25 @@ fn draw_tick(canvas: &mut PixmapMut, area: Area, ticked: bool, scale: f32) {
     }
 }
 
-fn draw_dash(canvas: &mut PixmapMut, area: Area, scale: f32) {
+fn draw_dash(canvas: &mut PixmapMut, area: Area, scale: f32, colors: &Colors) {
     let (middle, y) = (area.x + area.w / 2.0, area.y + area.h / 2.0);
     let mut path = PathBuilder::new();
     path.move_to(middle - 5.5, y);
     path.line_to(middle + 5.5, y);
-    draw_control(canvas, path, scale);
+    draw_control(canvas, path, scale, colors);
 }
 
-fn draw_cross(canvas: &mut PixmapMut, area: Area, scale: f32) {
+fn draw_cross(canvas: &mut PixmapMut, area: Area, scale: f32, colors: &Colors) {
     let (x, y, arm) = (area.x + area.w / 2.0, area.y + area.h / 2.0, 5.0);
     let mut path = PathBuilder::new();
     for side in [-1.0, 1.0] {
         path.move_to(x - arm, y - arm * side);
         path.line_to(x + arm, y + arm * side);
     }
-    draw_control(canvas, path, scale);
+    draw_control(canvas, path, scale, colors);
 }
 
-fn draw_control(canvas: &mut PixmapMut, path: PathBuilder, scale: f32) {
+fn draw_control(canvas: &mut PixmapMut, path: PathBuilder, scale: f32, colors: &Colors) {
     if let Some(path) = path.finish() {
         let stroke = Stroke {
             width: 1.8,
@@ -1704,7 +1804,7 @@ fn draw_control(canvas: &mut PixmapMut, path: PathBuilder, scale: f32) {
         };
         canvas.stroke_path(
             &path,
-            &paint_of([168, 161, 178, 255]),
+            &paint_of(colors.dim.as_rgba()),
             &stroke,
             Transform::from_scale(scale, scale),
             None,
@@ -1716,6 +1816,7 @@ fn draw_control(canvas: &mut PixmapMut, path: PathBuilder, scale: f32) {
 mod tests {
     use super::*;
     use crate::changes::{compare, plain_lines};
+    use crate::colors::LIGHT;
     use crate::welcome::{Step, tests::at};
     use tiny_skia::{Pixmap, PixmapPaint};
 
@@ -1950,13 +2051,14 @@ mod tests {
         };
         let scale = 2.0;
         let wide = (WIDTH * scale) as u32;
-        let mut sheet = Pixmap::new(wide * 2 + 120, 1350).unwrap();
+        let mut sheet = Pixmap::new(wide * 2 + 120, 1560).unwrap();
         sheet.fill(tiny_skia::Color::from_rgba8(135, 145, 166, 255));
         for (at, content) in [shown(&Ai::ALL, true), shown(&[Ai::Claude], false)]
             .into_iter()
             .enumerate()
         {
             let mut card = card_with(content);
+            card.use_colors([&DARK, &LIGHT][at]);
             let height = card.lay_out(scale);
             let mut one = Pixmap::new(wide, (height as f32 * scale) as u32).unwrap();
             card.draw(&mut one.as_mut());
@@ -2002,11 +2104,11 @@ mod tests {
             typing: true,
             ..Content::default()
         };
-        let row = |label: &str, state, shade| Row {
+        let row = |label: &str, state, sign| Row {
             number: 1,
             label: label.into(),
             state,
-            shade,
+            sign,
         };
         let cards = [
             Content { buttons: vec![Button::new("Open in terminal", Press::OpenTerminal)], ..empty.clone() },
@@ -2090,9 +2192,9 @@ mod tests {
             },
             Content {
                 jobs: vec![
-                    row("Find a cheap flight to Delhi in March and compare the three best ones", "Working", Some(CARET)),
-                    row("Clean up my downloads", "Needs you", Some(WARNING)),
-                    row("What is a good name for a cat?", "Done", Some(ADDED)),
+                    row("Find a cheap flight to Delhi in March and compare the three best ones", "Working", Some(Sign::Working)),
+                    row("Clean up my downloads", "Needs you", Some(Sign::NeedsYou)),
+                    row("What is a good name for a cat?", "Done", Some(Sign::Done)),
                 ],
                 attached: vec!["“The mitochondria is the powerhouse of the cell, and it makes most of the energy that a cell needs to live.”".into(), "holiday (folder)".into()],
                 buttons: vec![Button::new("Explain", Press::Undo), Button::new("Fix writing", Press::Undo), Button::new("Translate", Press::Undo)],
@@ -2157,6 +2259,9 @@ mod tests {
                 can_fold: content.headline != "Done",
                 ..content
             };
+            if std::env::var_os("CARD_LIGHT").is_some() {
+                card.use_colors(&LIGHT);
+            }
             card.has_keyboard = true;
             if i == 2 {
                 card.insert("what about a free trial?");

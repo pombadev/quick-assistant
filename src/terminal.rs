@@ -2,7 +2,8 @@
 //! this starts the program, passes on keys and mouse, and draws the result.
 use crate::Event;
 use crate::ai::Ai;
-use crate::card::{CARET, CODE_BOX, WIDTH, draw_background};
+use crate::card::{WIDTH, draw_background};
+use crate::colors::DARK;
 use crate::pty::{Program, Size};
 use crate::text::{Window, Writer, paint, write};
 use cosmic_text::{Attrs, Buffer, Color, Family, Metrics, Shaping, Style as Slant, Weight, Wrap};
@@ -59,9 +60,9 @@ const TEXT: Rgb = Rgb {
     b: 232,
 };
 const PAPER: Rgb = Rgb {
-    r: CODE_BOX[0],
-    g: CODE_BOX[1],
-    b: CODE_BOX[2],
+    r: DARK.code_box[0],
+    g: DARK.code_box[1],
+    b: DARK.code_box[2],
 };
 const SELECTED: Color = Color::rgb(66, 84, 122);
 const SCROLL_BAR: Color = Color::rgb(66, 61, 77);
@@ -751,8 +752,8 @@ impl Terminal {
     pub fn draw(&mut self, canvas: &mut PixmapMut, writer: &mut Writer, typed_into: bool) {
         draw_background(
             canvas,
-            CODE_BOX,
-            if typed_into { CARET } else { crate::card::EDGE },
+            DARK.code_box,
+            if typed_into { DARK.caret } else { DARK.edge },
             self.scale,
         );
         if self.draw_letters(canvas, writer, typed_into).is_err() {
@@ -869,7 +870,7 @@ impl Terminal {
             );
             let bar = (2.0 * self.scale) as u32;
             if typed_into {
-                paint(canvas, &whole, x, y, bar, height, CARET);
+                paint(canvas, &whole, x, y, bar, height, DARK.caret);
             }
         }
         let bar = self.screen.scrollbar()?;

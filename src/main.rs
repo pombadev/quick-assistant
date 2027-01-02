@@ -2,10 +2,13 @@ mod acp;
 mod ai;
 mod asking;
 mod attach;
+mod bus;
 mod card;
 mod changes;
 mod chats;
 mod claude;
+mod colors;
+mod daylight;
 mod drop;
 mod ears;
 mod flight;
@@ -22,7 +25,6 @@ mod remote;
 mod robot;
 mod settings;
 mod settings_screen;
-mod shapes;
 mod terminal;
 mod text;
 mod tray;
@@ -35,19 +37,19 @@ use acp::Acp;
 use ai::{Ai, Reply, RunningAi};
 use asking::{Asking, Meaning, Outcome, Question, TOO_SOON_TO_CLICK, TypedNumber};
 use attach::Attached;
-use card::{Button, Card, Content, Mark, Opt, Press, Row};
+use card::{Button, Card, Content, Mark, Opt, Press, Row, Sign};
 use changes::Line;
 use claude::Claude;
 use drop::Drops;
 use ears::{Called, Ears, Until};
 use flight::{Flight, Route, Way};
-use job::{Job, Phase, Rules, Told};
+use job::{End, Job, Phase, Rules, Told};
 use mode::{Decision, Mode};
 use mouse::MouseWatch;
 use panel::{Panel, Screen, Spot, Touch};
 use place::{Moved, ScreenArea};
 use remote::Order;
-use robot::{Mood, Robot};
+use robot::{Bubble, Mood, Robot};
 use settings::Settings;
 use settings_screen::{Change, Now, SettingsScreen};
 use smithay_client_toolkit::{
@@ -78,11 +80,11 @@ use tiny_skia::{Pixmap, PixmapMut, PixmapPaint, Transform};
 use undo::{Copying, Kept, Undo};
 use welcome::{Answers, Step, Welcome};
 
-const ROBOT_SCALE: f32 = 0.85;
+const ROBOT_SCALE: f32 = 0.8;
 /// The robot's head and body, which can be grabbed to drag it.
-const ROBOT_BODY: Touch = Touch::Only(61, 18, 119, 203);
+const ROBOT_BODY: Touch = Touch::Only(66, 24, 132, 302);
 /// All there is to grab while the box is in the head.
-const ROBOT_HEAD: Touch = Touch::Only(61, 14, 122, 98);
+const ROBOT_HEAD: Touch = Touch::Only(74, 24, 116, 130);
 const PICTURE_WIDTH: f32 = 1536.0;
 const CHAT_KEPT_FOR: Duration = Duration::from_secs(30 * 60);
 /// A mouse that moves less than this while it is pressed clicks, and drags nothing.
@@ -94,7 +96,8 @@ const ALWAYS_LISTENS: &str = "always-listening";
 const MOST_AT_ONCE: usize = 4;
 const MOST_LISTED: usize = 5;
 const MOST_DROPPED: usize = 20;
-const FRAME: Duration = Duration::from_millis(14);
+/// How long he cheers about an answer.
+const HAPPY_FOR: Duration = Duration::from_secs(4);
 
 const HELP: &str = "quick-assistant start         run the assistant in the background
 quick-assistant type          open it to type (again to close it)
@@ -117,6 +120,7 @@ pub enum Event {
     Order(Order, mpsc::Sender<String>),
     BarIconClicked,
     SettingsChosenInBar,
+    DesktopIsLight(bool),
     /// The assistant was called by its name, and what follows is being recorded.
     Woken,
     FirstStart,
@@ -214,6 +218,7 @@ pub struct App {
     held_words: Option<String>,
     robot_drawn: Instant,
     robot_is_home: bool,
+    desktop_is_light: bool,
     trip: Option<Trip>,
     moved: Moved,
     robot_on_left: bool,
@@ -299,6 +304,7 @@ fn run() -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     remote::listen(events.clone())?;
     tray::show_icon(events.clone());
+    daylight::watch(events.clone());
 
     let ears = Ears::new(remote::folder(), events.clone());
     let now = Instant::now();
@@ -341,6 +347,7 @@ fn run() -> Result<(), String> {
         held_words: None,
         robot_drawn: now,
         robot_is_home: true,
+        desktop_is_light: false,
         trip: None,
         moved: Moved::remembered(&chat_folder()),
         robot_on_left: false,
@@ -369,6 +376,7 @@ fn run() -> Result<(), String> {
         look: None,
         picture: None,
     };
+    app.use_colors();
     if let Some(earlier) = earlier {
         app.job.chat = Some(earlier.chat);
         app.job.last_used = now.checked_sub(earlier.age).unwrap_or(now);
@@ -531,6 +539,10 @@ impl App {
             Event::BarIconClicked if self.is_in_use() => self.close(),
             Event::BarIconClicked => self.open_to_type(),
             Event::SettingsChosenInBar => self.open_settings(),
+            Event::DesktopIsLight(is_light) => {
+                self.desktop_is_light = is_light;
+                self.use_colors();
+            }
             Event::FirstStart => {
                 self.open_to_type();
                 self.begin_welcome();
@@ -2321,11 +2333,22 @@ impl App {
                 self.settings.backs_up = wanted;
                 Ok(())
             }
+            Change::Theme(theme) => {
+                self.settings.theme = theme;
+                self.use_colors();
+                Ok(())
+            }
         };
         self.settings.save();
         if let Some(screen) = &mut self.settings_screen {
             screen.problem = done.err();
         }
+        self.card_changed = true;
+    }
+
+    fn use_colors(&mut self) {
+        self.card
+            .use_colors(self.settings.theme.colors(self.desktop_is_light));
         self.card_changed = true;
     }
 
@@ -2700,8 +2723,53 @@ impl App {
             Phase::Listening | Phase::HearingReply(_) => Mood::Listening,
             _ if self.terminal.as_ref().is_some_and(Terminal::is_working) => Mood::Working,
             Phase::Working | Phase::Hearing => Mood::Working,
-            Phase::Idle | Phase::Asking(_) => Mood::Ready,
+            Phase::Asking(_) => Mood::Asking,
+            Phase::Idle if self.job.problem.is_some() && self.job.end != Some(End::Stopped) => {
+                Mood::Failed
+            }
+            Phase::Idle if self.has_good_news() => Mood::Done,
+            Phase::Idle => Mood::Ready,
         }
+    }
+
+    fn has_good_news(&self) -> bool {
+        let is_new =
+            |job: &Job| matches!(job.end, Some(End::Answered(at)) if at.elapsed() < HAPPY_FOR);
+        is_new(&self.job) || self.parked.iter().any(is_new)
+    }
+
+    /// The side of the box the tail comes out of, while both are there and stand next to each other.
+    fn bubble(&self) -> Option<Bubble> {
+        let is_shown = self.open && self.robot_is_home && self.flight.is_none();
+        if !is_shown || self.card_is_in_head() || self.trip.is_some() {
+            return None;
+        }
+        let (card, robot) = (self.card_panel.as_ref()?, self.robot_panel.as_ref()?);
+        let output = robot
+            .output
+            .as_ref()
+            .filter(|_| card.has_shown_something())?;
+        if card.output.as_ref() != Some(output) {
+            return None;
+        }
+        let screen = self.output_size(output);
+        let (corner, from) = (card.corner_on(screen), robot.corner_on(screen));
+        let near = if self.robot.facing_right {
+            corner.0
+        } else {
+            corner.0 + card::WIDTH
+        };
+        let down = |y: f32| (y - from.1) / ROBOT_SCALE;
+        let colors = self.card.colors();
+        Some(Bubble {
+            edge: (near - from.0) / ROBOT_SCALE,
+            top: down(corner.1),
+            bottom: down(corner.1 + card.height()),
+            fill: colors.background,
+            line: colors.edge.as_rgba(),
+            // As thick as the line around the box, which is in whole pixels.
+            line_width: card.scale.round().max(1.0) / card.scale / ROBOT_SCALE,
+        })
     }
 
     fn content(&self) -> Content {
@@ -3052,11 +3120,12 @@ impl App {
     pub fn draw_robot(&mut self) {
         let hidden = self.look.is_some();
         let way_to_mouse = self.way_to_mouse();
+        self.robot.bubble = self.bubble();
         let Some(panel) = self.robot_panel.as_mut().filter(|panel| panel.configured) else {
             return;
         };
         let since = self.robot_drawn.elapsed();
-        if since < FRAME && !hidden && panel.has_shown_something() {
+        if since < self.robot.next_picture() && !hidden && panel.has_shown_something() {
             if !panel.waiting_for_frame {
                 panel.ask_for_frame(&self.qh);
             }
@@ -3064,7 +3133,7 @@ impl App {
         }
         self.robot_drawn = Instant::now();
         self.robot.mouse = way_to_mouse;
-        self.robot.step(since.as_secs_f32().min(0.05));
+        self.robot.step(since.as_secs_f32().min(0.07));
         let robot = &mut self.robot;
         panel.show(&self.qh, |canvas, scale| {
             if !hidden {
@@ -3098,12 +3167,12 @@ impl App {
 }
 
 fn row(job: &Job) -> Row {
-    let (state, shade) = match &job.phase {
-        Phase::Asking(_) => ("Needs you", Some(card::WARNING)),
-        _ if job.is_busy() => ("Working", Some(card::CARET)),
+    let (state, sign) = match &job.phase {
+        Phase::Asking(_) => ("Needs you", Some(Sign::NeedsYou)),
+        _ if job.is_busy() => ("Working", Some(Sign::Working)),
         _ if job.asked.is_empty() => ("Not sent", None),
         _ if job.problem.is_some() => ("Stopped", None),
-        _ => ("Done", Some(card::ADDED)),
+        _ => ("Done", Some(Sign::Done)),
     };
     let label = [job.asked.as_str(), job.draft.as_str(), "New question"]
         .into_iter()
@@ -3112,7 +3181,7 @@ fn row(job: &Job) -> Row {
         number: job.number,
         label: label.unwrap_or_default().to_owned(),
         state,
-        shade,
+        sign,
     }
 }
 

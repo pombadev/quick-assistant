@@ -1,4 +1,4 @@
-<img src="assets/icon.png" width="96" alt="The robot">
+<img src="assets/icon.png" width="96" alt="Bendy, the robot">
 
 # Quick Assistant
 
@@ -59,7 +59,7 @@ The niri shortcuts need niri 25.11 or newer. On other desktops, set your own sho
 `quick-assistant help` lists everything else it can do.
 
 **Settings:** right-click the robot in the top bar and choose **Settings**, or run `quick-assistant settings`. There you
-change the names, who answers, when it asks for permission, always listening, and backups. Every change counts at once.
+change the names, who answers, when it asks for permission, always listening, and backups. Every change counts at once. The box can be dark, light, or the same as your desktop.
 
 It asks before it does anything that needs your permission. To change that, open the settings, or type or say
 `always yes`, `always no`, `afk` or `ask me`. Your choice stays after a restart. The settings and
@@ -135,7 +135,7 @@ It is reached through the [Agent Client Protocol](https://agentclientprotocol.co
 
 - Chats: `~/.local/state/quick-assistant`
 - Copies for undo: `~/.local/state/quick-assistant/undo`, deleted when you move on
-- Names, mode, AI and backups: `~/.config/quick-assistant/settings.json`
+- Names, mode, AI, backups and colors: `~/.config/quick-assistant/settings.json`
 - What it knows about you: `~/.config/quick-assistant/about-you.md`
 
 If it does not start, look at `journalctl --user -u quick-assistant`.

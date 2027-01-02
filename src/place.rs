@@ -5,11 +5,11 @@ use smithay_client_toolkit::shell::wlr_layer::Anchor;
 use std::path::Path;
 
 const FROM_BOTTOM: f32 = 40.0;
-const ROBOT_LOWER_BY: f32 = 16.0;
+const ROBOT_LOWER_BY: f32 = 26.0;
 /// Between the box and the terminal above it.
 pub const TERMINAL_GAP: f32 = 8.0;
-/// The robot's window has empty room around it; this much rests its hand on the edge of the card.
-const ROBOT_OVERLAP: f32 = 42.0;
+/// The robot's window has empty room around it; this much leaves space for the tail of the speech bubble.
+const ROBOT_OVERLAP: f32 = 24.0;
 const FILE: &str = ".place";
 
 /// Bottom centre. Needs no screen size, so it works before the screen is known.
@@ -148,7 +148,7 @@ mod tests {
     use super::*;
 
     const SCREEN: (f32, f32) = (2560.0, 1440.0);
-    const ROBOT: (u32, u32) = (245, 293);
+    const ROBOT: (u32, u32) = (264, 351);
 
     #[test]
     fn starts_at_the_bottom_centre() {
@@ -158,7 +158,7 @@ mod tests {
         );
         assert_eq!(
             Moved::default().robot(SCREEN, ROBOT, false).margin,
-            (0, 0, 24, 1508)
+            (0, 0, 14, 1526)
         );
     }
 
@@ -171,7 +171,7 @@ mod tests {
             (0, 0, 840, 0),
             "a taller card grows downwards"
         );
-        assert_eq!(top_left.robot(SCREEN, ROBOT, false).margin.2, 1147);
+        assert_eq!(top_left.robot(SCREEN, ROBOT, false).margin.2, 1089);
         let bottom_right = Moved::to((9000.0, -9000.0), SCREEN, 100.0);
         assert_eq!(bottom_right.card(SCREEN, 100.0).margin, (0, 0, 0, 2020));
     }

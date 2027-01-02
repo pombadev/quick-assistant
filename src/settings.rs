@@ -1,5 +1,6 @@
 //! What the user chose at the first start, or later on the settings screen.
 use crate::ai::Ai;
+use crate::colors::Theme;
 use crate::mode::Mode;
 use crate::{chats, name, notes};
 use serde_json::{Value, json};
@@ -14,6 +15,7 @@ pub struct Settings {
     pub ai: Ai,
     /// Files are copied before an AI changes them, so that Undo can put them back.
     pub backs_up: bool,
+    pub theme: Theme,
 }
 
 impl Default for Settings {
@@ -24,6 +26,7 @@ impl Default for Settings {
             mode: Mode::default(),
             ai: Ai::default(),
             backs_up: true,
+            theme: Theme::default(),
         }
     }
 }
@@ -53,6 +56,10 @@ impl Settings {
                 .and_then(Ai::from_name)
                 .unwrap_or_default(),
             backs_up: saved["backs_up"].as_bool().unwrap_or(true),
+            theme: word("theme")
+                .as_deref()
+                .and_then(Theme::from_name)
+                .unwrap_or_default(),
         })
     }
 
@@ -64,6 +71,7 @@ impl Settings {
             "mode": mode,
             "ai": ai,
             "backs_up": self.backs_up,
+            "theme": self.theme.name(),
         });
         format!("{all:#}\n")
     }
@@ -94,13 +102,16 @@ mod tests {
 
     #[test]
     fn comes_back_as_it_was_saved() {
-        for (mode, ai) in Mode::ALL.into_iter().zip(Ai::ALL.into_iter().cycle()) {
+        let looks = Theme::ALL.into_iter().cycle();
+        let choices = Mode::ALL.into_iter().zip(Ai::ALL.into_iter().cycle());
+        for ((mode, ai), theme) in choices.zip(looks) {
             let settings = Settings {
                 assistant: "Mr \"R\" Robot".into(),
                 owner: "Zoë".into(),
                 mode,
                 ai,
                 backs_up: mode != Mode::AskMe,
+                theme,
             };
             assert_eq!(Settings::read(&settings.written()), Some(settings));
         }

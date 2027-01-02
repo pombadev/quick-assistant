@@ -1,99 +1,355 @@
-use crate::shapes::{self, Form, Ink, Outline, Picture, Placed, Shape, Sky, Step};
-use std::f32::consts::{PI, TAU};
-use std::rc::Rc;
-use tiny_skia::*;
+//! Bendy, the steel robot next to the box, and the tail that makes the box his speech bubble.
+use std::collections::HashMap;
+use std::f32::consts::PI;
+use std::sync::LazyLock;
+use std::time::Duration;
+use tiny_skia::{
+    BlendMode, FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, PixmapMut, Rect, Stroke,
+    Transform,
+};
 
-pub const WIDTH: f32 = 288.0;
-pub const HEIGHT: f32 = 344.0;
-const HOLE: (f32, f32) = (WIDTH / 2.0, 306.0);
-const HOLE_RADIUS: (f32, f32) = (88.0, 19.0);
-const FULL_DROP: f32 = 300.0;
+type Color = [u8; 4];
+type Spot = (f32, f32);
 
-/// Where the fingertip ends up inside the robot's own window when it points left.
-pub const FINGERTIP: (f32, f32) = (HOLE.0 - 118.0, HOLE.1 - 196.0);
+pub const WIDTH: f32 = 330.0;
+pub const HEIGHT: f32 = 438.0;
+/// The middle of the hole, where he stands. Everything below is counted from here.
+const HOLE: Spot = (WIDTH / 2.0, 402.0);
+const HOLE_RADIUS: Spot = (112.0, 23.0);
+/// Where his shoulders are while he stands on the ground.
+const SHOULDERS: f32 = -184.0;
+/// Where the head sits, from the shoulders. The body folds up to here.
+const HEAD: Spot = (-2.0, -90.0);
+const NECK: f32 = 54.0;
+const FULL_DROP: f32 = 430.0;
+/// While he works, he stands this deep in the hole.
+const WORKING_DEPTH: f32 = 138.0;
+const TOO_SMALL_TO_SEE: f32 = 0.03;
+pub const FACE: Spot = (HOLE.0, HOLE.1 + SHOULDERS + HEAD.1);
+/// The tip of his finger when he points to the left.
+pub const FINGERTIP: Spot = (HOLE.0 - 152.0, HOLE.1 + SHOULDERS - 20.0);
 
-const INK: [u8; 4] = [21, 23, 28, 255];
-const SHELL: [u8; 4] = [246, 243, 251, 255];
-const SHADE: [u8; 4] = [207, 200, 230, 255];
-const LINE: f32 = 3.0;
-/// Where the middle of the head is, counted from the hole. The body folds up into it.
-const HEAD: f32 = -232.0;
-/// A body this small is fully behind the head.
-const TOO_SMALL_TO_SEE: f32 = 0.05;
+const INK: Color = [21, 23, 28, 255];
+const METAL: Color = [157, 180, 198, 255];
+const SHADE: Color = [111, 138, 159, 255];
+const SHINE: Color = [198, 214, 226, 255];
+const TEETH: Color = [251, 243, 210, 255];
+const TONGUE: Color = [216, 98, 92, 255];
+const GOGGLES: Color = [26, 24, 32, 255];
+const DEPTHS: Color = [21, 18, 46, 255];
+const WHITE: Color = [255, 255, 255, 255];
+const LINE: f32 = 4.0;
+const LIMB: f32 = 17.0;
 
-/// The middle of the face inside the robot's own window, when it stands up straight.
-pub const FACE: (f32, f32) = (HOLE.0, HOLE.1 + HEAD);
+/// How hard everything is pulled to where it should be, and how much that is slowed down.
+const PULL: f32 = 130.0;
+const DRAG: f32 = 15.5;
+const LONGEST_STEP: f32 = 1.0 / 180.0;
+const HOPS_LAST: f32 = 1.8;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+/// Time from one picture to the next. Breathing is so slow that more pictures would look the same.
+const MOVING: Duration = Duration::from_millis(14);
+const SHAKING: Duration = Duration::from_millis(30);
+const CALM: Duration = Duration::from_millis(47);
+
+const ROOM_FOR_CORNER: f32 = 30.0;
+const TAIL_ROOT: f32 = 20.0;
+/// A box that is much lower than his mouth has a tail that only points there.
+const LONGEST_TAIL: f32 = 84.0;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Mood {
-    #[default]
     Ready,
     Listening,
     Working,
+    Asking,
+    Done,
+    Failed,
 }
 
+/// The side of the box that is next to him, in the measure of his window.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Bubble {
+    pub edge: f32,
+    pub top: f32,
+    pub bottom: f32,
+    pub fill: Color,
+    pub line: Color,
+    pub line_width: f32,
+}
+
+#[derive(Clone, Copy)]
+struct Mouth {
+    middle: f32,
+    half: f32,
+    /// How far down the lips are, at five places from left to right.
+    upper_lip: [f32; 5],
+    lower_lip: [f32; 5],
+    /// How much of the opening the teeth fill.
+    upper_teeth: f32,
+    lower_teeth: f32,
+}
+
+#[derive(Clone, Copy)]
+struct Arm {
+    /// The four points of one curve.
+    bend: [[f32; 2]; 4],
+    /// Across, down, and turned in degrees.
+    hand: [f32; 3],
+    /// Across, turned in degrees, and how long.
+    fingers: [[f32; 3]; 3],
+}
+
+#[derive(Clone, Copy)]
+struct Pose {
+    tint: [f32; 3],
+    mouth: Mouth,
+    pupils: f32,
+    left: Arm,
+    right: Arm,
+    /// Of the head, in degrees.
+    lean: f32,
+}
+
+const OPEN: [[f32; 3]; 3] = [[-10.0, -14.0, 20.0], [1.0, 3.0, 22.0], [11.0, 20.0, 19.0]];
+const POINTING: [[f32; 3]; 3] = [[-8.0, -6.0, 36.0], [3.0, 8.0, 13.0], [11.0, 26.0, 13.0]];
+
+const LEFT_HANGS: Arm = Arm {
+    bend: [[-38.0, 2.0], [-66.0, 30.0], [-74.0, 66.0], [-66.0, 96.0]],
+    hand: [-65.0, 110.0, 176.0],
+    fingers: OPEN,
+};
+const RIGHT_HANGS: Arm = Arm {
+    bend: [[46.0, 2.0], [72.0, 30.0], [76.0, 66.0], [66.0, 94.0]],
+    hand: [64.0, 108.0, 186.0],
+    fingers: OPEN,
+};
+const LEFT_POINTS: Arm = Arm {
+    bend: [[-38.0, 2.0], [-62.0, 20.0], [-84.0, 8.0], [-102.0, -6.0]],
+    hand: [-113.0, -13.0, -62.0],
+    fingers: POINTING,
+};
+const RIGHT_ON_HIP: Arm = Arm {
+    bend: [[46.0, 2.0], [86.0, 20.0], [92.0, 54.0], [66.0, 68.0]],
+    hand: [56.0, 72.0, 232.0],
+    fingers: OPEN,
+};
+const LEFT_UP: Arm = Arm {
+    bend: [[-38.0, 2.0], [-76.0, 8.0], [-92.0, -18.0], [-92.0, -46.0]],
+    hand: [-92.0, -60.0, -10.0],
+    fingers: OPEN,
+};
+const RIGHT_UP: Arm = Arm {
+    bend: [[46.0, 2.0], [84.0, 8.0], [96.0, -22.0], [92.0, -52.0]],
+    hand: [92.0, -66.0, 8.0],
+    fingers: OPEN,
+};
+const RIGHT_AT_EAR: Arm = Arm {
+    bend: [[46.0, 2.0], [92.0, 14.0], [104.0, -30.0], [78.0, -62.0]],
+    hand: [71.0, -74.0, -30.0],
+    fingers: OPEN,
+};
+const LEFT_ON_RIM: Arm = Arm {
+    bend: [[-38.0, 2.0], [-62.0, -26.0], [-92.0, -14.0], [-90.0, 18.0]],
+    hand: [-90.0, 32.0, 180.0],
+    fingers: OPEN,
+};
+const RIGHT_ON_RIM: Arm = Arm {
+    bend: [[46.0, 2.0], [70.0, -26.0], [102.0, -14.0], [100.0, 18.0]],
+    hand: [100.0, 32.0, 180.0],
+    fingers: OPEN,
+};
+const LEFT_DROOPS: Arm = Arm {
+    bend: [[-38.0, 2.0], [-58.0, 30.0], [-62.0, 66.0], [-56.0, 100.0]],
+    hand: [-55.0, 114.0, 176.0],
+    fingers: OPEN,
+};
+const RIGHT_DROOPS: Arm = Arm {
+    bend: [[46.0, 2.0], [64.0, 30.0], [66.0, 66.0], [58.0, 98.0]],
+    hand: [57.0, 112.0, 186.0],
+    fingers: OPEN,
+};
+
+const SMIRK: Mouth = Mouth {
+    middle: -3.0,
+    half: 35.0,
+    upper_lip: [2.0, 6.0, 4.0, -5.0, -15.0],
+    lower_lip: [13.0, 20.0, 17.0, 8.0, -5.0],
+    upper_teeth: 0.5,
+    lower_teeth: 0.5,
+};
+const ROUND: Mouth = Mouth {
+    middle: -3.0,
+    half: 15.0,
+    upper_lip: [2.0, -9.0, -12.0, -9.0, 2.0],
+    lower_lip: [6.0, 17.0, 20.0, 17.0, 6.0],
+    upper_teeth: 0.0,
+    lower_teeth: 0.0,
+};
+const GRITTED: Mouth = Mouth {
+    middle: -4.0,
+    half: 36.0,
+    upper_lip: [-9.0; 5],
+    lower_lip: [17.0; 5],
+    upper_teeth: 0.5,
+    lower_teeth: 0.5,
+};
+const DOUBTFUL: Mouth = Mouth {
+    middle: -1.0,
+    half: 26.0,
+    upper_lip: [5.0, 1.0, -3.0, -6.0, -8.0],
+    lower_lip: [12.0, 11.0, 8.0, 6.0, 2.0],
+    upper_teeth: 0.5,
+    lower_teeth: 0.5,
+};
+const GRIN: Mouth = Mouth {
+    middle: -3.0,
+    half: 34.0,
+    upper_lip: [-10.0; 5],
+    lower_lip: [-2.0, 15.0, 23.0, 15.0, -2.0],
+    upper_teeth: 0.42,
+    lower_teeth: 0.0,
+};
+const WOBBLY: Mouth = Mouth {
+    middle: -3.0,
+    half: 33.0,
+    upper_lip: [6.0, -5.0, 1.0, -5.0, 6.0],
+    lower_lip: [17.0, 12.0, 15.0, 12.0, 17.0],
+    upper_teeth: 0.5,
+    lower_teeth: 0.5,
+};
+
 impl Mood {
-    fn tint(self) -> [u8; 3] {
+    fn tint(self) -> [f32; 3] {
         match self {
-            Mood::Listening => [255, 120, 90],
-            Mood::Working => [255, 205, 110],
-            Mood::Ready => [120, 215, 255],
+            Self::Ready | Self::Asking | Self::Done => [120.0, 215.0, 255.0],
+            Self::Listening => [255.0, 120.0, 90.0],
+            Self::Working | Self::Failed => [255.0, 205.0, 110.0],
+        }
+    }
+
+    fn pose(self) -> Pose {
+        let (mouth, pupils, left, right, lean) = match self {
+            Self::Ready => (SMIRK, 0.36, LEFT_HANGS, RIGHT_HANGS, -3.0),
+            Self::Listening => (ROUND, 0.52, LEFT_HANGS, RIGHT_AT_EAR, 9.0),
+            Self::Working => (GRITTED, 0.30, LEFT_ON_RIM, RIGHT_ON_RIM, 0.0),
+            Self::Asking => (DOUBTFUL, 0.40, LEFT_POINTS, RIGHT_ON_HIP, -13.0),
+            Self::Done => (GRIN, 0.48, LEFT_UP, RIGHT_UP, 4.0),
+            Self::Failed => (WOBBLY, 0.22, LEFT_DROOPS, RIGHT_DROOPS, -7.0),
+        };
+        Pose {
+            tint: self.tint(),
+            mouth,
+            pupils,
+            left,
+            right,
+            lean,
         }
     }
 }
+
+/// Numbers that swing to a new place like a weight on a spring.
+trait Springy: Sized {
+    fn swing(&mut self, goal: &Self, speed: &mut Self, dt: f32);
+    fn largest(&self) -> f32;
+}
+
+impl Springy for f32 {
+    fn swing(&mut self, goal: &Self, speed: &mut Self, dt: f32) {
+        *speed += ((goal - *self) * PULL - *speed * DRAG) * dt;
+        *self += *speed * dt;
+    }
+
+    fn largest(&self) -> f32 {
+        self.abs()
+    }
+}
+
+impl<T: Springy, const N: usize> Springy for [T; N] {
+    fn swing(&mut self, goal: &Self, speed: &mut Self, dt: f32) {
+        for ((value, goal), speed) in self.iter_mut().zip(goal).zip(speed) {
+            value.swing(goal, speed, dt);
+        }
+    }
+
+    fn largest(&self) -> f32 {
+        self.iter().map(T::largest).fold(0.0, f32::max)
+    }
+}
+
+macro_rules! springy {
+    ($name:ident: $($field:ident),+) => {
+        impl Springy for $name {
+            fn swing(&mut self, goal: &Self, speed: &mut Self, dt: f32) {
+                $(self.$field.swing(&goal.$field, &mut speed.$field, dt);)+
+            }
+
+            fn largest(&self) -> f32 {
+                [$(self.$field.largest()),+].into_iter().fold(0.0, f32::max)
+            }
+        }
+    };
+}
+springy!(Mouth: middle, half, upper_lip, lower_lip, upper_teeth, lower_teeth);
+springy!(Arm: bend, hand, fingers);
+springy!(Pose: tint, mouth, pupils, left, right, lean);
+
+const STILL: Pose = {
+    let arm = Arm {
+        bend: [[0.0; 2]; 4],
+        hand: [0.0; 3],
+        fingers: [[0.0; 3]; 3],
+    };
+    let mouth = Mouth {
+        middle: 0.0,
+        half: 0.0,
+        upper_lip: [0.0; 5],
+        lower_lip: [0.0; 5],
+        upper_teeth: 0.0,
+        lower_teeth: 0.0,
+    };
+    Pose {
+        tint: [0.0; 3],
+        mouth,
+        pupils: 0.0,
+        left: arm,
+        right: arm,
+        lean: 0.0,
+    }
+};
 
 pub struct Robot {
     pub mood: Mood,
     pub pointing: bool,
     pub facing_right: bool,
     /// Which way the mouse is, -1 to 1 for left to right and up to down. None looks straight ahead.
-    pub mouse: Option<(f32, f32)>,
+    pub mouse: Option<Spot>,
     /// False sends the robot down into the hole.
     pub up: bool,
     /// Folds the body and the hands up into the head.
     pub head_only: bool,
+    /// The box, while it is there to speak through.
+    pub bubble: Option<Bubble>,
     time: f32,
+    pose: Pose,
+    speed: Pose,
+    /// How long ago he became happy about something that is done.
+    happy_for: Option<f32>,
     /// 1 has its whole body, 0 is only a head.
     body: f32,
     rise: f32,
     hole: f32,
-    gaze: (f32, f32),
+    gaze: Spot,
     /// 0 looks straight ahead, 1 looks where the gaze goes.
     watching: f32,
-    waving_hand: (f32, f32),
-    resting_hand: (f32, f32),
-    ready: Ready,
-}
-
-/// What stays the same from picture to picture, so it is worked out only once.
-struct Ready {
-    night: Pixmap,
-    bodies: Option<Bodies>,
-    hole: Option<Hole>,
-}
-
-struct Bodies {
-    made_for: (f32, bool, f32),
-    torso: Rc<Outline>,
-    shade: Rc<Outline>,
-}
-
-struct Hole {
-    made_for: (f32, f32),
-    back: Picture,
-    front: Picture,
+    /// How far the tail of the bubble has come out.
+    tail: f32,
+    /// He changed his place, his size or his eyes at the last step.
+    is_moving: bool,
 }
 
 impl Robot {
     pub fn new() -> Self {
-        Self::with(Ready {
-            night: night_sky(),
-            bodies: None,
-            hole: None,
-        })
-    }
-
-    fn with(ready: Ready) -> Self {
         Self {
             mood: Mood::Ready,
             pointing: false,
@@ -101,26 +357,28 @@ impl Robot {
             mouse: None,
             up: true,
             head_only: false,
+            bubble: None,
             time: 0.0,
+            pose: Mood::Ready.pose(),
+            speed: STILL,
+            happy_for: None,
             body: 1.0,
             rise: 0.0,
             hole: 0.0,
             gaze: (0.0, 0.0),
             watching: 0.0,
-            waving_hand: (-60.0, -110.0),
-            resting_hand: (60.0, -110.0),
-            ready,
+            tail: 0.0,
+            is_moving: true,
         }
     }
 
     /// Starts over from down in the hole.
     pub fn come_back(&mut self) {
-        let ready = std::mem::replace(&mut self.ready, Ready::nothing());
         let head_only = self.head_only;
         *self = Self {
             head_only,
             body: if head_only { 0.0 } else { 1.0 },
-            ..Self::with(ready)
+            ..Self::new()
         };
     }
 
@@ -141,17 +399,65 @@ impl Robot {
     }
 
     /// The middle of the face right now, also when it is down in the hole.
-    pub fn face(&self) -> (f32, f32) {
+    pub fn face(&self) -> Spot {
         (FACE.0, FACE.1 + self.sink())
     }
 
-    fn hover(&self) -> f32 {
-        (self.time * 2.0).sin() * 6.0
+    fn goal(&self) -> Pose {
+        if self.pointing {
+            return Pose {
+                left: LEFT_POINTS,
+                right: RIGHT_ON_HIP,
+                tint: self.mood.tint(),
+                ..Mood::Ready.pose()
+            };
+        }
+        if self.head_only && self.mood == Mood::Working {
+            return Pose {
+                left: LEFT_HANGS,
+                right: RIGHT_HANGS,
+                ..Mood::Working.pose()
+            };
+        }
+        if self.mood == Mood::Done && self.bubble.is_some() {
+            // The other hand would cover the tail of the bubble.
+            return Pose {
+                left: LEFT_HANGS,
+                ..Mood::Done.pose()
+            };
+        }
+        self.mood.pose()
+    }
+
+    /// How long the last picture of him can stay.
+    pub fn next_picture(&self) -> Duration {
+        let blinks = blink(self.time) > 0.0 || blink(self.time + CALM.as_secs_f32()) > 0.0;
+        let hops = self.happy_for.is_some_and(|since| since < HOPS_LAST);
+        if self.is_moving || blinks || hops || self.speed.largest() > 1.0 {
+            MOVING
+        } else if self.dipping() {
+            SHAKING
+        } else {
+            CALM
+        }
+    }
+
+    fn place(&self) -> [f32; 7] {
+        let (x, y) = self.gaze;
+        [
+            self.rise,
+            self.hole,
+            self.body,
+            self.tail,
+            self.watching,
+            x,
+            y,
+        ]
     }
 
     pub fn step(&mut self, dt: f32) {
+        let before = self.place();
         self.time += dt;
-        let t = self.time;
         let hole_needed = !self.up || self.pointing || self.dipping() || self.rise < 0.97;
         let hole_goal = if self.is_down_for_good() || !hole_needed {
             0.0
@@ -162,7 +468,7 @@ impl Robot {
 
         let rise_goal = match (self.up, self.dipping()) {
             (false, _) => 0.0,
-            (true, true) => 0.5 + (t * 2.4).sin() * 0.05,
+            (true, true) => 1.0 - (WORKING_DEPTH / FULL_DROP).sqrt(),
             (true, false) => 1.0,
         };
         if self.hole > 0.6 || rise_goal <= self.rise {
@@ -182,385 +488,590 @@ impl Robot {
         }
         self.watching += (f32::from(mouse.is_some()) - self.watching) * settle(6.0, dt);
 
-        let on_rim = -self.sink() - 9.0;
-        let (waving, resting) = if self.pointing {
-            ((-118.0, -174.0), (80.0, -124.0))
+        let goal = self.goal();
+        let steps = (dt / LONGEST_STEP).ceil().max(1.0);
+        for _ in 0..steps as u32 {
+            self.pose.swing(&goal, &mut self.speed, dt / steps);
+        }
+        self.happy_for = (self.mood == Mood::Done && !self.pointing)
+            .then(|| self.happy_for.map_or(0.0, |since| since + dt));
+
+        let speaks = self.bubble.is_some() && !self.pointing && self.up && self.rise > 0.3;
+        self.tail = if self.bubble.is_none() {
+            0.0
         } else {
-            match self.mood {
-                Mood::Working => ((-72.0, on_rim), (72.0, on_rim)),
-                Mood::Listening => ((-82.0, -226.0), (80.0, -150.0)),
-                Mood::Ready => (
-                    (-90.0, -168.0 + (t * 6.0).sin() * 9.0),
-                    (80.0, -124.0 + (t * 2.0 + 1.0).sin() * 5.0),
-                ),
-            }
+            (self.tail + if speaks { dt } else { -dt } * 5.0).clamp(0.0, 1.0)
         };
-        let k = settle(8.4, dt);
-        self.waving_hand = toward(self.waving_hand, waving, k);
-        self.resting_hand = toward(self.resting_hand, resting, k);
+        let moved = before.iter().zip(self.place());
+        self.is_moving = moved
+            .into_iter()
+            .any(|(from, to)| (from - to).abs() > 0.002);
     }
 
     fn is_down_for_good(&self) -> bool {
         !self.up && self.rise <= 0.0
     }
 
+    fn hop(&self) -> f32 {
+        let Some(since) = self.happy_for.filter(|since| *since < HOPS_LAST) else {
+            return 0.0;
+        };
+        -(since * 7.0).sin().abs() * 16.0 * (-since * 1.1).exp() * f32::from(!self.head_only)
+    }
+
+    fn breath(&self) -> f32 {
+        (self.time * 2.4).sin() * 2.0
+    }
+
     /// Draws on an empty canvas.
     pub fn draw(&mut self, canvas: &mut PixmapMut, scale: f32) {
-        self.prepare(canvas, scale);
-        let (Some(bodies), Some(hole)) = (&self.ready.bodies, &self.ready.hole) else {
-            return;
-        };
-        let mut parts = Parts {
+        let side = if self.facing_right { -1.0 } else { 1.0 };
+        let size = (canvas.width() as f32, canvas.height() as f32);
+        let ground = Transform::from_row(
+            side * scale,
+            0.0,
+            0.0,
             scale,
-            side: if self.facing_right { -1.0 } else { 1.0 },
-            sink: self.sink(),
-            size: 1.0,
-            steps: vec![],
-        };
-        let is_open = self.hole > 0.01;
-        if is_open {
-            parts.steps.push(Step::Picture(&hole.back));
-        }
-        if self.rise > 0.0 {
-            self.add_body(&mut parts, bodies);
-        }
-        if is_open {
-            parts.steps.push(Step::Picture(&hole.front));
-            self.add_sparks(&mut parts);
-        }
-        if self.dipping() && self.rise > 0.0 {
-            parts.add_hand(self.waving_hand, 1.0, false, false);
-            parts.add_hand(self.resting_hand, -1.0, false, false);
-        }
-        let step = parts.side / scale;
-        let sky = Sky {
-            picture: &self.ready.night,
-            at: (self.time * 16.0 - parts.side * HOLE.0, -HOLE.1 - parts.sink),
-            step: (step, 1.0 / scale),
-        };
-        let opening = Form::Oval(HOLE_RADIUS.0 * scale, HOLE_RADIUS.1 * scale);
-        shapes::draw(
+            HOLE.0 * scale,
+            HOLE.1 * scale,
+        );
+        let mut pen = Pen {
             canvas,
-            &parts.steps,
-            &sky,
-            &Placed::new(opening, (HOLE.0 * scale, HOLE.1 * scale), 0.0),
-        );
-    }
-
-    fn prepare(&mut self, canvas: &PixmapMut, scale: f32) {
-        let size = self.body_size();
-        let made_for = (scale, self.facing_right, size);
-        if self
-            .ready
-            .bodies
-            .as_ref()
-            .is_none_or(|bodies| bodies.made_for != made_for)
-        {
-            let side = if self.facing_right { -1.0 } else { 1.0 };
-            let place =
-                Transform::from_row(side * scale, 0.0, 0.0, scale, HOLE.0 * scale, 0.0).pre_concat(
-                    Transform::from_row(size, 0.0, 0.0, size, 0.0, HEAD * (1.0 - size)),
-                );
-            let edge = |path: Option<Path>| {
-                let path = path
-                    .and_then(|path| path.transform(place))
-                    .expect("the body has a fixed, valid shape");
-                Rc::new(Outline::new(&path, LINE * scale + 1.5))
-            };
-            self.ready.bodies = Some(Bodies {
-                made_for,
-                torso: edge(torso()),
-                shade: edge(torso_shade()),
-            });
-        }
-        let made_for = (scale, self.hole);
-        if self
-            .ready
-            .hole
-            .as_ref()
-            .is_none_or(|hole| hole.made_for != made_for)
-        {
-            let grown = Transform::from_translate(HOLE.0, HOLE.1)
-                .post_scale(scale, scale)
-                .pre_scale(self.hole, self.hole);
-            let picture = |draw: fn(&mut PixmapMut, Transform)| {
-                let mut picture =
-                    Pixmap::new(canvas.width(), canvas.height()).expect("the window has a size");
-                if self.hole > 0.01 {
-                    draw(&mut picture.as_mut(), grown);
-                }
-                Picture::new(picture)
-            };
-            let (back, front) = (
-                picture(hole_back),
-                picture(|canvas, place| rim(canvas, place, 0.0, PI)),
-            );
-            self.ready.hole = Some(Hole {
-                made_for,
-                back,
-                front,
-            });
-        }
-    }
-
-    fn add_sparks(&self, parts: &mut Parts) {
-        let speed = if self.dipping() { 3.6 } else { 1.4 };
-        let t = self.time;
-        for i in 0..14 {
-            let n = i as f32;
-            let angle = n / 14.0 * TAU + t * speed;
-            let spread = 1.1 + 0.16 * (t * 3.0 + n * 2.0).sin();
-            let radius = 1.2 + 1.6 * (t * 4.0 + n).sin().abs();
-            let x = angle.cos() * HOLE_RADIUS.0 * spread;
-            let y = angle.sin() * HOLE_RADIUS.1 * spread * 1.4 - 7.0;
-            let glow = [(3.2, 28), (1.9, 70), (1.0, 255)]
-                .map(|(grow, alpha)| ((grow - 1.0) * radius * self.hole, self.tint(alpha)));
-            let dot = Form::Oval(radius * self.hole, radius * self.hole);
-            parts.add(
-                dot,
-                (x * self.hole, y * self.hole - parts.sink),
-                0.0,
-                &glow,
-                false,
-            );
-        }
-    }
-
-    fn tint(&self, alpha: u8) -> [u8; 4] {
-        let [r, g, b] = self.mood.tint();
-        [r, g, b, alpha]
-    }
-
-    fn add_body(&self, parts: &mut Parts, bodies: &Bodies) {
-        let hover = self.hover();
-        let tilt = match self.mood {
-            Mood::Listening => -0.16,
-            Mood::Working if !self.pointing => (self.time * 2.4).sin() * 0.08,
-            _ => 0.0,
+            place: ground,
+            mode: BlendMode::SourceOver,
         };
-        let (gaze, watching) = (self.gaze, self.watching);
-        let tilt = tilt + gaze.0 * 0.07 * watching;
-        let head = (
-            gaze.0 * 4.0 * watching,
-            HEAD + hover + gaze.1 * 4.0 * watching,
-        );
-
-        let size = self.body_size();
-        let has_body = size > TOO_SMALL_TO_SEE;
-        let is_whole = size >= 1.0;
-        let add_hands = |parts: &mut Parts| {
-            if !self.dipping() {
-                parts.add_hand(self.waving_hand, 1.0, self.pointing, true);
-                parts.add_hand(self.resting_hand, -1.0, false, true);
-            }
-        };
-        let skull = Form::Oval(66.0, 48.0);
-        if has_body {
-            parts.size = size;
-            self.add_jet(parts);
-            if self.pointing {
-                self.add_dust(parts);
-            }
-            parts.add_outline(&bodies.torso, hover, LINE, INK);
-            parts.size = 1.0;
-        }
-        parts.add(skull.clone(), head, tilt, &[(LINE, INK)], true);
-        if has_body {
-            parts.size = size;
-            parts.add_outline(&bodies.torso, hover, 0.0, SHELL);
-            parts.add_outline(&bodies.shade, hover, 0.0, SHADE);
-            parts.add_window(Form::Oval(17.0, 17.0), (-6.0, -134.0 + hover), 0.0, 0.0);
-            if !is_whole {
-                add_hands(parts);
-            }
-            parts.size = 1.0;
-        }
-        parts.add(skull, head, tilt, &[(0.0, SHELL)], true);
-        if is_whole {
-            add_hands(parts);
-        }
-
-        let turned = toward((-7.0, 2.0), (gaze.0 * 11.0, 2.0 + gaze.1 * 7.0), watching);
-        parts.add_window(
-            Form::Oval(50.0, 33.0),
-            (head.0 + turned.0, head.1 + turned.1),
-            tilt,
-            0.4,
-        );
-
-        let eyes = toward((-9.0, 0.0), (gaze.0 * 23.0, gaze.1 * 15.0 - 2.0), watching);
-        self.add_face(parts, (head.0 + eyes.0, head.1 + eyes.1), tilt);
-    }
-
-    fn add_jet(&self, parts: &mut Parts) {
-        let strength = 0.55 + 0.25 * (self.time * 9.0).sin();
-        for (grow, alpha) in [(1.9, 30.0), (1.45, 60.0), (1.0, 255.0)] {
-            let jet = Form::Oval(15.0 * grow, 6.0 * grow);
-            parts.add(
-                jet,
-                (0.0, -40.0 + self.hover()),
-                0.0,
-                &[(0.0, self.tint((alpha * strength) as u8))],
-                true,
-            );
-        }
-    }
-
-    fn add_dust(&self, parts: &mut Parts) {
-        let (from, to) = (
-            (-40.0, -140.0),
-            (self.waving_hand.0, self.waving_hand.1 + 18.0),
-        );
-        for i in 0..12 {
-            let along = (i as f32 / 12.0 + self.time * 0.5).fract();
-            let lift = (along * PI).sin();
-            let (x, y) = toward(from, to, along);
-            let size = 0.8 + 2.4 * lift;
-            parts.add(
-                Form::Oval(size, size),
-                (x, y - lift * 16.0),
-                0.0,
-                &[(0.0, self.tint(255))],
-                true,
-            );
-        }
-    }
-
-    fn add_face(&self, parts: &mut Parts, face: (f32, f32), tilt: f32) {
-        let height = 24.0 * (1.0 - blink(self.time) * 0.9);
-        let look_up = if self.dipping() {
-            -7.0 * (1.0 - self.watching)
+        let (sink, is_open) = (self.sink(), self.hole > 0.01);
+        let is_in_hole = sink > 1.0;
+        let shaking = if self.dipping() {
+            (self.time * 34.0).sin() * 1.2
         } else {
             0.0
         };
-        let glow = [(7.5, 16), (5.0, 26), (2.5, 48), (0.0, 255)]
-            .map(|(grow, alpha)| (grow, self.tint(alpha)));
-        let on_face = |x: f32, y: f32| {
-            let (sin, cos) = tilt.sin_cos();
-            (face.0 + x * cos - y * sin, face.1 + x * sin + y * cos)
-        };
-        for side in [-1.0, 1.0] {
-            let eye = Form::Rounded(7.5, height / 2.0, height.min(15.0) / 2.0);
-            parts.add(eye, on_face(side * 19.0, look_up), tilt, &glow, true);
+        let shoulders = SHOULDERS + sink + self.hop();
+        let body = ground.pre_translate(shaking, shoulders);
+        let neck = (HEAD.0 + shaking, shoulders + HEAD.1 + self.breath());
+        let head = ground
+            .pre_translate(neck.0, neck.1)
+            .pre_concat(Transform::from_rotate_at(self.pose.lean, 0.0, NECK));
+
+        if self.rise > 0.0 {
+            let size = self.body_size();
+            if size > TOO_SMALL_TO_SEE {
+                pen.place = body
+                    .pre_translate(0.0, HEAD.1 * (1.0 - size))
+                    .pre_scale(size, size * (1.0 + self.breath() * 0.003));
+                self.draw_body(&mut pen);
+            }
+            pen.place = head;
+            self.draw_head(&mut pen);
         }
-        let mouth = match self.mood {
-            Mood::Listening => Form::Oval(5.0, 5.0),
-            _ => Form::FlatOval(9.0, 1.6),
-        };
-        parts.add(mouth, on_face(0.0, 19.0), tilt, &glow, true);
-    }
-}
+        pen.place = ground;
+        if is_in_hole {
+            pen.mode = BlendMode::DestinationOut;
+            let below = (size.1 / scale, size.0 / scale);
+            pen.fill(&around_hole(self.hole, below.1, below.0), WHITE);
+        }
 
-impl Ready {
-    fn nothing() -> Self {
-        Self {
-            night: Pixmap::new(1, 1).expect("one pixel is a valid size"),
-            bodies: None,
-            hole: None,
+        // From here on everything goes behind him, the nearest first.
+        pen.mode = BlendMode::DestinationOver;
+        let rim = mixed(self.tint(), WHITE, 0.25);
+        let hole = (HOLE_RADIUS.0 * self.hole, HOLE_RADIUS.1 * self.hole);
+        if is_open {
+            pen.oval((0.0, 0.0), hole, DEPTHS);
+            pen.oval((0.0, 0.0), (hole.0 + 5.0, hole.1 + 4.0), rim);
+        }
+        let on_ground = (1.0 - self.hole) * self.body_size();
+        if on_ground > 0.0 && self.rise > 0.0 {
+            pen.oval(
+                (4.0, 2.0),
+                (70.0 * on_ground, 9.0 * on_ground),
+                faded(INK, 0.22),
+            );
+        }
+        let mouth = {
+            let mut lips = [tiny_skia::Point::from_xy(-62.0, 34.0)];
+            Transform::from_translate(neck.0, neck.1)
+                .pre_concat(Transform::from_rotate_at(self.pose.lean, 0.0, NECK))
+                .map_points(&mut lips);
+            (lips[0].x, lips[0].y)
+        };
+        self.draw_tail(&mut pen, side, mouth);
+
+        pen.mode = BlendMode::SourceOver;
+        if is_open && is_in_hole {
+            let front = arc(hole.0 + 2.5, hole.1 + 2.0);
+            pen.line(&front, rim, 5.0);
+            if self.rise > 0.0 && self.body_size() >= 1.0 {
+                pen.place = body;
+                for arm in [&self.pose.left, &self.pose.right] {
+                    // Hands that reach over the edge are in front of it.
+                    if arm.hand[1] + shoulders < 14.0 {
+                        draw_hand(&mut pen, arm);
+                    }
+                }
+            }
         }
     }
-}
 
-/// Collects shapes in the robot's own measure, counted from the middle of the hole, and turns them into pixels.
-struct Parts<'a> {
-    scale: f32,
-    /// -1 when the robot is mirrored.
-    side: f32,
-    sink: f32,
-    /// Smaller than 1 while the body folds up into the head.
-    size: f32,
-    steps: Vec<Step<'a>>,
-}
+    fn tint(&self) -> Color {
+        let [r, g, b] = self.pose.tint.map(|ink| ink.round() as u8);
+        [r, g, b, 255]
+    }
 
-impl Parts<'_> {
-    fn placed(&self, form: Form, (x, y): (f32, f32), turned: f32) -> Placed {
-        let k = self.scale * self.size;
-        // An outline has its size and place in it already.
-        let y = if matches!(form, Form::Outline(_)) {
-            y
-        } else {
-            HEAD + (y - HEAD) * self.size
+    /// Grows out of the side of the box and ends near his mouth.
+    fn draw_tail(&self, pen: &mut Pen, side: f32, mouth: Spot) {
+        let Some(bubble) = self.bubble.filter(|_| self.tail > 0.0) else {
+            return;
         };
-        let form = match form {
-            Form::Oval(w, h) => Form::Oval(w * k, h * k),
-            Form::FlatOval(w, h) => Form::FlatOval(w * k, h * k),
-            Form::Rounded(w, h, corner) => Form::Rounded(w * k, h * k, corner * k),
-            Form::Outline(edge) => Form::Outline(edge),
-        };
-        Placed::new(
-            form,
+        let edge = side * (bubble.edge - HOLE.0);
+        let (top, bottom) = (bubble.top - HOLE.1, bubble.bottom - HOLE.1);
+        let room = ((bottom - top) / 2.0 - ROOM_FOR_CORNER).max(0.0);
+        let half = TAIL_ROOT.min(room);
+        let middle = (top + bottom) / 2.0;
+        let root = middle + (mouth.1 - 8.0 - middle).clamp(half - room, room - half);
+        if half < 4.0 || mouth.0 <= edge {
+            return;
+        }
+        let out = 1.0 - (1.0 - self.tail).powi(3);
+        let far = (mouth.0 - edge).hypot(mouth.1 - root);
+        let tip = toward((edge, root), mouth, out * (LONGEST_TAIL / far).min(1.0));
+        let along = |from: Spot, across: f32, down: f32| {
             (
-                (HOLE.0 + self.side * x * self.size) * self.scale,
-                (HOLE.1 + self.sink + y) * self.scale,
-            ),
-            self.side * turned,
-        )
-    }
-
-    fn layers(&self, layers: &[(f32, [u8; 4])]) -> Vec<shapes::Layer> {
-        layers
-            .iter()
-            .map(|(grow, ink)| (grow * self.scale, Ink::Plain(*ink)))
-            .collect()
-    }
-
-    fn push(&mut self, shape: Shape, above_hole_only: bool) {
-        let only = above_hole_only && self.sink > 1.0;
-        self.steps.push(Step::Shape(shape.above_hole_only(only)));
-    }
-
-    fn add(
-        &mut self,
-        form: Form,
-        at: (f32, f32),
-        turned: f32,
-        layers: &[(f32, [u8; 4])],
-        above_hole_only: bool,
-    ) {
-        let shape = Shape::new(self.placed(form, at, turned), self.layers(layers));
-        self.push(shape, above_hole_only);
-    }
-
-    fn add_outline(&mut self, edge: &Rc<Outline>, down: f32, grow: f32, ink: [u8; 4]) {
-        self.add(
-            Form::Outline(edge.clone()),
-            (0.0, down),
-            0.0,
-            &[(grow, ink)],
-            true,
-        );
-    }
-
-    /// A round window through which the night sky shows.
-    fn add_window(&mut self, form: Form, at: (f32, f32), turned: f32, darkened: f32) {
-        let half = LINE / 2.0 * self.scale;
-        let layers = vec![(half, Ink::Plain(INK)), (-half, Ink::Sky(darkened))];
-        let shape = Shape::new(self.placed(form, at, turned), layers);
-        self.push(shape, true);
-    }
-
-    fn add_hand(&mut self, (x, y): (f32, f32), side: f32, pointing: bool, above_hole_only: bool) {
-        let thumb = if pointing {
-            self.placed(Form::Rounded(6.0, 15.0, 6.0), (x, y - 8.0), 0.0)
-        } else {
-            self.placed(
-                Form::Oval(6.0, 9.0),
-                (x + side * 11.0, y + 3.0),
-                -side * 0.5,
+                from.0 + (tip.0 - from.0) * across,
+                from.1 + (tip.1 - from.1) * down,
             )
         };
-        let palm = self.placed(Form::Oval(16.0, 15.0), (x, y + 10.0), 0.0);
-        let shape = Shape::both(thumb, palm, self.layers(&[(LINE, INK), (0.0, SHELL)]));
-        self.push(shape, above_hole_only);
+        let (above, below) = ((edge, root - half), (edge, root + half));
+        let (first, last) = (along(above, 0.2, 0.25), along(below, 0.25, 0.0));
+        let sides = |p: &mut PathBuilder| {
+            p.quad_to(first.0, first.1, tip.0, tip.1);
+            p.quad_to(last.0, last.1 + half * 0.2, below.0, below.1);
+        };
+        let inside = edge - bubble.line_width * 2.0;
+        let line = drawn(|p| {
+            p.move_to(above.0 - bubble.line_width / 2.0, above.1);
+            p.line_to(above.0, above.1);
+            sides(p);
+            p.line_to(below.0 - bubble.line_width / 2.0, below.1);
+        });
+        let filled = drawn(|p| {
+            p.move_to(inside, above.1);
+            p.line_to(above.0, above.1);
+            sides(p);
+            p.line_to(inside, below.1);
+            p.close();
+        });
+        pen.line(&line, bubble.line, bubble.line_width);
+        pen.fill(&filled, bubble.fill);
     }
+
+    fn draw_body(&self, pen: &mut Pen) {
+        let sway = (self.time * 1.2).sin() * 3.0;
+        let (left, right) = (&self.pose.left, &self.pose.right);
+        for (leg, foot) in [
+            (
+                [
+                    [22.0, 88.0],
+                    [28.0 + sway, 112.0],
+                    [44.0 - sway, 128.0],
+                    [34.0, 156.0],
+                ],
+                (34.0, 156.0),
+            ),
+            (
+                [
+                    [-20.0, 88.0],
+                    [-28.0 + sway, 116.0],
+                    [-4.0 - sway, 134.0],
+                    [-16.0, 162.0],
+                ],
+                (-16.0, 162.0),
+            ),
+        ] {
+            draw_limb(pen, &leg);
+            let standing = pen.place;
+            pen.place = standing.pre_translate(foot.0, foot.1);
+            pen.part("foot", METAL);
+            pen.fill(&PARTS["foot shade"], SHADE);
+            pen.place = standing;
+        }
+        draw_limb(pen, &right.bend);
+        draw_hand(pen, right);
+        pen.ringed((46.0, 2.0), (12.0, 14.0), SHADE, LINE);
+        pen.fill(&PARTS["body"], METAL);
+        pen.fill(&PARTS["body shade"], SHADE);
+        pen.line(&PARTS["body shine"], SHINE, 6.0);
+        pen.line(&PARTS["body"], INK, LINE);
+        pen.line(&PARTS["body seam"], INK, 3.0);
+        pen.part("collar", SHADE);
+        draw_limb(pen, &left.bend);
+        draw_hand(pen, left);
+        pen.ringed((-38.0, 2.0), (14.0, 15.0), METAL, LINE);
+    }
+
+    fn draw_head(&self, pen: &mut Pen) {
+        let tint = self.tint();
+        pen.oval((27.0, -90.0), (20.0, 20.0), faded(tint, 0.22));
+        pen.line(&PARTS["antenna"], INK, 11.0);
+        pen.line(&PARTS["antenna"], SHADE, 4.5);
+        pen.fill(&PARTS["antenna tip"], tint);
+        pen.line(&PARTS["antenna tip"], INK, 3.5);
+        pen.fill(&PARTS["head"], METAL);
+        pen.fill(&PARTS["head shade"], SHADE);
+        pen.line(&PARTS["head"], INK, LINE);
+        pen.line(&PARTS["head seam"], INK, 3.0);
+        pen.fill(&PARTS["strap"], SHADE);
+        pen.line(&PARTS["strap"], INK, 3.0);
+        pen.part("goggles", METAL);
+        pen.fill(&PARTS["glass"], GOGGLES);
+        pen.line(&PARTS["glass"], INK, 3.0);
+
+        let ahead = if self.pointing {
+            (-7.0, 2.0)
+        } else {
+            (-5.0, 2.5)
+        };
+        let watched = (self.gaze.0 * 8.5, self.gaze.1 * 8.5);
+        let mut look = toward(ahead, watched, self.watching);
+        if self.dipping() {
+            look = (look.0 * 0.8, look.1 * 0.8 + 1.6);
+        }
+        let open = 1.0 - blink(self.time) * 0.92;
+        let white = mixed(mixed(tint, TEETH, 0.45), TEETH, 0.84);
+        let head = pen.place;
+        for (x, width) in [(9.0, 1.0), (-32.0, 0.9)] {
+            pen.place = head.pre_translate(x, -12.0).pre_scale(width, open);
+            pen.oval((0.0, 0.0), (23.0, 16.5), faded(tint, 0.3));
+            pen.oval((0.0, 0.0), (18.0, 18.0), white);
+            let pupil = 18.0 * self.pose.pupils;
+            pen.oval(look, (pupil, pupil), INK);
+            pen.oval((look.0 - 2.3, look.1 - 2.7), (2.0, 2.0), WHITE);
+            pen.line(&PARTS["eye"], INK, 3.5);
+        }
+        pen.place = head.pre_translate(-3.0, 32.0).pre_scale(0.98, 0.98);
+        draw_mouth(pen, &self.pose.mouth);
+    }
+}
+
+fn draw_mouth(pen: &mut Pen, mouth: &Mouth) {
+    const POINTS: usize = 25;
+    let at = |i: usize| i as f32 / (POINTS - 1) as f32;
+    let x = |u: f32| mouth.middle + mouth.half * (2.0 * u - 1.0);
+    let upper = |u: f32| smooth(&mouth.upper_lip, u);
+    let lower = |u: f32| smooth(&mouth.lower_lip, u).max(upper(u) + 1.0);
+    let between = |u: f32, part: f32| upper(u) + (lower(u) - upper(u)) * part;
+    let band = |from: &dyn Fn(f32) -> f32, to: &dyn Fn(f32) -> f32| {
+        drawn(|p| {
+            p.move_to(x(0.0), from(0.0));
+            (1..POINTS).for_each(|i| p.line_to(x(at(i)), from(at(i))));
+            (0..POINTS)
+                .rev()
+                .for_each(|i| p.line_to(x(at(i)), to(at(i))));
+            p.close();
+        })
+    };
+    let lips = band(&upper, &lower);
+    pen.fill(&lips, INK);
+
+    let seen = 1.0 - (mouth.upper_teeth + mouth.lower_teeth) * 1.25;
+    if seen > 0.0 {
+        let deepest = (0..POINTS).map(|i| lower(at(i))).fold(f32::MIN, f32::max);
+        let top = |u: f32| {
+            let across = (2.0 * u - 1.0) * 2.0;
+            let arch = 8.0 * (1.0 - across * across).max(0.0).sqrt();
+            (deepest - 1.0 - arch).max(upper(u)).min(lower(u))
+        };
+        pen.fill(&band(&top, &lower), faded(TONGUE, seen));
+    }
+    let rows = [
+        (0.0, mouth.upper_teeth),
+        (1.0 - mouth.lower_teeth, mouth.lower_teeth),
+    ];
+    for (from, height) in rows.into_iter().filter(|(_, height)| *height > 0.02) {
+        let (top, bottom) = (|u| between(u, from), |u| between(u, from + height));
+        pen.fill(&band(&top, &bottom), TEETH);
+        let gaps = drawn(|p| {
+            for u in [0.17, 0.335, 0.5, 0.665, 0.83] {
+                p.move_to(x(u), top(u));
+                p.line_to(x(u), bottom(u));
+            }
+            let edge: &dyn Fn(f32) -> f32 = if from == 0.0 { &bottom } else { &top };
+            p.move_to(x(0.0), edge(0.0));
+            (1..POINTS).for_each(|i| p.line_to(x(at(i)), edge(at(i))));
+        });
+        pen.line(&gaps, INK, 3.0);
+    }
+    pen.line(&lips, INK, LINE);
+}
+
+/// A soft line through five heights, `u` from 0 to 1.
+fn smooth(heights: &[f32; 5], u: f32) -> f32 {
+    let first = ((u * 4.0) as usize).min(3);
+    let t = u * 4.0 - first as f32;
+    let (b, c) = (heights[first], heights[first + 1]);
+    let a = if first == 0 {
+        2.0 * b - c
+    } else {
+        heights[first - 1]
+    };
+    let d = if first == 3 {
+        2.0 * c - b
+    } else {
+        heights[first + 2]
+    };
+    let (one, two) = (2.0 * a - 5.0 * b + 4.0 * c - d, 3.0 * b - a - 3.0 * c + d);
+    0.5 * (2.0 * b + (c - a) * t + one * t * t + two * t * t * t)
+}
+
+fn draw_limb(pen: &mut Pen, bend: &[[f32; 2]; 4]) {
+    const RING_EVERY: f32 = 18.0;
+    const PIECES: usize = 24;
+    let [[ax, ay], [bx, by], [cx, cy], [dx, dy]] = *bend;
+    let whole = drawn(|p| {
+        p.move_to(ax, ay);
+        p.cubic_to(bx, by, cx, cy, dx, dy);
+    });
+    let rings = drawn(|p| {
+        let mut to_next = RING_EVERY / 2.0 + 1.5;
+        let mut from = (ax, ay);
+        for piece in 1..=PIECES {
+            let t = piece as f32 / PIECES as f32;
+            let s = 1.0 - t;
+            let weights = [s * s * s, 3.0 * s * s * t, 3.0 * s * t * t, t * t * t];
+            let along = |axis: usize| -> f32 {
+                weights
+                    .iter()
+                    .zip(bend)
+                    .map(|(w, spot)| w * spot[axis])
+                    .sum()
+            };
+            let to = (along(0), along(1));
+            let (x, y) = (to.0 - from.0, to.1 - from.1);
+            let length = (x * x + y * y).sqrt().max(1e-3);
+            while to_next <= length {
+                let (at_x, at_y) = toward(from, to, to_next / length);
+                let half = LIMB / 2.0 / length;
+                p.move_to(at_x - y * half, at_y + x * half);
+                p.line_to(at_x + y * half, at_y - x * half);
+                to_next += RING_EVERY;
+            }
+            to_next -= length;
+            from = to;
+        }
+    });
+    pen.line(&whole, INK, LIMB + 7.0);
+    pen.line(&whole, SHADE, LIMB);
+    pen.line(&rings, INK, 3.0);
+}
+
+fn draw_hand(pen: &mut Pen, arm: &Arm) {
+    let before = pen.place;
+    let [x, y, turned] = arm.hand;
+    let hand = before
+        .pre_translate(x, y)
+        .pre_concat(Transform::from_rotate(turned));
+    for [x, turned, length] in arm.fingers {
+        pen.place = hand
+            .pre_translate(x, -1.0)
+            .pre_concat(Transform::from_rotate(turned));
+        let finger = drawn(|p| {
+            p.move_to(0.0, 4.5 - length);
+            p.line_to(0.0, -0.5);
+        });
+        pen.line(&finger, INK, 12.5);
+        pen.line(&finger, METAL, 5.5);
+    }
+    pen.place = hand;
+    pen.part("palm", METAL);
+    pen.place = before;
+}
+
+/// The parts of him that never change their shape.
+static PARTS: LazyLock<HashMap<&str, Path>> = LazyLock::new(|| {
+    let parts = [
+        (
+            "head",
+            "M -37 54 L -46 -40 Q -46 -64 5 -64 Q 54 -64 54 -40 L 43 54 Q 3 66 -37 54 Z",
+        ),
+        (
+            "head shade",
+            "M 32 -61.4 Q 54 -56 54 -40 L 43 54 Q 34 56.7 25 58.2 C 40 22 45 -30 32 -61.4 Z",
+        ),
+        ("head seam", "M -45 -46 Q 4 -35 53 -46"),
+        ("antenna", "M 18 -62 L 27 -90"),
+        (
+            "antenna tip",
+            "M 17 -93 C 21 -107 42 -101 38 -87 L 32 -79 L 20 -83 Z",
+        ),
+        ("strap", "M 40 -22 L 52 -25 L 52 -6 L 40 -3 Z"),
+        (
+            "goggles",
+            "M -52 -37 L 30 -37 Q 42 -37 42 -25 L 42 1 Q 42 12 30 12 L -52 12 Q -70 10 -70 -12 Q -70 -35 -52 -37 Z",
+        ),
+        (
+            "glass",
+            "M -50 -30 L 24 -30 Q 34 -30 34 -21 L 34 -3 Q 34 5 24 5 L -50 5 Q -62 3 -62 -12 Q -62 -28 -50 -30 Z",
+        ),
+        (
+            "body",
+            "M -34 -24 Q 2 -34 40 -24 L 53 78 Q 55 94 2 96 Q -50 94 -47 78 Z",
+        ),
+        (
+            "body shade",
+            "M 28 -25 L 40 -24 L 53 78 Q 54.4 89.2 27 94 C 40 62 42 10 28 -25 Z",
+        ),
+        ("body shine", "M -26 -6 L -36 64"),
+        ("body seam", "M -45 64 Q 2 78 51 64"),
+        (
+            "collar",
+            "M -36 -22 Q 2 -10 42 -22 L 36 -36 Q 2 -27 -30 -36 Z",
+        ),
+        ("foot", "M -34 22 C -34 -10 26 -10 26 22 Z"),
+        (
+            "foot shade",
+            "M 6 1 C 20 6 24 14 24 20 L -4 20 Q 8 12 6 1 Z",
+        ),
+        ("palm", "M -10 20 L -17 0 Q 0 -8 18 1 L 10 20 Z"),
+    ];
+    let mut parts: HashMap<_, _> = parts.map(|(name, text)| (name, path_from(text))).into();
+    let eye = PathBuilder::from_circle(0.0, 0.0, 18.0).expect("the circle has a size");
+    parts.insert("eye", eye);
+    parts
+});
+
+/// Reads the same letters as pictures in SVG files use, with spaces between everything.
+fn path_from(text: &str) -> Path {
+    let mut words = text.split(' ');
+    drawn(|p| {
+        while let Some(letter) = words.next() {
+            let mut number = || -> f32 {
+                let word = words.next().unwrap_or_default();
+                word.parse().expect("the shapes of the robot are fixed")
+            };
+            match letter {
+                "M" => p.move_to(number(), number()),
+                "L" => p.line_to(number(), number()),
+                "Q" => p.quad_to(number(), number(), number(), number()),
+                "C" => p.cubic_to(number(), number(), number(), number(), number(), number()),
+                _ => p.close(),
+            }
+        }
+    })
+}
+
+/// Falls back to a dot nobody sees when there is nothing to draw, like a limb too short for a ring.
+fn drawn(draw: impl FnOnce(&mut PathBuilder)) -> Path {
+    let mut path = PathBuilder::new();
+    draw(&mut path);
+    path.finish().unwrap_or_else(|| {
+        PathBuilder::from_rect(Rect::from_xywh(0.0, 0.0, 1e-3, 1e-3).expect("it has a size"))
+    })
+}
+
+struct Pen<'a, 'b> {
+    canvas: &'a mut PixmapMut<'b>,
+    place: Transform,
+    mode: BlendMode,
+}
+
+impl Pen<'_, '_> {
+    fn paint(&self, [r, g, b, a]: Color) -> Paint<'static> {
+        let mut paint = Paint {
+            blend_mode: self.mode,
+            ..Paint::default()
+        };
+        paint.set_color_rgba8(r, g, b, a);
+        paint
+    }
+
+    fn fill(&mut self, path: &Path, color: Color) {
+        let paint = self.paint(color);
+        self.canvas
+            .fill_path(path, &paint, FillRule::EvenOdd, self.place, None);
+    }
+
+    fn line(&mut self, path: &Path, color: Color, width: f32) {
+        let stroke = Stroke {
+            width,
+            line_cap: LineCap::Round,
+            line_join: LineJoin::Round,
+            ..Stroke::default()
+        };
+        let paint = self.paint(color);
+        self.canvas
+            .stroke_path(path, &paint, &stroke, self.place, None);
+    }
+
+    /// One of his parts, with a line around it.
+    fn part(&mut self, name: &str, color: Color) {
+        self.fill(&PARTS[name], color);
+        self.line(&PARTS[name], INK, LINE);
+    }
+
+    fn oval(&mut self, middle: Spot, radius: Spot, color: Color) {
+        if let Some(path) = oval(middle, radius) {
+            self.fill(&path, color);
+        }
+    }
+
+    fn ringed(&mut self, middle: Spot, radius: Spot, color: Color, width: f32) {
+        let half = width / 2.0;
+        self.oval(middle, (radius.0 + half, radius.1 + half), INK);
+        self.oval(middle, (radius.0 - half, radius.1 - half), color);
+    }
+}
+
+fn oval((x, y): Spot, (w, h): Spot) -> Option<Path> {
+    PathBuilder::from_oval(Rect::from_ltrb(x - w, y - h, x + w, y + h)?)
+}
+
+/// The front half of an oval, from right to left.
+fn arc(w: f32, h: f32) -> Path {
+    drawn(|p| {
+        p.move_to(w, 0.0);
+        front_edge(p, w, h);
+    })
+}
+
+fn front_edge(p: &mut PathBuilder, w: f32, h: f32) {
+    const PIECES: usize = 32;
+    for i in 1..=PIECES {
+        let angle = PI * i as f32 / PIECES as f32;
+        p.line_to(angle.cos() * w, angle.sin() * h);
+    }
+}
+
+/// All that is below the ground and not in the hole.
+fn around_hole(open: f32, width: f32, height: f32) -> Path {
+    let (w, h) = (HOLE_RADIUS.0 * open, HOLE_RADIUS.1 * open);
+    drawn(|p| {
+        p.move_to(width, 0.0);
+        p.line_to(w, 0.0);
+        front_edge(p, w, h);
+        p.line_to(-width, 0.0);
+        p.line_to(-width, height);
+        p.line_to(width, height);
+        p.close();
+    })
 }
 
 fn settle(speed: f32, dt: f32) -> f32 {
     1.0 - (-speed * dt).exp()
 }
 
-fn toward(from: (f32, f32), to: (f32, f32), k: f32) -> (f32, f32) {
+fn toward(from: Spot, to: Spot, k: f32) -> Spot {
     (from.0 + (to.0 - from.0) * k, from.1 + (to.1 - from.1) * k)
+}
+
+fn mixed(from: Color, to: Color, k: f32) -> Color {
+    std::array::from_fn(|ink| {
+        let (from, to) = (f32::from(from[ink]), f32::from(to[ink]));
+        (from + (to - from) * k).round() as u8
+    })
+}
+
+fn faded([r, g, b, _]: Color, strength: f32) -> Color {
+    [r, g, b, (strength * 255.0) as u8]
 }
 
 fn blink(t: f32) -> f32 {
@@ -570,85 +1081,6 @@ fn blink(t: f32) -> f32 {
     } else {
         0.0
     }
-}
-
-fn solid([r, g, b, a]: [u8; 4]) -> Paint<'static> {
-    let mut paint = Paint::default();
-    paint.set_color_rgba8(r, g, b, a);
-    paint
-}
-
-fn fill(canvas: &mut PixmapMut, path: &Path, color: [u8; 4]) {
-    canvas.fill_path(
-        path,
-        &solid(color),
-        FillRule::Winding,
-        Transform::identity(),
-        None,
-    );
-}
-
-fn outline(
-    canvas: &mut PixmapMut,
-    path: &Option<Path>,
-    color: [u8; 4],
-    width: f32,
-    place: Transform,
-) {
-    if let Some(path) = path {
-        let stroke = Stroke {
-            width,
-            line_cap: LineCap::Round,
-            line_join: LineJoin::Round,
-            ..Stroke::default()
-        };
-        canvas.stroke_path(path, &solid(color), &stroke, place, None);
-    }
-}
-
-fn rim(canvas: &mut PixmapMut, place: Transform, from: f32, to: f32) {
-    let mut arc = PathBuilder::new();
-    for i in 0..=32 {
-        let angle = from + (to - from) * i as f32 / 32.0;
-        let (x, y) = (angle.cos() * HOLE_RADIUS.0, angle.sin() * HOLE_RADIUS.1);
-        if i == 0 {
-            arc.move_to(x, y)
-        } else {
-            arc.line_to(x, y)
-        }
-    }
-    let arc = arc.finish();
-    for (width, color) in [
-        (13.0, [255, 143, 90, 56]),
-        (8.0, [255, 171, 106, 112]),
-        (4.0, [255, 220, 166, 255]),
-    ] {
-        outline(canvas, &arc, color, width, place);
-    }
-}
-
-fn hole_back(canvas: &mut PixmapMut, place: Transform) {
-    let dark = RadialGradient::new(
-        Point::zero(),
-        0.0,
-        Point::zero(),
-        HOLE_RADIUS.0,
-        vec![
-            GradientStop::new(0.0, Color::from_rgba8(5, 6, 26, 255)),
-            GradientStop::new(1.0, Color::from_rgba8(42, 26, 116, 255)),
-        ],
-        SpreadMode::Pad,
-        Transform::identity(),
-    );
-    let opening = Rect::from_ltrb(-HOLE_RADIUS.0, -HOLE_RADIUS.1, HOLE_RADIUS.0, HOLE_RADIUS.1);
-    if let (Some(shader), Some(path)) = (dark, opening.and_then(PathBuilder::from_oval)) {
-        let paint = Paint {
-            shader,
-            ..Paint::default()
-        };
-        canvas.fill_path(&path, &paint, FillRule::Winding, place, None);
-    }
-    rim(canvas, place, PI, TAU);
 }
 
 pub fn rounded(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<Path> {
@@ -675,99 +1107,10 @@ pub fn rounded(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<Path> {
     p.finish()
 }
 
-fn torso() -> Option<Path> {
-    let mut p = PathBuilder::new();
-    p.move_to(-42.0, -172.0);
-    p.cubic_to(-52.0, -108.0, -18.0, -52.0, 0.0, -52.0);
-    p.cubic_to(18.0, -52.0, 52.0, -108.0, 42.0, -172.0);
-    p.quad_to(0.0, -192.0, -42.0, -172.0);
-    p.close();
-    p.finish()
-}
-
-fn torso_shade() -> Option<Path> {
-    let mut p = PathBuilder::new();
-    p.move_to(40.0, -168.0);
-    p.cubic_to(50.0, -108.0, 18.0, -54.0, 2.0, -54.0);
-    p.cubic_to(20.0, -84.0, 28.0, -130.0, 24.0, -176.0);
-    p.close();
-    p.finish()
-}
-
-fn night_sky() -> Pixmap {
-    let (w, h) = (640u32, 320u32);
-    let mut sky = Pixmap::new(w, h).expect("sky size is fixed and valid");
-    sky.fill(Color::from_rgba8(20, 18, 90, 255));
-    let mut seed = 11u64;
-    let mut random = move || {
-        seed = seed * 16807 % 2147483647;
-        seed as f32 / 2147483647.0
-    };
-    let clouds = [
-        [255, 60, 150],
-        [70, 90, 255],
-        [255, 130, 60],
-        [20, 190, 220],
-        [150, 70, 255],
-    ];
-    let mut canvas = sky.as_mut();
-    for i in 0..34 {
-        let (x, y, radius) = (
-            random() * w as f32,
-            random() * h as f32,
-            60.0 + random() * 120.0,
-        );
-        let [r, g, b] = clouds[i % clouds.len()];
-        let center = Point::from_xy(x, y);
-        let stops = vec![
-            GradientStop::new(0.0, Color::from_rgba8(r, g, b, 150)),
-            GradientStop::new(1.0, Color::from_rgba8(r, g, b, 0)),
-        ];
-        let Some(shader) = RadialGradient::new(
-            center,
-            0.0,
-            center,
-            radius,
-            stops,
-            SpreadMode::Pad,
-            Transform::identity(),
-        ) else {
-            continue;
-        };
-        let paint = Paint {
-            shader,
-            blend_mode: BlendMode::Screen,
-            ..Paint::default()
-        };
-        if let Some(cloud) = PathBuilder::from_circle(x, y, radius) {
-            canvas.fill_path(
-                &cloud,
-                &paint,
-                FillRule::Winding,
-                Transform::identity(),
-                None,
-            );
-        }
-    }
-    for i in 0..420 {
-        let (x, y) = (random() * w as f32, random() * h as f32);
-        let radius = 0.6 + random().powi(5) * 2.4;
-        let warm = if i % 6 == 0 {
-            [255, 227, 176]
-        } else {
-            [255, 255, 255]
-        };
-        let alpha = (100.0 + random() * 155.0) as u8;
-        if let Some(star) = PathBuilder::from_circle(x, y, radius) {
-            fill(&mut canvas, &star, [warm[0], warm[1], warm[2], alpha]);
-        }
-    }
-    sky
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tiny_skia::{Color, Pixmap, PixmapPaint};
 
     fn run(robot: &mut Robot, seconds: f32) {
         for _ in 0..(seconds * 60.0) as u32 {
@@ -808,7 +1151,7 @@ mod tests {
             picture
         };
         let has_body = |picture: &Pixmap| {
-            picture.pixels()[(WIDTH as usize) * 150..]
+            picture.pixels()[(WIDTH as usize) * (FACE.1 as usize + 80)..]
                 .iter()
                 .any(|p| p.alpha() > 0)
         };
@@ -866,6 +1209,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_finger_ends_where_it_says() {
+        let mut robot = Robot::new();
+        robot.pointing = true;
+        run(&mut robot, 3.0);
+        let mut picture = Pixmap::new(WIDTH as u32, HEIGHT as u32).unwrap();
+        robot.draw(&mut picture.as_mut(), 1.0);
+        let is_drawn = |left: f32| {
+            let pixel = picture.pixel((FINGERTIP.0 + left) as u32, FINGERTIP.1 as u32);
+            pixel.unwrap().alpha() > 0
+        };
+        assert!(is_drawn(3.0) && !is_drawn(-9.0));
+    }
+
     /// Writes one picture per mood so the look can be checked by eye:
     /// `ROBOT_SHEET=/some/file.png cargo test --release draws_every_mood`
     #[test]
@@ -876,6 +1233,9 @@ mod tests {
             (Mood::Ready, false, 3.0),
             (Mood::Listening, false, 3.0),
             (Mood::Working, false, 3.0),
+            (Mood::Asking, false, 3.0),
+            (Mood::Done, false, 3.0),
+            (Mood::Failed, false, 3.0),
             (Mood::Ready, true, 3.0),
             (Mood::Ready, false, 0.42),
         ];
@@ -921,11 +1281,33 @@ mod tests {
         }
     }
 
+    #[test]
+    fn is_drawn_less_often_while_nothing_happens() {
+        let calm_share = |robot: &mut Robot, calm: Duration| {
+            let is_calm = (0..600).filter(|_| {
+                robot.step(1.0 / 60.0);
+                robot.next_picture() == calm
+            });
+            is_calm.count() as f32 / 600.0
+        };
+        let mut robot = Robot::new();
+        run(&mut robot, 0.5);
+        assert_eq!(robot.next_picture(), MOVING);
+        run(&mut robot, 3.0);
+        assert!(calm_share(&mut robot, CALM) > 0.85);
+        robot.mouse = Some((-1.0, 0.5));
+        robot.step(1.0 / 60.0);
+        assert_eq!(robot.next_picture(), MOVING);
+        robot.mood = Mood::Working;
+        run(&mut robot, 3.0);
+        assert!(calm_share(&mut robot, SHAKING) > 0.85);
+    }
+
     /// Writes a picture of the robot looking in nine directions, on both sides of the card:
     /// `ROBOT_LOOKS=/some/file.png cargo test --release draws_every_direction`
     #[test]
     fn draws_every_direction() {
-        let (w, h) = (WIDTH as u32, 190);
+        let (w, h) = (WIDTH as u32, 210);
         let mut sheet = Pixmap::new(w * 6, h * 3).unwrap();
         sheet.fill(Color::from_rgba8(135, 145, 166, 255));
         for at in 0..18 {
@@ -938,7 +1320,7 @@ mod tests {
                     (x / far, y / far)
                 });
             run(&mut robot, 3.0);
-            let mut one = Pixmap::new(w, HEIGHT as u32).unwrap();
+            let mut one = Pixmap::new(w, h).unwrap();
             robot.draw(&mut one.as_mut(), 1.0);
             let spot = ((w * column) as i32, (h * row) as i32);
             sheet.as_mut().draw_pixmap(
@@ -961,6 +1343,7 @@ mod tests {
     fn draws_the_icon() {
         let scale = 4.0;
         let mut robot = Robot::new();
+        robot.head_only = true;
         run(&mut robot, 3.0);
         let mut picture = Pixmap::new((WIDTH * scale) as u32, (HEIGHT * scale) as u32).unwrap();
         robot.draw(&mut picture.as_mut(), scale);
@@ -979,10 +1362,10 @@ mod tests {
     #[ignore]
     fn speed_of_the_robot() {
         for (name, mood, pointing, scale) in [
-            ("ready", Mood::Ready, false, 0.85),
-            ("ready, 1.25 screen", Mood::Ready, false, 1.0625),
-            ("working", Mood::Working, false, 0.85),
-            ("pointing", Mood::Ready, true, 0.85),
+            ("ready", Mood::Ready, false, 0.8),
+            ("ready, 1.25 screen", Mood::Ready, false, 1.0),
+            ("working", Mood::Working, false, 0.8),
+            ("pointing", Mood::Ready, true, 0.8),
         ] {
             let mut robot = Robot::new();
             (robot.mood, robot.pointing, robot.mouse) = (mood, pointing, Some((0.6, -0.5)));
