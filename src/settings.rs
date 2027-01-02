@@ -7,6 +7,41 @@ use crate::{chats, name, notes};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
+/// What happens with the answer when the user asked by voice.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Aloud {
+    #[default]
+    OnlyShow,
+    Read,
+    KeepTalking,
+}
+
+impl Aloud {
+    pub const ALL: [Self; 3] = [Self::OnlyShow, Self::Read, Self::KeepTalking];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::OnlyShow => "Only show",
+            Self::Read => "Read aloud",
+            Self::KeepTalking => "Keep talking",
+        }
+    }
+
+    pub fn about(self) -> &'static str {
+        match self {
+            Self::OnlyShow => "The answer comes as text",
+            Self::Read => "I read the answer to you. Reminders too",
+            Self::KeepTalking => {
+                "I read the answer and listen again. Say \u{201c}bye\u{201d} to end it"
+            }
+        }
+    }
+
+    fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|aloud| aloud.name() == name)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub assistant: String,
@@ -16,8 +51,7 @@ pub struct Settings {
     pub ai: Ai,
     /// Files are copied before an AI changes them, so that Undo can put them back.
     pub backs_up: bool,
-    /// Answers to what the user said aloud are spoken too.
-    pub speaks: bool,
+    pub aloud: Aloud,
     pub voice: Voice,
     pub theme: Theme,
 }
@@ -30,7 +64,7 @@ impl Default for Settings {
             mode: Mode::default(),
             ai: Ai::default(),
             backs_up: true,
-            speaks: false,
+            aloud: Aloud::default(),
             voice: Voice::default(),
             theme: Theme::default(),
         }
@@ -42,6 +76,10 @@ fn file() -> PathBuf {
 }
 
 impl Settings {
+    pub fn speaks(&self) -> bool {
+        self.aloud != Aloud::OnlyShow
+    }
+
     /// None before the first start is done.
     pub fn saved() -> Option<Self> {
         Self::read(&std::fs::read_to_string(file()).ok()?)
@@ -62,7 +100,12 @@ impl Settings {
                 .and_then(Ai::from_name)
                 .unwrap_or_default(),
             backs_up: saved["backs_up"].as_bool().unwrap_or(true),
-            speaks: saved["speaks"].as_bool().unwrap_or(false),
+            aloud: match word("aloud").as_deref().and_then(Aloud::from_name) {
+                Some(aloud) => aloud,
+                // Until there was a third choice, this was on or off.
+                None if saved["speaks"] == true => Aloud::Read,
+                None => Aloud::default(),
+            },
             voice: word("voice")
                 .as_deref()
                 .and_then(Voice::from_name)
@@ -82,7 +125,7 @@ impl Settings {
             "mode": mode,
             "ai": ai,
             "backs_up": self.backs_up,
-            "speaks": self.speaks,
+            "aloud": self.aloud.name(),
             "voice": self.voice.name(),
             "theme": self.theme.name(),
         });
@@ -120,20 +163,23 @@ mod tests {
             .cycle()
             .zip(Ai::ALL.into_iter().cycle());
         let looks = Theme::ALL.into_iter().cycle();
-        for (((mode, ai), theme), voice) in choices.zip(looks).zip(Voice::ALL) {
+        let voices = Voice::ALL.into_iter().zip(Aloud::ALL.into_iter().cycle());
+        for (((mode, ai), theme), (voice, aloud)) in choices.zip(looks).zip(voices) {
             let settings = Settings {
                 assistant: "Mr \"R\" Robot".into(),
                 owner: "Zoë".into(),
                 mode,
                 ai,
                 backs_up: mode != Mode::AskMe,
-                speaks: mode == Mode::AskMe,
+                aloud,
                 voice,
                 theme,
             };
             assert_eq!(Settings::read(&settings.written()), Some(settings));
         }
         assert_eq!(Settings::read("{}"), Some(Settings::default()));
+        let before = Settings::read(r#"{"speaks": true}"#).unwrap();
+        assert_eq!(before.aloud, Aloud::Read);
         assert_eq!(Settings::read("not settings"), None);
     }
 

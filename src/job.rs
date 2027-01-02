@@ -188,6 +188,11 @@ impl Job {
         }
     }
 
+    /// A new message began, but it has no words yet.
+    pub fn answer_is_old(&self) -> bool {
+        self.answer_restarts
+    }
+
     pub fn is_reminder(&self) -> bool {
         self.planned.as_ref().is_some_and(|plan| plan.is_reminder)
     }
@@ -239,7 +244,7 @@ impl Job {
         self.earlier = Rc::new(talk);
     }
 
-    /// What to read aloud, now that this is done.
+    /// What to read aloud, now that this is done, if it was not read while it was being written.
     pub fn spoken_answer(&self) -> Option<&str> {
         match self.end.filter(|_| self.asked_aloud)? {
             End::Answered(_) => Some(&self.answer),
@@ -313,6 +318,8 @@ impl Job {
                     self.finish(error);
                     return Told::Finished;
                 }
+                // The user did not wait for that one. What comes now belongs to the next.
+                self.answer.clear();
             }
             Reply::ChatLost => return Told::ChatLost,
             Reply::Gone(why) => {

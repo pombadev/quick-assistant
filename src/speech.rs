@@ -1,14 +1,15 @@
 //! Reads answers aloud. The voice is loaded for each answer and let go after it, so being silent costs nothing.
-use crate::data_folder;
+use crate::{Event, data_folder};
 use sherpa_onnx::{
     GenerationConfig, OfflineTts, OfflineTtsConfig, OfflineTtsKittenModelConfig,
     OfflineTtsModelConfig, OfflineTtsVitsModelConfig,
 };
+use smithay_client_toolkit::reexports::calloop::channel::Sender;
 use std::collections::HashSet;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 const SOUND_MAKER: &str = "voice.onnx";
@@ -130,8 +131,14 @@ impl Voice {
 
 /// Something being said. Dropping it makes him quiet at once.
 pub struct Speech {
+    pub number: u64,
     player: Arc<Mutex<Child>>,
     lips: Arc<Mutex<Lips>>,
+    /// None when nothing more will come.
+    sentences: Option<mpsc::Sender<Vec<Clause>>>,
+    /// The answer as far as it was there, and how many sentences of it were passed on.
+    answer: String,
+    passed_on: usize,
 }
 
 /// How far his mouth is open at each moment, worked out from the sound.
@@ -177,13 +184,10 @@ fn openings(sound: &[i16], rate: usize) -> Vec<f32> {
 }
 
 impl Speech {
-    /// None if there is nothing to say, or nothing to say it with.
-    pub fn say(answer: &str, voice: Voice) -> Option<Self> {
-        let sentences = sentences(&speakable(answer));
-        if sentences.is_empty() {
-            return None;
-        }
+    /// None if there is nothing to speak with. Tells `Event::SaidAll` when he is done.
+    pub fn start(voice: Voice, number: u64, events: Sender<Event>) -> Option<Self> {
         let voice = voice.or_another()?;
+        let (sentences, to_say) = mpsc::channel::<Vec<Clause>>();
         let mut speaker = Speaker::new(voice);
         let mut player = Command::new("pw-play")
             .args(["--rate", &voice.rate().to_string()])
@@ -201,8 +205,8 @@ impl Speech {
         let lips = Arc::new(Mutex::new(Lips::default()));
         let moved_by = lips.clone();
         std::thread::spawn(move || {
-            for sentence in &sentences {
-                let spoken = match speaker.say(sentence) {
+            for sentence in to_say {
+                let spoken = match speaker.say(&sentence) {
                     Ok(spoken) => spoken,
                     Err(problem) => {
                         eprintln!("Could not read an answer aloud: {problem}");
@@ -224,8 +228,55 @@ impl Speech {
             let _ = end.read_to_end(&mut vec![]);
             let mut player = played_by.lock().unwrap_or_else(PoisonError::into_inner);
             let _ = player.wait();
+            let _ = events.send(Event::SaidAll(number));
         });
-        Some(Self { player, lips })
+        Some(Self {
+            number,
+            player,
+            lips,
+            sentences: Some(sentences),
+            answer: String::new(),
+            passed_on: 0,
+        })
+    }
+
+    pub fn say(&self, words: &str) {
+        for sentence in sentences(&speakable(words)) {
+            self.pass_on(sentence);
+        }
+    }
+
+    /// Says what is new in an answer that is still being written. Only whole sentences, until `is_whole`.
+    pub fn follow(&mut self, answer: &str, is_whole: bool) {
+        if !answer.starts_with(&self.answer) {
+            self.passed_on = 0;
+        }
+        self.answer = answer.to_owned();
+        for sentence in ready(answer, is_whole).into_iter().skip(self.passed_on) {
+            self.pass_on(sentence);
+            self.passed_on += 1;
+        }
+    }
+
+    /// The answer is not complete yet.
+    pub fn goes_on(&self) -> bool {
+        self.sentences.is_some()
+    }
+
+    /// What of the answer may have been heard until now.
+    pub fn said_lately(&self) -> &str {
+        &self.answer
+    }
+
+    fn pass_on(&self, sentence: Vec<Clause>) {
+        if let Some(sentences) = &self.sentences {
+            let _ = sentences.send(sentence);
+        }
+    }
+
+    /// Nothing more will come, so he is done after what he has to say now.
+    pub fn end(&mut self) {
+        self.sentences = None;
     }
 
     /// How far his mouth is open right now, from 0 to 1. None when he is done.
@@ -397,6 +448,30 @@ fn sounds_of(words: &str, accent: &str) -> Result<String, String> {
 struct Clause {
     words: String,
     mark: char,
+}
+
+/// Whether there is anything to say of this answer yet.
+pub fn has_something(answer: &str, is_whole: bool) -> bool {
+    !ready(answer, is_whole).is_empty()
+}
+
+fn ready(answer: &str, is_whole: bool) -> Vec<Vec<Clause>> {
+    let end = if is_whole {
+        answer.len()
+    } else {
+        let ends_sentence = |two: &[u8]| ".!?".contains(two[0] as char) && two[1] == b' ';
+        let sentence = answer.as_bytes().windows(2).rposition(ends_sentence);
+        let line = answer.rfind('\n');
+        let end = sentence.max(line).map_or(0, |last| last + 1);
+        // The address of a link is not said, so it has to be complete.
+        match answer[..end].rfind("](") {
+            Some(link) if !answer[link..end].contains(')') => {
+                answer[..link].rfind('\n').map_or(0, |last| last + 1)
+            }
+            _ => end,
+        }
+    };
+    sentences(&speakable(&answer[..end]))
 }
 
 fn sentences(text: &str) -> Vec<Vec<Clause>> {
@@ -582,6 +657,25 @@ mod tests {
             ]
         );
         assert!(sentences("... !").is_empty());
+    }
+
+    /// Or he would say something twice, or leave it out.
+    #[test]
+    fn what_is_ready_early_stays_the_same_later() {
+        let long = "One more sentence, as an example. ".repeat(40);
+        for answer in [
+            "You have 2 meetings. The first is at 9.30, with Sam! Shall I move it?",
+            "**Three** things:\n1. Bread. And milk.\n2. [Tea](https://a.b/c. d)\n\nRun:\n```\nls. a\n```\nDone.",
+            "It costs 2.50 \u{20ac}\u{2026} or more\u{2014}who knows? \u{1f44b} Bye",
+            &long,
+        ] {
+            let whole = ready(answer, true);
+            for (end, _) in answer.char_indices() {
+                let early = ready(&answer[..end], false);
+                assert!(whole.starts_with(&early), "{:?}", &answer[..end]);
+            }
+        }
+        assert!(has_something("Yes. It", false) && !has_something("Yes, it", false));
     }
 
     #[test]

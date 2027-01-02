@@ -4,7 +4,7 @@ use crate::card::{Button, Choice, Content, Press, Setting};
 use crate::colors::Theme;
 use crate::mode::Mode;
 use crate::name;
-use crate::settings::Settings;
+use crate::settings::{Aloud, Settings};
 use crate::speech::Voice;
 
 /// One line of the screen, from the top down.
@@ -15,7 +15,7 @@ enum Line {
     Ai,
     Mode,
     Listens,
-    Speaks,
+    Aloud,
     Voice,
     BacksUp,
     Theme,
@@ -28,7 +28,7 @@ pub enum Change {
     Ai(Ai),
     Mode(Mode),
     Listens(bool),
-    Speaks(bool),
+    Aloud(Aloud),
     Voice(Voice),
     BacksUp(bool),
     Theme(Theme),
@@ -83,15 +83,15 @@ impl SettingsScreen {
             Line::Ai,
             Line::Mode,
             Line::Listens,
-            Line::Speaks,
+            Line::Aloud,
             Line::Voice,
             Line::BacksUp,
             Line::Theme,
         ];
         let is_shown = |line: &Line| match line {
             Line::Listens => self.can_listen,
-            Line::Speaks => !self.voices.is_empty(),
-            Line::Voice => settings.speaks && self.voices.len() > 1,
+            Line::Aloud => !self.voices.is_empty(),
+            Line::Voice => settings.speaks() && self.voices.len() > 1,
             _ => true,
         };
         all.into_iter().filter(is_shown).collect()
@@ -121,7 +121,7 @@ impl SettingsScreen {
             }
             Line::Mode => return Mode::ALL.get(choice).copied().map(Change::Mode),
             Line::Listens => return Some(Change::Listens(choice == 1)),
-            Line::Speaks => return Some(Change::Speaks(choice == 1)),
+            Line::Aloud => return Aloud::ALL.get(choice).copied().map(Change::Aloud),
             Line::Voice => return self.voices.get(choice).copied().map(Change::Voice),
             Line::BacksUp => return Some(Change::BacksUp(choice == 1)),
             Line::Theme => return Theme::ALL.get(choice).copied().map(Change::Theme),
@@ -231,10 +231,16 @@ impl SettingsScreen {
                     on: now.listens,
                 }
             }
-            Line::Speaks => Setting::Switch {
-                label: "Read answers aloud".into(),
-                about: "When you asked by voice. Reminders too".into(),
-                on: now.settings.speaks,
+            Line::Aloud => Setting::Choice {
+                label: "When you ask by voice".into(),
+                about: now.settings.aloud.about().into(),
+                choices: Aloud::ALL
+                    .map(|aloud| Choice {
+                        label: aloud.name().into(),
+                        lit: aloud == now.settings.aloud,
+                        off: false,
+                    })
+                    .into(),
             },
             Line::Voice => Setting::Choice {
                 label: "Voice".into(),
@@ -295,7 +301,7 @@ pub mod tests {
     #[test]
     fn every_line_changes_what_it_shows() {
         let settings = Settings {
-            speaks: true,
+            aloud: Aloud::Read,
             ..Settings::default()
         };
         let now = Now {
@@ -318,6 +324,10 @@ pub mod tests {
                             Some(Change::Ai(Ai::Antigravity))
                         );
                     }
+                    Setting::Choice { label, .. } if label == "When you ask by voice" => {
+                        let talks = Some(Change::Aloud(Aloud::KeepTalking));
+                        assert_eq!(screen.set(line, 2, &settings), talks);
+                    }
                     Setting::Choice { label, .. } if label == "Colors" => {
                         assert_eq!(
                             screen.set(line, 1, &settings),
@@ -338,9 +348,6 @@ pub mod tests {
                     }
                     Setting::Switch { label, .. } if label.starts_with("Always") => {
                         assert_eq!(screen.set(line, 1, &settings), Some(Change::Listens(true)));
-                    }
-                    Setting::Switch { label, .. } if label.starts_with("Read") => {
-                        assert_eq!(screen.set(line, 1, &settings), Some(Change::Speaks(true)));
                     }
                     Setting::Switch { .. } => {
                         assert_eq!(screen.set(line, 0, &settings), Some(Change::BacksUp(false)));

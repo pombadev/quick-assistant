@@ -287,6 +287,22 @@ impl Asking {
         })
     }
 
+    /// How he asks it when the user cannot be expected to look.
+    pub fn aloud(&self) -> String {
+        if let Some(nudge) = self.nudge {
+            return nudge.to_owned();
+        }
+        let Some(ask) = self.ask() else {
+            return self.question.title.clone();
+        };
+        let labels: Vec<&str> = ask.choices.iter().map(|one| one.label.as_str()).collect();
+        match labels.as_slice() {
+            [] => ask.text.clone(),
+            [only] => format!("{}\n{only}?", ask.text),
+            [all @ .., last] => format!("{}\n{}, or {last}?", ask.text, all.join(", ")),
+        }
+    }
+
     /// Buying, sending, deleting and the like need a click or a typed yes, but backing out does not.
     pub fn needs_a_clear_yes(&self) -> bool {
         let Some(ask) = self.ask() else { return true };

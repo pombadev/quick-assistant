@@ -30,6 +30,8 @@ pub enum Press {
     Confirm,
     Back,
     StopListening,
+    Interrupt,
+    EndConversation,
     Stop,
     NewChat,
     OpenTerminal,
@@ -2108,7 +2110,7 @@ mod tests {
             let settings = crate::settings::Settings {
                 owner: "Sam".into(),
                 backs_up,
-                speaks: backs_up,
+                aloud: crate::settings::Aloud::ALL[usize::from(backs_up) * 2],
                 voice: crate::speech::Voice::Bruno,
                 ..Default::default()
             };
@@ -2121,7 +2123,7 @@ mod tests {
         };
         let scale = 2.0;
         let wide = (WIDTH * scale) as u32;
-        let mut sheet = Pixmap::new(wide * 2 + 120, 2000).unwrap();
+        let mut sheet = Pixmap::new(wide * 2 + 120, 2100).unwrap();
         sheet.fill(tiny_skia::Color::from_rgba8(135, 145, 166, 255));
         for (at, content) in [shown(&Ai::ALL, true), shown(&[Ai::Claude], false)]
             .into_iter()

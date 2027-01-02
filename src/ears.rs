@@ -36,7 +36,47 @@ const LEAST_SPEECH: f32 = 0.25;
 const QUIET_AFTER_SPEECH: f32 = 1.3;
 const PATIENCE: f32 = 7.0;
 const LONGEST_TALK: f32 = 110.0;
+/// He hears the end of his own voice when it is not filtered out.
+const END_OF_HIS_VOICE: f32 = 0.35;
+/// Speech of this length within `INTERRUPTS_WITHIN` makes him stop talking.
+const INTERRUPTS_AFTER: f32 = 0.35;
+const INTERRUPTS_WITHIN: f32 = 1.0;
+/// What the filter leaves of his voice still sounds like speech, but is never nearly as loud as the user.
+/// While both talk, the user comes through in bursts, so a few loud moments have to do.
+const AS_LOUD_AS_THE_USER: f32 = 0.1;
+const LOUD_FOR: f32 = 0.08;
 const MICROPHONE_RETRY: Duration = Duration::from_secs(3);
+/// The filter needs a moment before it can be listened to.
+const FILTER_RETRY: Duration = Duration::from_millis(200);
+const FILTER_TRIES: u32 = 15;
+
+/// What the speakers play is taken out of what the microphone hears, by PipeWire's own filter.
+const FILTERED: &str = "quick-assistant-ears";
+const FILTER: &str = r#"
+context.spa-libs = {
+    audio.convert.* = audioconvert/libspa-audioconvert
+    support.* = support/libspa-support
+}
+context.modules = [
+    { name = libpipewire-module-rt flags = [ ifexists nofail ] }
+    { name = libpipewire-module-protocol-native }
+    { name = libpipewire-module-client-node }
+    { name = libpipewire-module-adapter }
+    { name = libpipewire-module-echo-cancel
+      args = {
+          monitor.mode = true
+          library.name = aec/libspa-aec-webrtc
+          audio.channels = 1
+          audio.position = [ MONO ]
+          source.props = {
+              node.name = quick-assistant-ears
+              node.description = "Quick Assistant hears"
+              priority.session = 1
+          }
+      }
+    }
+]
+"#;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Until {
@@ -89,7 +129,12 @@ enum Input {
     Wake(Option<Called>),
     /// Whether the words around the noticed name were somebody calling.
     Checked(u64, Result<bool, String>),
-    Talk(Until),
+    /// How many seconds it waits for the first word.
+    Talk(Until, f32),
+    /// The user and the assistant talk back and forth, or are done with that.
+    Converse(bool),
+    /// While he speaks, the user may talk over him.
+    HeSpeaks(bool),
     WaitForQuiet,
     Finish,
     Cancel,
@@ -117,7 +162,21 @@ impl Ears {
     }
 
     pub fn start(&self, until: Until) {
-        self.tell(Input::Talk(until));
+        self.tell(Input::Talk(until, PATIENCE));
+    }
+
+    /// The next thing the user says in a conversation.
+    pub fn listen_on(&self, patience: Duration) {
+        self.tell(Input::Talk(Until::Quiet, patience.as_secs_f32()));
+    }
+
+    /// Meanwhile the microphone stays open, and his own voice is filtered out of what it hears.
+    pub fn converse(&self, wanted: bool) {
+        self.tell(Input::Converse(wanted));
+    }
+
+    pub fn he_speaks(&self, speaks: bool) {
+        self.tell(Input::HeSpeaks(speaks));
     }
 
     pub fn wait_for_quiet(&self) {
@@ -146,6 +205,12 @@ struct Listener {
     watch: Option<Watch>,
     talk: Option<Talk>,
     checks_started: u64,
+    is_conversation: bool,
+    filter: Option<Child>,
+    filter_tries: u32,
+    interruption: Option<Interruption>,
+    /// When they last said something.
+    users_loudness: f32,
 }
 
 impl Listener {
@@ -162,6 +227,11 @@ impl Listener {
             watch: None,
             talk: None,
             checks_started: 0,
+            is_conversation: false,
+            filter: None,
+            filter_tries: 0,
+            interruption: None,
+            users_loudness: 0.0,
         }
     }
 
@@ -195,7 +265,35 @@ impl Listener {
                 }
             },
             Input::Checked(check, was_called) => self.checked(check, was_called),
-            Input::Talk(until) => self.talk = Some(Talk::new(until)),
+            Input::Talk(until, patience) => {
+                self.talk = Some(Talk {
+                    patience,
+                    counts_from: if self.is_conversation && self.filter.is_none() {
+                        END_OF_HIS_VOICE
+                    } else {
+                        0.0
+                    },
+                    ..Talk::new(until)
+                });
+            }
+            Input::Converse(wanted) if wanted != self.is_conversation => {
+                self.is_conversation = wanted;
+                (self.interruption, self.filter_tries) = (None, 0);
+                // It opens again at once if it is needed, with the filter or without.
+                self.close_microphone();
+                if wanted {
+                    self.start_filter();
+                } else {
+                    self.stop_filter();
+                }
+            }
+            Input::Converse(_) => {}
+            Input::HeSpeaks(speaks) => {
+                self.interruption = (speaks && self.filter.is_some()).then(|| Interruption {
+                    least_loudness: self.users_loudness * AS_LOUD_AS_THE_USER,
+                    ..Interruption::default()
+                });
+            }
             Input::WaitForQuiet => {
                 if let Some(talk) = &mut self.talk {
                     talk.until = Until::Quiet;
@@ -204,10 +302,20 @@ impl Listener {
             Input::Finish => self.finish(),
             Input::Cancel => self.talk = None,
             Input::Sound(microphone, sound) if microphone == self.microphones_opened => {
+                self.filter_tries = 0;
                 self.hear(&sound)
             }
             Input::Closed(microphone) if microphone == self.microphones_opened => {
                 self.close_microphone();
+                if self.filter.is_some() {
+                    self.filter_tries += 1;
+                    self.retry_at = Some(Instant::now() + FILTER_RETRY);
+                    if self.filter_tries >= FILTER_TRIES {
+                        eprintln!("His own voice cannot be filtered out of the microphone.");
+                        self.stop_filter();
+                    }
+                    return;
+                }
                 self.retry_at = Some(Instant::now() + MICROPHONE_RETRY);
                 if self.talk.take().is_some() {
                     self.say(Event::CannotHear(
@@ -224,7 +332,9 @@ impl Listener {
     }
 
     fn open_or_close_microphone(&mut self) {
-        let is_needed = self.talk.is_some() || (self.watch.is_some() && self.retry_at.is_none());
+        let may_wait = self.watch.is_some() || self.is_conversation;
+        let is_needed =
+            (self.talk.is_some() && self.filter.is_none()) || (may_wait && self.retry_at.is_none());
         if !is_needed {
             return self.close_microphone();
         }
@@ -244,6 +354,10 @@ impl Listener {
             "-",
         ];
         let mut command = Command::new("pw-record");
+        if self.filter.is_some() {
+            let only_this = "{ node.dont-fallback = true, node.dont-reconnect = true }";
+            command.args(["--target", FILTERED, "-P", only_this]);
+        }
         command
             .args(format)
             .stdin(Stdio::null())
@@ -263,6 +377,32 @@ impl Listener {
                     "I could not open the microphone with pw-record: {error}"
                 )));
             }
+        }
+    }
+
+    fn start_filter(&mut self) {
+        let file = self.folder.join("filter.conf");
+        let started = std::fs::create_dir_all(&self.folder)
+            .and_then(|()| std::fs::write(&file, FILTER))
+            .and_then(|()| {
+                Command::new("pipewire")
+                    .arg("-c")
+                    .arg(&file)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+            });
+        self.filter = started
+            .map_err(|error| eprintln!("Could not start the filter for his own voice: {error}"))
+            .ok();
+    }
+
+    fn stop_filter(&mut self) {
+        self.interruption = None;
+        if let Some(mut filter) = self.filter.take() {
+            let _ = filter.kill();
+            let _ = filter.wait();
         }
     }
 
@@ -303,6 +443,19 @@ impl Listener {
         self.recent.extend(piece);
         let too_many = self.recent.len().saturating_sub(KEPT_BEFORE_NAME);
         self.recent.drain(..too_many);
+        if let Some(interruption) = &mut self.interruption
+            && interruption.hears(piece)
+        {
+            self.interruption = None;
+            // What the user said until now belongs to it. They may have called him by his name.
+            self.talk = Some(Talk {
+                sound: self.recent.drain(..).collect(),
+                woken_by: self.watch.as_ref().map(|watch| watch.called.name.clone()),
+                spoken: LEAST_SPEECH,
+                ..Talk::new(Until::Quiet)
+            });
+            return self.say(Event::Interrupted);
+        }
         if self
             .watch
             .as_mut()
@@ -362,6 +515,7 @@ impl Listener {
 
     fn finish(&mut self) {
         let Some(talk) = self.talk.take() else { return };
+        self.users_loudness = talk.loudness();
         if let Some(watch) = &mut self.watch {
             watch.forget();
         }
@@ -381,6 +535,7 @@ impl Listener {
 impl Drop for Listener {
     fn drop(&mut self) {
         self.close_microphone();
+        self.stop_filter();
     }
 }
 
@@ -411,6 +566,11 @@ fn speech_in(detector: &mut Detector, piece: &[i16]) -> impl Iterator<Item = f32
         .0
         .iter()
         .map(|frame| detector.predict(&frame[..]).as_f32())
+}
+
+fn loudness(sound: &[i16]) -> f32 {
+    let squares: f32 = sound.iter().map(|sample| f32::from(*sample).powi(2)).sum();
+    (squares / sound.len().max(1) as f32).sqrt()
 }
 
 /// Looks for the name, but only while somebody seems to be speaking.
@@ -495,6 +655,37 @@ impl Watch {
     }
 }
 
+/// Notices that the user talks while he does.
+#[derive(Default)]
+struct Interruption {
+    speech: Detector,
+    least_loudness: f32,
+    /// How loud each of the last moments was, or 0 without speech.
+    lately: VecDeque<f32>,
+}
+
+impl Interruption {
+    fn hears(&mut self, piece: &[i16]) -> bool {
+        let frames = piece.as_chunks::<FRAME>().0.iter();
+        let heard = speech_in(&mut self.speech, piece).zip(frames);
+        self.lately.extend(heard.map(|(score, frame)| {
+            if score > SURE_OF_SPEECH {
+                loudness(frame).max(1.0)
+            } else {
+                0.0
+            }
+        }));
+        let most = (INTERRUPTS_WITHIN / FRAME_SECONDS) as usize;
+        let too_many = self.lately.len().saturating_sub(most);
+        self.lately.drain(..too_many);
+        let lasts = |least: f32| {
+            let moments = self.lately.iter().filter(|loud| **loud >= least).count();
+            moments as f32 * FRAME_SECONDS
+        };
+        lasts(1.0) >= INTERRUPTS_AFTER && lasts(self.least_loudness.max(1.0)) >= LOUD_FOR
+    }
+}
+
 #[derive(Debug, PartialEq)]
 enum Outcome {
     GoesOn,
@@ -510,6 +701,9 @@ struct Talk {
     heard: f32,
     spoken: f32,
     quiet: f32,
+    patience: f32,
+    /// How loud each moment of speech was.
+    loud: Vec<f32>,
     /// The name that was called.
     woken_by: Option<String>,
     /// The number of the check that is still running, on whether it was called at all.
@@ -527,10 +721,19 @@ impl Talk {
             heard: 0.0,
             spoken: 0.0,
             quiet: 0.0,
+            patience: PATIENCE,
+            loud: vec![],
             woken_by: None,
             is_checked_as: None,
             counts_from: 0.0,
         }
+    }
+
+    /// Of the usual word, neither a cough nor a whisper.
+    fn loudness(&self) -> f32 {
+        let mut loud = self.loud.clone();
+        loud.sort_by(f32::total_cmp);
+        loud.get(loud.len() / 2).copied().unwrap_or_default()
     }
 
     /// How much of the sound came after the talk began.
@@ -540,20 +743,35 @@ impl Talk {
 
     fn hear(&mut self, piece: &[i16]) -> Outcome {
         self.sound.extend(piece);
-        for score in speech_in(&mut self.speech, piece) {
+        let frames = piece.as_chunks::<FRAME>().0.iter();
+        for (score, frame) in speech_in(&mut self.speech, piece).zip(frames) {
             self.heard += FRAME_SECONDS;
             if score < SURE_OF_SPEECH {
                 self.quiet += FRAME_SECONDS;
             } else if self.heard > self.counts_from {
                 self.spoken += FRAME_SECONDS;
                 self.quiet = 0.0;
+                self.loud.push(loudness(frame));
             }
         }
         let has_spoken = self.spoken >= LEAST_SPEECH;
+        let waits = self.until == Until::Quiet && self.is_checked_as.is_none();
+        if waits && !has_spoken && self.quiet >= QUIET_AFTER_SPEECH {
+            // That was a cough or a door. Silence before the first word is not worth keeping.
+            self.spoken = 0.0;
+            let too_many = self.sound.len().saturating_sub(KEPT_BEFORE_SPEECH);
+            if self.woken_by.is_none() {
+                self.sound.drain(..too_many);
+            }
+        }
         let is_done = self.until == Until::Quiet && has_spoken && self.quiet >= QUIET_AFTER_SPEECH;
         if is_done || self.heard >= LONGEST_TALK {
             Outcome::Finished
-        } else if self.until == Until::Quiet && !has_spoken && self.quiet >= PATIENCE {
+        } else if self.until == Until::Quiet
+            && !has_spoken
+            && self.heard >= self.patience
+            && self.quiet >= QUIET_AFTER_SPEECH
+        {
             Outcome::Nothing
         } else {
             Outcome::GoesOn
@@ -594,6 +812,18 @@ mod tests {
             (QUIET_AFTER_SPEECH..QUIET_AFTER_SPEECH + 0.2).contains(&seconds),
             "stopped after {seconds} s"
         );
+    }
+
+    #[test]
+    fn waits_a_minute_in_a_conversation_and_keeps_only_the_end_of_the_silence() {
+        let mut talk = Talk {
+            patience: 60.0,
+            ..Talk::new(Until::Quiet)
+        };
+        let pieces = |seconds: usize| seconds * RATE / PIECE;
+        assert!((0..pieces(59)).all(|_| talk.hear(&[0; PIECE]) == Outcome::GoesOn));
+        assert!(talk.sound.len() <= KEPT_BEFORE_SPEECH + PIECE);
+        assert!((0..pieces(2)).any(|_| talk.hear(&[0; PIECE]) == Outcome::Nothing));
     }
 
     #[test]

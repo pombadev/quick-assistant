@@ -8,6 +8,7 @@ mod changes;
 mod chats;
 mod claude;
 mod colors;
+mod conversation;
 mod daylight;
 mod drop;
 mod ears;
@@ -43,6 +44,7 @@ use attach::Attached;
 use card::{Button, Card, Content, Mark, Opt, Press, Row, Sign};
 use changes::Line;
 use claude::Claude;
+use conversation::Conversation;
 use drop::Drops;
 use ears::{Called, Ears, Until};
 use flight::{Flight, Route, Way};
@@ -100,6 +102,8 @@ const SHORTEST_HOLD: Duration = Duration::from_millis(400);
 const ALWAYS_LISTENS: &str = "always-listening";
 /// Each one is a whole AI program, using memory and the subscription.
 const MOST_AT_ONCE: usize = 4;
+/// Comes before what was said by voice. The instructions tell the AI what it means.
+const SAID_ALOUD: &str = "[Said aloud]\n\n";
 const MOST_LISTED: usize = 5;
 const MOST_DROPPED: usize = 20;
 /// A job that nobody is watching ends after this.
@@ -143,6 +147,10 @@ pub enum Event {
     FirstStart,
     TalkEnded,
     Heard(Option<String>),
+    /// The user talks while he does.
+    Interrupted,
+    /// This speech is over.
+    SaidAll(u64),
     CannotHear(String),
     Pasted(String),
     Selected(Option<String>),
@@ -276,6 +284,10 @@ pub struct App {
     ears: Ears,
     /// What he is saying, or said last.
     speech: Option<Speech>,
+    speeches_started: u64,
+    /// The user does not want to hear the rest of this answer.
+    is_hushed: bool,
+    conversation: Option<Conversation>,
     /// Listens until the user is quiet, not until they let go of the keys.
     hands_free: bool,
     talk_began: Instant,
@@ -397,6 +409,9 @@ fn run() -> Result<(), String> {
         dropping: false,
         ears,
         speech: None,
+        speeches_started: 0,
+        is_hushed: false,
+        conversation: None,
         hands_free: false,
         talk_began: now,
         always_listens: false,
@@ -604,6 +619,8 @@ impl App {
             Event::CannotHear(problem) => self.cannot_hear(problem),
             Event::Ai(number, reply) => self.ai_says(number, reply),
             Event::Heard(words) => self.heard(words),
+            Event::Interrupted => self.interrupted(),
+            Event::SaidAll(number) => self.said_all(number),
             Event::Pasted(text) if self.card.terminal_has_keys => {
                 if let Some(terminal) = &mut self.terminal {
                     terminal.paste(&text);
@@ -993,9 +1010,10 @@ impl App {
     }
 
     fn hide(&mut self) {
+        self.end_conversation();
         self.leave_settings();
         self.stop_talking();
-        self.speech = None;
+        self.hush();
         self.open = false;
         (self.folded, self.unfolding, self.folds_again) = (false, false, false);
         self.flight = None;
@@ -1348,6 +1366,7 @@ impl App {
 
     /// Puts the box into the robot's head. Its window stays, empty, so that the head can still be dragged.
     fn fold(&mut self) {
+        self.end_conversation();
         self.stop_talking();
         self.card.mouse_moved(None);
         self.fly(Way::IntoHead);
@@ -1471,6 +1490,7 @@ impl App {
     }
 
     fn put_in_box(&mut self, job: Job) {
+        self.end_conversation();
         self.stop_talking();
         let mut old = std::mem::replace(&mut self.job, job);
         // Words that wait for files to be put back wait in their own chat.
@@ -1837,6 +1857,7 @@ impl App {
     }
 
     fn forget_chat(&mut self) {
+        self.end_conversation();
         self.jobs_started += 1;
         let mut old = std::mem::replace(&mut self.job, Job::new(self.jobs_started));
         old.delete_backup();
@@ -1850,7 +1871,12 @@ impl App {
     }
 
     fn submit(&mut self, words: &str) {
-        self.speech = None;
+        self.submit_as(words, self.is_conversation());
+    }
+
+    /// `aloud` if the answer may be read to the user.
+    fn submit_as(&mut self, words: &str, aloud: bool) {
+        self.hush();
         self.job.last_used = Instant::now();
         self.go_home();
         let words = words.trim();
@@ -1897,14 +1923,20 @@ impl App {
             self.job.stop_working();
         }
         self.job.turns += 1;
-        self.job.asked_aloud = false;
+        self.job.asked_aloud = aloud;
+        self.is_hushed = false;
         self.job.rest_is_approved = false;
         self.start_working("Thinking");
         self.job.planned = None;
         let undone = self.job.was_undone.take().map(str::to_owned);
         let happened = [undone, self.job.background.take()].into_iter().flatten();
         let happened: String = happened.map(|what| format!("[{what}]\n\n")).collect();
-        let message = format!("{happened}{}", attach::message(words, &attached));
+        let aloud = if aloud && self.settings.speaks() {
+            SAID_ALOUD
+        } else {
+            ""
+        };
+        let message = format!("{happened}{aloud}{}", attach::message(words, &attached));
         self.job.tell_ai(|ai| ai.say(&message));
         self.job.sent = message;
     }
@@ -1945,7 +1977,22 @@ impl App {
         let Some(job) = self.every_job().find(is_from) else {
             return;
         };
-        let (number, told) = (job.number, job.hear(reply, &rules));
+        let number = job.number;
+        let (adds, ends) = (
+            matches!(reply, Reply::Words(_)),
+            matches!(reply, Reply::NewMessage | Reply::Doing(_) | Reply::Asks(_)),
+        );
+        let is_in_box = number == self.job.number;
+        if is_in_box && ends {
+            self.read_answer(true);
+        }
+        let Some(job) = self.every_job().find(is_from) else {
+            return;
+        };
+        let told = job.hear(reply, &rules);
+        if is_in_box && adds {
+            self.read_answer(false);
+        }
         self.was_told(number, told);
     }
 
@@ -1954,7 +2001,10 @@ impl App {
             Told::Nothing => {}
             Told::ChatLost => self.start_over_without_the_lost_chat(number),
             Told::Finished => self.finished(number),
-            Told::Asks if number == self.job.number => self.show_question(),
+            Told::Asks if number == self.job.number => {
+                self.show_question();
+                self.ask_aloud(&told);
+            }
             Told::Asks => {
                 if let Some(job) = self.parked.iter_mut().find(|job| job.number == number) {
                     job.unseen = true;
@@ -2094,6 +2144,12 @@ impl App {
         match asking.what_is_meant(words) {
             Meaning::Yes => self.approve(),
             Meaning::No => self.refuse(),
+            // Others in the room can say yes too, and here nobody called him.
+            Meaning::Picked
+                if spoken && self.conversation.is_some() && asking.needs_a_clear_yes() =>
+            {
+                asking.nudge = Some("For this one, click Choose, or type yes.");
+            }
             Meaning::Picked => self.settle(""),
             Meaning::WhichOne => asking.nudge = Some("Which one? Say its name or number."),
             Meaning::OwnWords => {
@@ -2107,6 +2163,15 @@ impl App {
 
     pub fn enter_pressed(&mut self) {
         let typed = self.card.typed();
+        if self.is_conversation() && !typed.is_empty() {
+            self.reply_by_hand();
+            self.enter_was_pressed(typed);
+            return self.listen_on();
+        }
+        self.enter_was_pressed(typed);
+    }
+
+    fn enter_was_pressed(&mut self, typed: String) {
         if !typed.is_empty() && self.is_about_undo(&typed) {
             return self.card.clear_input();
         }
@@ -2143,14 +2208,18 @@ impl App {
     pub fn choosing(&mut self) -> Option<&mut Asking> {
         let nothing_typed = self.card.is_empty();
         match &mut self.job.phase {
-            Phase::Asking(asking) if nothing_typed && asking.ask().is_some() => Some(asking),
+            Phase::Asking(asking) | Phase::HearingReply(asking)
+                if nothing_typed && asking.ask().is_some() =>
+            {
+                Some(asking)
+            }
             _ => None,
         }
     }
 
     pub fn take_typed_number(&mut self) -> Option<TypedNumber> {
         match &mut self.job.phase {
-            Phase::Asking(asking) => asking.take_typed_number(),
+            Phase::Asking(asking) | Phase::HearingReply(asking) => asking.take_typed_number(),
             _ => None,
         }
     }
@@ -2188,8 +2257,15 @@ impl App {
         if !is_in_use && self.terminal.is_none() && self.mode != Mode::Away {
             self.show_news();
         }
-        if let Some(answer) = spoken.filter(|_| self.mode != Mode::Away) {
-            self.speak(&answer);
+        let went_well = matches!(self.job.end, Some(End::Answered(_)));
+        match spoken.filter(|_| self.mode != Mode::Away) {
+            _ if is_in_box && went_well => self.end_answer(),
+            Some(words) if !self.is_hushed => self.speak(&words),
+            _ if is_in_box => {
+                self.hush();
+                self.listen_on();
+            }
+            _ => {}
         }
     }
 
@@ -2200,21 +2276,18 @@ impl App {
         self.show(false);
     }
 
-    /// Not while the user talks: the microphone would hear him.
-    fn speak(&mut self, words: &str) {
-        let user_talks = matches!(
-            self.job.phase,
-            Phase::Listening | Phase::Hearing | Phase::HearingReply(_)
-        );
-        if self.settings.speaks && !user_talks {
-            self.speech = Speech::say(words, self.settings.voice);
-        }
-    }
-
     /// The keys for talking are pressed. While it listens by itself, that ends it.
     fn listen(&mut self) {
         match self.job.phase {
-            Phase::Listening | Phase::HearingReply(_) if self.hands_free => self.ears.finish(),
+            Phase::Listening | Phase::HearingReply(_)
+                if self.hands_free && !self.is_conversation() =>
+            {
+                self.ears.finish()
+            }
+            Phase::Listening | Phase::HearingReply(_) if self.hands_free => {
+                self.ears.start(Until::Told);
+                self.begin_hearing(false);
+            }
             Phase::Listening | Phase::HearingReply(_) | Phase::Hearing => {}
             _ => {
                 self.ears.start(Until::Told);
@@ -2224,15 +2297,11 @@ impl App {
     }
 
     fn show_listening(&mut self, hands_free: bool) {
-        self.speech = None;
-        (self.hands_free, self.talk_began) = (hands_free, Instant::now());
+        self.hush();
         self.leave_screens();
         self.make_way();
         self.show(false);
-        self.job.phase = match std::mem::take(&mut self.job.phase) {
-            Phase::Asking(question) => Phase::HearingReply(question),
-            _ => Phase::Listening,
-        };
+        self.begin_hearing(hands_free);
     }
 
     fn listens_until_quiet(&self) -> bool {
@@ -2273,6 +2342,7 @@ impl App {
     }
 
     fn cannot_hear(&mut self, problem: String) {
+        self.end_conversation();
         if matches!(
             self.job.phase,
             Phase::Listening | Phase::Hearing | Phase::HearingReply(_)
@@ -2307,6 +2377,9 @@ impl App {
     }
 
     fn heard(&mut self, words: Option<String>) {
+        if self.is_about_conversation(words.as_deref()) {
+            return;
+        }
         let asking = matches!(self.job.phase, Phase::HearingReply(_));
         self.job.phase = match std::mem::take(&mut self.job.phase) {
             Phase::HearingReply(question) => Phase::Asking(question),
@@ -2315,7 +2388,7 @@ impl App {
         if let Some(words) = words.as_deref().filter(|_| !asking && !self.job.is_busy()) {
             let was_hearing = std::mem::replace(&mut self.job.phase, Phase::Idle);
             if self.is_about_undo(words) {
-                return;
+                return self.end_conversation();
             }
             self.job.phase = was_hearing;
         }
@@ -2327,14 +2400,21 @@ impl App {
             self.job.back_from_listening();
         }
         match words {
-            _ if mode.is_some() => self.use_mode(mode.unwrap_or_default()),
-            Some(words) if asking => self.reply_in_words(&words, true),
+            _ if mode.is_some() => {
+                self.use_mode(mode.unwrap_or_default());
+                self.listen_on();
+            }
+            Some(words) if asking => {
+                self.reply_in_words(&words, true);
+                // It was not clear, or there is one more question.
+                self.ask_aloud(&Told::Asks);
+            }
             Some(words) => {
                 if self.terminal.is_some() {
                     self.job.phase = Phase::Idle;
                 }
-                self.submit(&words);
-                self.job.asked_aloud = true;
+                self.begin_conversation();
+                self.submit_as(&words, true);
             }
             None if asking => {}
             None => {
@@ -2460,6 +2540,7 @@ impl App {
         }
         // A note that something is done stays for later.
         self.notice = false;
+        self.end_conversation();
         self.send_keys_to_terminal(false);
         self.stop_talking();
         self.show(true);
@@ -2553,14 +2634,14 @@ impl App {
                 Ok(())
             }
             Change::Listens(wanted) => self.listen_always(wanted),
-            Change::Speaks(wanted) => {
-                self.settings.speaks = wanted;
-                self.speech = None;
+            Change::Aloud(aloud) => {
+                self.settings.aloud = aloud;
+                self.hush();
                 Ok(())
             }
             Change::Voice(voice) => {
                 self.settings.voice = voice;
-                self.speech = None;
+                self.hush();
                 self.speak(&format!(
                     "Hi, I'm {}. This is how I sound.",
                     self.settings.assistant
@@ -2622,10 +2703,9 @@ impl App {
                     welcome.pick(choice);
                 }
             }
-            Press::Stop => {
-                self.job.stopped = true;
-                self.job.stop_working();
-            }
+            Press::Stop => self.stop_work(),
+            Press::Interrupt => self.interrupt(),
+            Press::EndConversation => self.end_conversation(),
             Press::NewChat => self.start_new_chat(),
             Press::StopListening => self.stop_listening(),
             Press::Pick(choice) if self.notice => {
@@ -2644,6 +2724,7 @@ impl App {
             Press::OpenTerminal => self.open_terminal(),
             Press::ShowTerminal => self.bring_back_terminal(),
             Press::Yes | Press::No | Press::Pick(_) | Press::Confirm | Press::Back => {
+                self.reply_by_hand();
                 let typed = self.card.typed();
                 let Phase::Asking(asking) = &mut self.job.phase else {
                     return;
@@ -2663,11 +2744,18 @@ impl App {
                     }
                     _ => self.settle(&typed),
                 }
+                self.listen_on();
             }
         }
     }
 
+    fn stop_work(&mut self) {
+        self.job.stopped = true;
+        self.job.stop_working();
+    }
+
     fn open_terminal(&mut self) {
+        self.end_conversation();
         self.job.ai = None;
         self.job.problem = None;
         self.job.delete_backup();
@@ -3085,7 +3173,10 @@ impl App {
         };
         content.jobs = self.parked.iter().map(row).collect();
         content.attached = self.job.attached.iter().map(Attached::label).collect();
-        if self.listens_until_quiet() {
+        if self.is_conversation() {
+            let end = Button::new("End conversation", Press::EndConversation);
+            content.buttons.push(end);
+        } else if self.listens_until_quiet() {
             content
                 .buttons
                 .push(Button::new("Stop listening", Press::StopListening));
@@ -3161,6 +3252,19 @@ impl App {
         let asked = self.job.asked.clone();
         let problem = self.job.problem.clone().unwrap_or_default();
         match &self.job.phase {
+            Phase::Listening | Phase::Hearing if self.is_conversation() => Content {
+                past: self.job.earlier.clone(),
+                asked,
+                status: if matches!(self.job.phase, Phase::Listening) {
+                    "Listening"
+                } else {
+                    "Got it"
+                }
+                .into(),
+                answer: self.job.answer.clone(),
+                typing: true,
+                ..Content::default()
+            },
             Phase::Listening => Content {
                 headline: "Listening".into(),
                 note: if self.hands_free {
@@ -3186,10 +3290,15 @@ impl App {
                 },
                 answer: self.job.answer.clone(),
                 note: problem,
-                buttons: vec![
-                    Button::new("Stop", Press::Stop),
-                    Button::new("Ask something else", Press::NewChat),
-                ],
+                buttons: if self.is_conversation() {
+                    let stop = || Button::new("Stop", Press::Stop);
+                    vec![self.interrupt_button().unwrap_or_else(stop)]
+                } else {
+                    vec![
+                        Button::new("Stop", Press::Stop),
+                        Button::new("Ask something else", Press::NewChat),
+                    ]
+                },
                 typing: self.card.has_keyboard,
                 ..Content::default()
             },
@@ -3219,7 +3328,10 @@ impl App {
                     .iter()
                     .map(|ready| Button::new(ready.label, Press::Ready(ready.words)))
                     .collect();
-                if ready.is_empty() {
+                if let Some(interrupt) = self.interrupt_button() {
+                    buttons.push(interrupt);
+                }
+                if ready.is_empty() && !self.is_conversation() {
                     if self.job.undo.has_changes() {
                         let label = if self.job.undo.are_undone() {
                             "Redo"
@@ -3253,6 +3365,11 @@ impl App {
                 }
             }
         }
+    }
+
+    fn interrupt_button(&self) -> Option<Button> {
+        (self.is_conversation() && self.is_speaking())
+            .then(|| Button::new("Interrupt", Press::Interrupt))
     }
 
     fn question_content(&self, asking: &Asking) -> Content {

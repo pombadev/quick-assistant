@@ -24,6 +24,7 @@ These are needed only for some things:
 | [voxtype](https://github.com/peteonrails/voxtype) and `pw-record` (PipeWire) | talking to it |
 | `espeak-ng` | listening for its name, reading answers aloud |
 | `pw-play` (PipeWire) | reading answers aloud |
+| `pipewire` with its echo filter | talking back and forth, so that it does not hear itself |
 | `wtype` | typing in other apps |
 | `playerctl`, `wpctl` | music and sound volume |
 | [Antigravity's `agy`](https://antigravity.google/docs/cli), signed in with `agy login` | using Antigravity in place of Claude |
@@ -60,7 +61,7 @@ The niri shortcuts need niri 26.12 or newer: 26.04 refuses the one for talking, 
 `quick-assistant help` lists everything else it can do.
 
 **Settings:** right-click the robot in the top bar and choose **Settings**, or run `quick-assistant settings`. There you
-change the names, who answers, when it asks for permission, always listening, reading aloud and the voice for it, and backups. Every change counts at once. The box can be dark, light, or the same as your desktop.
+change the names, who answers, when it asks for permission, always listening, what happens when you ask by voice, its voice, and backups. Every change counts at once. The box can be dark, light, or the same as your desktop.
 
 It asks before it does anything that needs your permission. To change that, open the settings, or type or say
 `always yes`, `always no`, `afk` or `ask me`. Your choice stays after a restart. The settings and
@@ -68,15 +69,25 @@ It asks before it does anything that needs your permission. To change that, open
 
 **Calling it by its name.** With "Always listen" on, saying "Hey Assistant" or "Okay Assistant" works like
 tapping Super+S, and you can go on talking without a pause. **Stop listening** throws away what you said and leaves the
-box open. The answer comes as text, and the box stays until
-you close it.
+box open. The box stays until you close it.
 
-**Reading answers aloud.** Turn this on in the settings, and it also speaks the answer when you asked by voice. Talk, ask
-something else or close the box to make it quiet. Of a long answer it reads only the start, and it leaves out code. The
+**When you ask by voice**, the settings let you choose what happens:
+
+- **Only show:** the answer comes as text.
+- **Read aloud:** it also speaks the answer.
+- **Keep talking:** it speaks the answer, then listens again, so you can talk back and forth.
+
+**Talking back and forth.** Ask once by voice, and then just answer. Talk over it, or click **Interrupt**, to stop it in the
+middle. Say "bye", click **End conversation** or close the box to end it. It also ends when you have been silent for a
+minute. It asks aloud when it needs your permission, and you can say yes or no. Buying, sending or deleting something online
+needs a click or a typed yes. The microphone is open during the whole conversation and cannot tell who is talking, so other
+people or a television nearby can answer for you.
+
+**Reading aloud.** Ask something else or close the box to make it quiet. Of a long answer it reads only the start, and it leaves out code. The
 speech is made on this computer, in English only. The voice is loaded for each answer (about 200 MB of memory) and let go
 after it.
 
-While reading aloud is on, the settings offer nine voices, and a click on one lets you hear it. Alba is from
+Unless you chose "Only show", the settings offer nine voices, and a click on one lets you hear it. Alba is from
 [Piper](https://github.com/rhasspy/piper), made from [recordings](https://datashare.ed.ac.uk/handle/10283/3270) by the
 University of Edinburgh ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). The other eight are from
 [Kitten TTS](https://github.com/KittenML/KittenTTS) ([Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0)).
@@ -109,7 +120,7 @@ The box shows the whole chat: scroll up, or press Page Up, for earlier messages.
 a new chat starts.
 
 **Reminders:** say or type "remind me at 5 to call the bank" or "tell me in 20 minutes to take the pizza out". It comes up
-at that time, also in AFK mode, and says it aloud if reading aloud is on. Click the reminder to answer it, for example
+at that time, also in AFK mode, and says it aloud unless you chose "Only show". Click the reminder to answer it, for example
 "again in 10 minutes". Reminders can come back on the days of the week you choose. What came while the computer was off or
 asleep is shown when it is back.
 
@@ -163,7 +174,7 @@ It is reached through the [Agent Client Protocol](https://agentclientprotocol.co
 
 - Chats: `~/.local/state/quick-assistant`
 - Copies for undo: `~/.local/state/quick-assistant/undo`, deleted when you move on
-- Names, mode, AI, backups, colors, reading aloud and its voice: `~/.config/quick-assistant/settings.json`
+- Names, mode, AI, backups, colors, what happens when you ask by voice, and its voice: `~/.config/quick-assistant/settings.json`
 - What it knows about you: `~/.config/quick-assistant/about-you.md`
 
 If it does not start, look at `journalctl --user -u quick-assistant`.
