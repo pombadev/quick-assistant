@@ -21,16 +21,16 @@ These are needed only for some things:
 
 | Program | Needed for |
 |---|---|
-| [voxtype](https://github.com/peteonrails/voxtype) and `pw-record` (PipeWire) | talking to it |
+| `pw-record` (PipeWire), `curl`, `tar`, `bzip2` | talking to it |
 | `pw-play` (PipeWire) | reading answers aloud |
 | `pipewire` with its echo filter | talking back and forth, so that it does not hear itself |
 | `wtype` | typing in other apps |
 | `playerctl`, `wpctl` | music and sound volume |
 | [Antigravity's `agy`](https://antigravity.google/docs/cli), signed in with `agy login` | using Antigravity in place of Claude |
 
-On Arch, all but voxtype:
+On Arch, all but Antigravity:
 
-    sudo pacman -S --needed zsh rustup pipewire-audio wtype playerctl wireplumber
+    sudo pacman -S --needed zsh rustup curl bzip2 pipewire-audio wtype playerctl wireplumber
 
 ## Install
 
@@ -38,12 +38,16 @@ On Arch, all but voxtype:
     cd quick-assistant
     ./setup
 
-This downloads a ready-built library for listening (25 MB) and voices (67 and 64 MB), checks them, builds the program, puts
+This downloads a ready-built library for listening (25 MB), checks it, builds the program, puts
 it in `~/.local/bin`, starts it in the background now and at every login, and adds it to the app menu. On
 niri it also adds the shortcuts below, with one line at the end of `config.kdl`. To update, run `git pull` and then `./setup` again.
 
-At the first start it asks four things: its name, your name, whether to always listen, and when to ask for
-permission.
+At the first start it asks for its name, your name, whether you want to talk to it, whether to always listen, and when to
+ask for permission.
+
+If you want to talk to it, it downloads what it needs to hear and to speak, about 1.1 GB, in the background. You can type
+meanwhile. If the download breaks off, it goes on from there. Afterwards this takes 610 MB on the disk. If you chose
+"Only type", you can change your mind in the settings or by pressing Super+S.
 
 ## Use
 
@@ -81,6 +85,11 @@ middle. Say "bye", click **End conversation** or close the box to end it. It als
 minute. It asks aloud when it needs your permission, and you can say yes or no. Buying, sending or deleting something online
 needs a click or a typed yes. The microphone is open during the whole conversation and cannot tell who is talking, so other
 people or a television nearby can answer for you.
+
+**What you say** is turned into text on this computer, in English only, by IBM's
+[Granite Speech](https://huggingface.co/ibm-granite/granite-speech-5.0-470m-turboctc)
+([Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0)) and [telmo](https://github.com/mesa-hills-research/telmo). That
+takes about a quarter of a second and, only for that moment, 500 MB of memory.
 
 **Reading aloud.** Ask something else or close the box to make it quiet. Of a long answer it reads only the start, and it leaves out code. The
 speech is made on this computer, in English only. The voice is loaded for each answer (about 200 MB of memory) and let go
@@ -176,6 +185,7 @@ It is reached through the [Agent Client Protocol](https://agentclientprotocol.co
 - Chats: `~/.local/state/quick-assistant`
 - Copies for undo: `~/.local/state/quick-assistant/undo`, deleted when you move on
 - Names, mode, AI, backups, colors, what happens when you ask by voice, and its voice: `~/.config/quick-assistant/settings.json`
+- What it needs to hear and to speak: `~/.local/share/quick-assistant`
 - What it knows about you: `~/.config/quick-assistant/about-you.md`
 
 If it does not start, look at `journalctl --user -u quick-assistant`.

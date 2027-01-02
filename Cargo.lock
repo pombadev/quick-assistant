@@ -1622,6 +1622,7 @@ dependencies = [
  "serde_json",
  "sherpa-onnx",
  "smithay-client-toolkit",
+ "telmo",
  "tiny-skia",
  "wl-clipboard-rs",
 ]
@@ -2177,6 +2178,12 @@ dependencies = [
  "libc",
  "xattr",
 ]
+
+[[package]]
+name = "telmo"
+version = "0.5.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a4efaae0e15bb7cfb86374bdd28bb4cbece62a22f4e4ded3092fcdda3f4dd8a"
 
 [[package]]
 name = "thiserror"

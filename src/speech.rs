@@ -90,7 +90,7 @@ impl Voice {
         all.into_iter().find(|voice| voice.is_installed())
     }
 
-    fn folder(self) -> PathBuf {
+    pub fn folder(self) -> PathBuf {
         data_folder().join(match self {
             Self::Alba => "voice",
             _ => "kitten",
@@ -293,8 +293,8 @@ impl Drop for Speech {
     }
 }
 
-/// Without this, most of what the voice needed stays with this program, unused.
-fn give_memory_back() {
+/// Without this, most of what was needed for one answer stays with this program, unused.
+pub fn give_memory_back() {
     unsafe extern "C" {
         safe fn malloc_trim(keep: usize) -> std::ffi::c_int;
     }

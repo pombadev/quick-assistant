@@ -96,9 +96,7 @@ pub struct Called {
 impl Called {
     pub fn new(name: &str) -> Result<Self, String> {
         if !can_listen_for_name() {
-            return Err(
-                "The part that listens for my name is missing. Run the setup again.".into(),
-            );
+            return Err("The part that listens for my name is missing. Run ./setup again.".into());
         }
         let dictionary =
             std::fs::read_to_string(model_folder().join(DICTIONARY)).unwrap_or_default();
@@ -479,13 +477,8 @@ impl Listener {
             counts_from: END_OF_NAME,
             ..Talk::new(Until::Quiet)
         });
-        let (check, folder, own) = (self.checks_started, self.folder.clone(), self.own.clone());
-        std::thread::spawn(move || {
-            own.send(Input::Checked(
-                check,
-                voice::is_call(&sound, &name, &folder),
-            ))
-        });
+        let (check, own) = (self.checks_started, self.own.clone());
+        std::thread::spawn(move || own.send(Input::Checked(check, voice::is_call(&sound, &name))));
     }
 
     fn checked(&mut self, check: u64, was_called: Result<bool, String>) {
@@ -520,10 +513,10 @@ impl Listener {
             watch.forget();
         }
         self.say(Event::TalkEnded);
-        let (folder, events) = (self.folder.clone(), self.events.clone());
+        let events = self.events.clone();
         std::thread::spawn(move || {
             let _ = events.send(
-                match voice::words_in(&talk.sound, talk.woken_by.as_deref(), &folder) {
+                match voice::words_in(&talk.sound, talk.woken_by.as_deref()) {
                     Ok(words) => Event::Heard(words),
                     Err(problem) => Event::CannotHear(problem),
                 },
@@ -601,7 +594,7 @@ impl Watch {
         ) = (encoder, decoder, joiner);
         (model.tokens, model.num_threads) = (tokens, 1);
         let spotter =
-            KeywordSpotter::create(&config).ok_or("its files do not work. Run the setup again.")?;
+            KeywordSpotter::create(&config).ok_or("its files do not work. Run ./setup again.")?;
         let stream = spotter.create_stream();
         Ok(Self {
             called,
@@ -864,8 +857,6 @@ mod tests {
     #[ignore]
     fn try_recordings() {
         let name = std::env::var("NAME").unwrap();
-        let folder =
-            std::env::temp_dir().join(format!("quick-assistant-ears-{}", std::process::id()));
         let mut watch = Watch::new(Called::new(&name).unwrap()).unwrap();
         for file in std::env::var("RECORDINGS").unwrap().split_whitespace() {
             let bytes = std::fs::read(file).unwrap();
@@ -885,7 +876,7 @@ mod tests {
                 if is_noticed {
                     let end = (at + 1) * PIECE;
                     let sound = &sound[end.saturating_sub(KEPT_BEFORE_NAME)..end];
-                    let is_call = voice::is_call(sound, &name, &folder).unwrap();
+                    let is_call = voice::is_call(sound, &name).unwrap();
                     noticed.push(if is_call { "CALLED" } else { "refused" });
                 }
             }

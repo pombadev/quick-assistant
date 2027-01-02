@@ -1,7 +1,9 @@
-//! The questions at the first start, one at a time: the names, always listening, and the mode.
+//! The questions at the first start, one at a time: the names, talking, always listening, and the mode.
 use crate::card::{Button, Content, Mark, Opt, Press};
+use crate::download::Hearing;
 use crate::mode::Mode;
 use crate::name;
+use crate::size_in_words;
 use std::rc::Rc;
 
 const LISTENING: [(&str, &str); 2] = [
@@ -16,14 +18,16 @@ const LISTENING: [(&str, &str); 2] = [
 pub enum Step {
     Assistant,
     Owner,
+    Talking,
     Listening,
     Mode,
     Done,
 }
 
-const STEPS: [Step; 5] = [
+const STEPS: [Step; 6] = [
     Step::Assistant,
     Step::Owner,
+    Step::Talking,
     Step::Listening,
     Step::Mode,
     Step::Done,
@@ -33,6 +37,8 @@ const STEPS: [Step; 5] = [
 pub struct Answers {
     pub assistant: String,
     pub owner: String,
+    /// Has to be picked, because it is a large download.
+    pub talks: Option<bool>,
     /// Has to be picked, so that nobody has an open microphone without knowing.
     pub listens: Option<bool>,
     pub mode: Mode,
@@ -44,16 +50,37 @@ pub struct Welcome {
     pub problem: Option<String>,
     /// What was typed in the box before.
     pub draft: String,
+    /// He cannot hear yet, so the user is asked whether he should.
+    asks_to_talk: bool,
 }
 
 impl Welcome {
-    pub fn new(answers: Answers, draft: String) -> Self {
+    pub fn new(answers: Answers, draft: String, asks_to_talk: bool) -> Self {
         Self {
             step: Step::Assistant,
             answers,
             problem: None,
             draft,
+            asks_to_talk,
         }
+    }
+
+    /// Who only types is not asked about the microphone.
+    fn steps(&self) -> Vec<Step> {
+        let is_asked = |step: &Step| match step {
+            Step::Talking => self.asks_to_talk,
+            Step::Listening => self.answers.talks != Some(false),
+            _ => true,
+        };
+        STEPS.into_iter().filter(is_asked).collect()
+    }
+
+    fn at(&self) -> usize {
+        let steps = self.steps();
+        steps
+            .iter()
+            .position(|step| *step == self.step)
+            .unwrap_or(0)
     }
 
     /// What to show in the field, if this step has one.
@@ -75,20 +102,23 @@ impl Welcome {
     }
 
     pub fn can_go_on(&self) -> bool {
-        self.step != Step::Listening || (self.answers.listens.is_some() && self.problem.is_none())
+        match self.step {
+            Step::Talking => self.answers.talks.is_some(),
+            Step::Listening => self.answers.listens.is_some() && self.problem.is_none(),
+            _ => true,
+        }
     }
 
     pub fn go(&mut self, by: isize) {
-        let at = (self.step as usize)
-            .saturating_add_signed(by)
-            .min(STEPS.len() - 1);
-        self.step = STEPS[at];
+        let steps = self.steps();
+        let to = self.at().saturating_add_signed(by);
+        self.step = steps[to.min(steps.len() - 1)];
         self.problem = None;
     }
 
     fn choices(&self) -> usize {
         match self.step {
-            Step::Listening => LISTENING.len(),
+            Step::Talking | Step::Listening => 2,
             Step::Mode => Mode::ALL.len(),
             _ => 0,
         }
@@ -96,6 +126,7 @@ impl Welcome {
 
     fn lit(&self) -> Option<usize> {
         match self.step {
+            Step::Talking => self.answers.talks.map(|talks| usize::from(!talks)),
             Step::Listening => self.answers.listens.map(|listens| usize::from(!listens)),
             Step::Mode => Mode::ALL.iter().position(|mode| *mode == self.answers.mode),
             _ => None,
@@ -112,6 +143,7 @@ impl Welcome {
         }
         self.problem = None;
         match self.step {
+            Step::Talking => self.answers.talks = Some(choice == 0),
             Step::Listening => self.answers.listens = Some(choice == 0),
             _ => self.answers.mode = Mode::ALL[choice],
         }
@@ -131,12 +163,13 @@ impl Welcome {
         let Answers {
             assistant,
             owner,
+            talks,
             listens,
             mode,
         } = &self.answers;
-        let all = [
-            ("What should I be called?", assistant.clone()),
-            (
+        let answer_to = |step: &Step| match step {
+            Step::Assistant => ("What should I be called?", assistant.clone()),
+            Step::Owner => (
                 "And what should I call you?",
                 if owner.is_empty() {
                     "Skipped".into()
@@ -144,20 +177,29 @@ impl Welcome {
                     owner.clone()
                 },
             ),
-            (
+            Step::Talking => (
+                "Do you want to talk to me?",
+                if *talks == Some(true) {
+                    "Yes"
+                } else {
+                    "Only type"
+                }
+                .into(),
+            ),
+            Step::Listening => (
                 "Should I always listen for my name?",
                 if *listens == Some(true) { "On" } else { "Off" }.into(),
             ),
-            (
+            Step::Mode | Step::Done => (
                 "What should I do when I need your permission?",
                 mode.name().into(),
             ),
-        ];
-        all.into_iter().take(self.step as usize).collect()
+        };
+        self.steps().iter().take(self.at()).map(answer_to).collect()
     }
 
     /// `typed` is what the field holds now.
-    pub fn content(&self, typed: &str) -> Content {
+    pub fn content(&self, typed: &str, hearing: &Hearing) -> Content {
         let mut said = self.said();
         // The talk is kept as what the user said, and what they were told after it. Here the assistant speaks first.
         let mut past: Vec<(String, String)> = vec![];
@@ -170,6 +212,9 @@ impl Welcome {
             asked: answer,
             ..Content::default()
         };
+        if self.step > Step::Talking {
+            content.status = hearing.status();
+        }
         let call = |name: &str| name::calls(name).map(|call| format!("\u{201c}{call}\u{201d}"));
         let next = |label: &str| Button {
             main: true,
@@ -195,6 +240,27 @@ impl Welcome {
                     content.buttons = vec![next("Skip")];
                 }
             }
+            Step::Talking => {
+                content.headline = "Do you want to talk to me?".into();
+                let size = match hearing {
+                    Hearing::Missing { left } => *left,
+                    Hearing::Coming { got, whole } | Hearing::Failed { got, whole, .. } => {
+                        whole - got
+                    }
+                    Hearing::Ready => 0,
+                };
+                let about = format!(
+                    "I download what I need to hear you and to speak, about {}. What you say is turned into text on this computer",
+                    size_in_words(size)
+                );
+                content.options = self.options(&[
+                    ("Yes", &about),
+                    (
+                        "Only type",
+                        "Nothing to download. You can change this in the settings",
+                    ),
+                ]);
+            }
             Step::Listening => {
                 let [hey, _] = call(&self.answers.assistant);
                 content.headline = format!("Should I always listen for {hey}?");
@@ -209,6 +275,7 @@ impl Welcome {
                 let Answers {
                     assistant,
                     owner,
+                    talks,
                     listens,
                     ..
                 } = &self.answers;
@@ -218,9 +285,17 @@ impl Welcome {
                 } else {
                     format!("All set, {owner}")
                 };
-                let start = match listens {
-                    Some(true) => format!("Say {hey}, or press Super+A to type."),
-                    _ => "Press Super+A to type, or Super+S to talk.".to_owned(),
+                let start = match (talks, listens) {
+                    (Some(false), _) => "Press Super+A to type.".to_owned(),
+                    _ if matches!(hearing, Hearing::Coming { .. }) => {
+                        "Press Super+A to type. I can hear you as soon as the download is done."
+                            .into()
+                    }
+                    _ if *hearing != Hearing::Ready => {
+                        "Press Super+A to type, or Super+S to go on with the download.".into()
+                    }
+                    (_, Some(true)) => format!("Say {hey}, or press Super+A to type."),
+                    _ => "Press Super+A to type, or Super+S to talk.".into(),
                 };
                 content.note = format!(
                     "{start} To change any of this, right-click me in the top bar and choose Settings."
@@ -237,7 +312,7 @@ impl Welcome {
         if self.step > Step::Assistant {
             content.buttons.push(Button::new("Back", Press::Back));
         }
-        content.count = format!("{} of 4", self.step as usize + 1);
+        content.count = format!("{} of {}", self.at() + 1, self.steps().len() - 1);
         content
     }
 
@@ -261,11 +336,15 @@ pub mod tests {
         let answers = Answers {
             assistant: "Assistant".into(),
             owner: "Sam".into(),
+            talks: None,
             listens: None,
             mode: Mode::AskMe,
         };
-        let mut welcome = Welcome::new(answers, String::new());
+        let mut welcome = Welcome::new(answers, String::new(), true);
         welcome.step = step;
+        if step > Step::Talking {
+            welcome.answers.talks = Some(true);
+        }
         if step > Step::Listening {
             welcome.answers.listens = Some(true);
         }
@@ -280,6 +359,9 @@ pub mod tests {
         welcome.go(1);
         welcome.keep_typed(" ");
         welcome.go(1);
+        assert!(!welcome.can_go_on(), "the download has to be picked");
+        welcome.pick(0);
+        welcome.go(1);
         assert!(!welcome.can_go_on(), "listening has to be picked");
         welcome.pick(7);
         assert_eq!(welcome.answers.listens, None);
@@ -292,17 +374,32 @@ pub mod tests {
         let wanted = Answers {
             assistant: "Luna".into(),
             owner: String::new(),
+            talks: Some(true),
             listens: Some(true),
             mode: Mode::AlwaysYes,
         };
         assert_eq!(welcome.answers, wanted);
-        welcome.go(-4);
+        welcome.go(-5);
         assert_eq!(
             (welcome.step, welcome.field()),
             (Step::Assistant, Some("Luna"))
         );
         welcome.keep_typed("");
         assert_eq!(welcome.answers.assistant, "Assistant");
+    }
+
+    #[test]
+    fn who_only_types_is_not_asked_about_the_microphone() {
+        let hearing = Hearing::Missing { left: 1 };
+        let mut welcome = at(Step::Talking);
+        assert_eq!(welcome.content("", &hearing).count, "3 of 5");
+        welcome.pick(1);
+        welcome.go(1);
+        assert_eq!(welcome.step, Step::Mode);
+        assert_eq!(welcome.content("", &hearing).count, "4 of 4");
+        assert_eq!(welcome.content("", &hearing).asked, "Only type");
+        welcome.go(-1);
+        assert_eq!(welcome.step, Step::Talking);
     }
 
     #[test]
@@ -317,7 +414,7 @@ pub mod tests {
 
     #[test]
     fn the_talk_starts_with_the_assistant() {
-        let content = at(Step::Listening).content("");
+        let content = at(Step::Talking).content("", &Hearing::Ready);
         let past = [
             ("", "What should I be called?"),
             ("Assistant", "And what should I call you?"),
@@ -327,12 +424,8 @@ pub mod tests {
             past.map(|(asked, told)| (asked.to_owned(), told.to_owned()))
         );
         assert_eq!(content.asked, "Sam");
-        assert!(at(Step::Assistant).content("").past.is_empty());
-        assert!(
-            at(Step::Assistant)
-                .content("Luna")
-                .below_field
-                .contains("Okay Luna")
-        );
+        let first = |typed| at(Step::Assistant).content(typed, &Hearing::Ready);
+        assert!(first("").past.is_empty());
+        assert!(first("Luna").below_field.contains("Okay Luna"));
     }
 }

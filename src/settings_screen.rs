@@ -2,9 +2,11 @@
 use crate::ai::Ai;
 use crate::card::{Button, Choice, Content, Press, Setting};
 use crate::colors::Theme;
+use crate::download::Hearing;
 use crate::mode::Mode;
 use crate::name;
 use crate::settings::{Aloud, Settings};
+use crate::size_in_words;
 use crate::speech::Voice;
 
 /// One line of the screen, from the top down.
@@ -14,6 +16,7 @@ enum Line {
     Owner,
     Ai,
     Mode,
+    Talks,
     Listens,
     Aloud,
     Voice,
@@ -27,6 +30,7 @@ pub enum Change {
     Names { assistant: String, owner: String },
     Ai(Ai),
     Mode(Mode),
+    Talks(bool),
     Listens(bool),
     Aloud(Aloud),
     Voice(Voice),
@@ -45,6 +49,7 @@ pub struct Now<'a> {
     pub settings: &'a Settings,
     pub mode: Mode,
     pub listens: bool,
+    pub hearing: Hearing,
 }
 
 pub struct SettingsScreen {
@@ -56,24 +61,33 @@ pub struct SettingsScreen {
     /// The box was open before, so it stays when this is done.
     pub box_was_open: bool,
     installed: Vec<Ai>,
+    can_hear: bool,
     can_listen: bool,
     voices: Vec<Voice>,
 }
 
 impl SettingsScreen {
     pub fn new(draft: String, box_was_open: bool) -> Self {
-        Self {
+        let mut screen = Self {
             naming: None,
             problem: None,
             draft,
             box_was_open,
-            installed: Ai::ALL.into_iter().filter(|ai| ai.is_installed()).collect(),
-            can_listen: crate::ears::can_listen_for_name(),
-            voices: Voice::ALL
-                .into_iter()
-                .filter(|voice| voice.is_installed())
-                .collect(),
-        }
+            installed: vec![],
+            can_hear: false,
+            can_listen: false,
+            voices: vec![],
+        };
+        screen.look_what_is_there();
+        screen
+    }
+
+    pub fn look_what_is_there(&mut self) {
+        self.installed = Ai::ALL.into_iter().filter(|ai| ai.is_installed()).collect();
+        self.can_hear = crate::hearing::is_installed();
+        self.can_listen = self.can_hear && crate::ears::can_listen_for_name();
+        let voices = Voice::ALL.into_iter().filter(|voice| voice.is_installed());
+        self.voices = voices.collect();
     }
 
     fn lines(&self, settings: &Settings) -> Vec<Line> {
@@ -82,6 +96,7 @@ impl SettingsScreen {
             Line::Owner,
             Line::Ai,
             Line::Mode,
+            Line::Talks,
             Line::Listens,
             Line::Aloud,
             Line::Voice,
@@ -89,6 +104,7 @@ impl SettingsScreen {
             Line::Theme,
         ];
         let is_shown = |line: &Line| match line {
+            Line::Talks => !self.can_hear,
             Line::Listens => self.can_listen,
             Line::Aloud => !self.voices.is_empty(),
             Line::Voice => settings.speaks() && self.voices.len() > 1,
@@ -120,6 +136,7 @@ impl SettingsScreen {
                 return self.installed.contains(&ai).then_some(Change::Ai(ai));
             }
             Line::Mode => return Mode::ALL.get(choice).copied().map(Change::Mode),
+            Line::Talks => return Some(Change::Talks(choice == 1)),
             Line::Listens => return Some(Change::Listens(choice == 1)),
             Line::Aloud => return Aloud::ALL.get(choice).copied().map(Change::Aloud),
             Line::Voice => return self.voices.get(choice).copied().map(Change::Voice),
@@ -223,6 +240,20 @@ impl SettingsScreen {
                     })
                     .into(),
             },
+            Line::Talks => Setting::Switch {
+                label: "Talk to me".into(),
+                about: match &now.hearing {
+                    Hearing::Missing { left } => format!(
+                        "I then download what I need to hear you and to speak, about {}",
+                        size_in_words(*left)
+                    ),
+                    Hearing::Failed { .. } => {
+                        format!("{}. Turn it on to go on", now.hearing.status())
+                    }
+                    _ => now.hearing.status(),
+                },
+                on: matches!(now.hearing, Hearing::Coming { .. }),
+            },
             Line::Listens => {
                 let [hey, _] = name::calls(&now.settings.assistant);
                 Setting::Switch {
@@ -289,6 +320,7 @@ pub mod tests {
             draft: String::new(),
             box_was_open: false,
             installed: installed.to_vec(),
+            can_hear: can_listen,
             can_listen,
             voices: if can_listen {
                 Voice::ALL.into()
@@ -308,6 +340,7 @@ pub mod tests {
             settings: &settings,
             mode: Mode::AskMe,
             listens: false,
+            hearing: Hearing::Missing { left: 1 },
         };
         for can_listen in [true, false] {
             let mut screen = screen(&Ai::ALL, can_listen);
@@ -348,6 +381,9 @@ pub mod tests {
                     }
                     Setting::Switch { label, .. } if label.starts_with("Always") => {
                         assert_eq!(screen.set(line, 1, &settings), Some(Change::Listens(true)));
+                    }
+                    Setting::Switch { label, .. } if label == "Talk to me" => {
+                        assert_eq!(screen.set(line, 1, &settings), Some(Change::Talks(true)));
                     }
                     Setting::Switch { .. } => {
                         assert_eq!(screen.set(line, 0, &settings), Some(Change::BacksUp(false)));

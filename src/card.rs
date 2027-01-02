@@ -47,6 +47,9 @@ pub enum Press {
     KeepChanges,
     Close,
     Fold,
+    Download,
+    StopDownload,
+    LeaveDownload,
     /// The next question at the first start.
     Next,
     /// Uses this choice of this setting, both counted from the top.
@@ -1865,6 +1868,7 @@ mod tests {
     use super::*;
     use crate::changes::{compare, plain_lines};
     use crate::colors::LIGHT;
+    use crate::download::Hearing;
     use crate::welcome::{Step, tests::at};
     use tiny_skia::{Pixmap, PixmapPaint};
 
@@ -2118,8 +2122,9 @@ mod tests {
                 settings: &settings,
                 mode: settings.mode,
                 listens: false,
+                hearing: Hearing::Missing { left: 948_012_281 },
             };
-            screen(installed, true).content(&now, "")
+            screen(installed, backs_up).content(&now, "")
         };
         let scale = 2.0;
         let wide = (WIDTH * scale) as u32;
@@ -2319,16 +2324,37 @@ mod tests {
         let steps = [
             Step::Assistant,
             Step::Owner,
+            Step::Talking,
             Step::Listening,
             Step::Mode,
             Step::Done,
         ];
+        let (got, whole) = (212_400_000, 1_079_039_852);
+        let coming = Hearing::Coming { got, whole };
+        let downloads = [
+            Hearing::Missing { left: whole },
+            coming.clone(),
+            Hearing::Failed {
+                got,
+                whole,
+                why: String::new(),
+            },
+            Hearing::Ready,
+        ];
         let cards = cards
             .into_iter()
-            .chain(steps.map(|step| at(step).content("Assistant")));
+            .chain(steps.map(|step| {
+                let mut welcome = at(step);
+                if step == Step::Talking {
+                    welcome.pick(0);
+                    return welcome.content("", &downloads[0]);
+                }
+                welcome.content("Assistant", &coming)
+            }))
+            .chain(downloads.iter().map(Hearing::content));
         let scale = 1.5;
         let width = (WIDTH * scale) as u32 + 24;
-        let mut sheet = Pixmap::new(width * 3 + 24, 4200).unwrap();
+        let mut sheet = Pixmap::new(width * 3 + 24, 5600).unwrap();
         sheet.fill(tiny_skia::Color::from_rgba8(135, 145, 166, 255));
         let mut bottoms = [24; 3];
         for (i, content) in cards.enumerate() {

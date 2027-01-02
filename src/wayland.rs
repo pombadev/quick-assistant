@@ -375,6 +375,9 @@ impl App {
         if self.key_for_settings(event) || self.key_for_welcome(event) {
             return;
         }
+        if self.offers_download && self.key_for_download(event) {
+            return;
+        }
         let number = self.take_typed_number();
         let reading = self.card.has_more_detail() && self.card.is_empty();
         match event.keysym {
@@ -488,6 +491,15 @@ impl App {
                     welcome.pick(choice);
                 }
             }
+        }
+        true
+    }
+
+    fn key_for_download(&mut self, event: &KeyEvent) -> bool {
+        match event.keysym {
+            Keysym::Escape => self.leave_download(),
+            key if is_enter(key) && !self.modifiers.shift => return self.enter_on_download(),
+            _ => return false,
         }
         true
     }

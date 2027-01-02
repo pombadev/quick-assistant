@@ -10,9 +10,11 @@ mod claude;
 mod colors;
 mod conversation;
 mod daylight;
+mod download;
 mod drop;
 mod ears;
 mod flight;
+mod hearing;
 mod job;
 mod layer;
 mod look;
@@ -46,6 +48,7 @@ use card::{Button, Card, Content, Mark, Opt, Press, Row, Sign};
 use changes::Line;
 use claude::Claude;
 use conversation::Conversation;
+use download::{Download, Progress};
 use drop::Drops;
 use ears::{Called, Ears, Until};
 use flight::{Flight, Route, Way};
@@ -146,6 +149,8 @@ pub enum Event {
     /// The assistant was called by its name, and what follows is being recorded.
     Woken,
     FirstStart,
+    /// He should listen all the time, and may lack what he needs for that.
+    CannotListenYet,
     TalkEnded,
     Heard(Option<String>),
     /// The user talks while he does.
@@ -160,6 +165,7 @@ pub enum Event {
     Kept(u64, Box<(Arc<Copying>, Kept)>),
     /// The names are of what could not be put back.
     Undone(u64, Box<(Undo, Vec<String>)>),
+    Download(u64, Progress),
     Pictured(Option<Picture>),
     TerminalSaid(u64),
     TerminalEnded(u64),
@@ -278,6 +284,12 @@ pub struct App {
     settings_screen: Option<SettingsScreen>,
     /// What undo will do, while the card asks whether to do it.
     undoing: Option<Vec<Line>>,
+    /// The card about what he needs to hear and to speak is on.
+    offers_download: bool,
+    download: Option<Download>,
+    downloads_started: u64,
+    /// Why it ended too early. Empty if the connection broke.
+    download_failed: Option<String>,
     shown_since: Instant,
     drops: Option<Drops>,
     pub dropping: bool,
@@ -406,6 +418,10 @@ fn run() -> Result<(), String> {
         welcome: None,
         settings_screen: None,
         undoing: None,
+        offers_download: false,
+        download: None,
+        downloads_started: 0,
+        download_failed: None,
         shown_since: now,
         dropping: false,
         ears,
@@ -427,6 +443,7 @@ fn run() -> Result<(), String> {
     }
     if chat_folder().join(ALWAYS_LISTENS).exists() {
         app.job.problem = app.listen_always(true).err();
+        let _ = app.events.send(Event::CannotListenYet);
     }
     if !is_set_up {
         let _ = app.events.send(Event::FirstStart);
@@ -439,7 +456,7 @@ fn run() -> Result<(), String> {
     }
 }
 
-/// Where setup puts what the program needs to hear and to speak.
+/// Has what the program needs to hear and to speak.
 fn data_folder() -> PathBuf {
     let data = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
     let home = || PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share");
@@ -611,6 +628,8 @@ impl App {
                 self.open_to_type();
                 self.begin_welcome();
             }
+            Event::CannotListenYet => self.offer_download_if_wanted(),
+            Event::Download(number, news) => self.download_says(number, news),
             Event::Woken => self.woken(),
             Event::TalkEnded => {
                 if matches!(self.job.phase, Phase::Listening) {
@@ -687,7 +706,10 @@ impl App {
             Order::Wake(wanted) => {
                 let done = wanted.map_or(Ok(()), |wanted| self.listen_always(wanted));
                 let [hey, okay] = name::calls(&self.settings.assistant);
-                let state = if self.always_listens {
+                let state = if self.always_listens && !hearing::is_installed() {
+                    "On, but I cannot hear yet. Open the settings to download what I need for that."
+                        .into()
+                } else if self.always_listens {
                     format!("Listening for \"{hey}\" and \"{okay}\"")
                 } else {
                     "Off".into()
@@ -1020,7 +1042,7 @@ impl App {
         self.flight = None;
         self.notice = false;
         self.dropping = false;
-        self.undoing = None;
+        self.leave_cards();
         self.card_panel = None;
         self.remove_terminal_panel();
         self.card.terminal_has_keys = false;
@@ -1371,7 +1393,7 @@ impl App {
         self.stop_talking();
         self.card.mouse_moved(None);
         self.fly(Way::IntoHead);
-        self.undoing = None;
+        self.leave_cards();
         (self.folded, self.unfolding, self.folds_again, self.notice) = (true, false, false, false);
         self.remove_terminal_panel();
         self.card.terminal_has_keys = false;
@@ -1500,7 +1522,7 @@ impl App {
         self.card.insert(&std::mem::take(&mut self.job.draft));
         self.card.forget_detail();
         self.card.scroll_to_top();
-        self.undoing = None;
+        self.leave_cards();
         self.notice = false;
         self.card_changed = true;
         self.shown_since = Instant::now();
@@ -1866,7 +1888,7 @@ impl App {
             self.held_words = None;
         }
         chats::close(&chat_folder());
-        self.undoing = None;
+        self.leave_cards();
         self.picture = None;
         let _ = std::fs::remove_file(remote::folder().join("screen.png"));
     }
@@ -2020,7 +2042,7 @@ impl App {
         }
         self.leave_screens();
         self.notice = false;
-        self.undoing = None;
+        self.leave_cards();
         self.card.forget_detail();
         if !self.open || self.folded {
             self.show(false);
@@ -2207,7 +2229,7 @@ impl App {
 
     /// The open question, if it has choices and nothing has been typed that the keys would belong to.
     pub fn choosing(&mut self) -> Option<&mut Asking> {
-        let nothing_typed = self.card.is_empty();
+        let nothing_typed = self.card.is_empty() && !self.offers_download;
         match &mut self.job.phase {
             Phase::Asking(asking) | Phase::HearingReply(asking)
                 if nothing_typed && asking.ask().is_some() =>
@@ -2279,6 +2301,9 @@ impl App {
 
     /// The keys for talking are pressed. While it listens by itself, that ends it.
     fn listen(&mut self) {
+        if !hearing::is_installed() {
+            return self.offer_download(true);
+        }
         match self.job.phase {
             Phase::Listening | Phase::HearingReply(_)
                 if self.hands_free && !self.is_conversation() =>
@@ -2373,7 +2398,8 @@ impl App {
         } else {
             std::fs::remove_file(mark)
         };
-        self.ears.wake_on(called);
+        self.ears
+            .wake_on(called.filter(|_| hearing::is_installed()));
         done
     }
 
@@ -2432,12 +2458,13 @@ impl App {
         let answers = Answers {
             assistant: self.settings.assistant.clone(),
             owner: self.settings.owner.clone(),
+            talks: (hearing::is_installed() || self.download.is_some()).then_some(true),
             listens: knows_listening.then_some(self.always_listens),
             mode: self.mode,
         };
         let draft = self.leave_screens().unwrap_or_else(|| self.card.typed());
-        self.undoing = None;
-        self.welcome = Some(Welcome::new(answers, draft));
+        self.leave_cards();
+        self.welcome = Some(Welcome::new(answers, draft, !hearing::is_installed()));
         self.fill_welcome_field();
     }
 
@@ -2453,12 +2480,17 @@ impl App {
 
     /// Something else needs the box. Gives back what was typed there before.
     fn leave_screens(&mut self) -> Option<String> {
+        self.offers_download = false;
         let settings = self.leave_settings();
         let Some(welcome) = self.welcome.take() else {
             return settings;
         };
         self.put_back_draft(&welcome.draft);
         Some(welcome.draft)
+    }
+
+    fn leave_cards(&mut self) {
+        (self.undoing, self.offers_download) = (None, false);
     }
 
     fn put_back_draft(&mut self, draft: &str) {
@@ -2484,10 +2516,16 @@ impl App {
             self.leave_screens();
             return;
         }
+        let talks = (welcome.step == Step::Talking).then_some(welcome.answers.talks);
         welcome.go(1);
         if welcome.step == Step::Done {
             let answers = welcome.answers.clone();
             self.use_answers(answers);
+        }
+        match talks {
+            Some(Some(true)) => self.start_download(),
+            Some(_) => self.stop_download(),
+            None => {}
         }
         self.fill_welcome_field();
     }
@@ -2505,9 +2543,11 @@ impl App {
         let Answers {
             assistant,
             owner,
+            talks,
             listens,
             mode,
         } = answers;
+        let listens = listens.filter(|_| talks == Some(true));
         self.settings = Settings {
             assistant,
             owner,
@@ -2547,7 +2587,7 @@ impl App {
         self.show(true);
         self.folds_again = folds_again;
         let draft = self.leave_screens().unwrap_or_else(|| self.card.typed());
-        self.undoing = None;
+        self.leave_cards();
         self.settings_screen = Some(SettingsScreen::new(draft, box_was_open));
         self.fill_settings_field();
     }
@@ -2634,6 +2674,13 @@ impl App {
                 self.use_mode(mode);
                 Ok(())
             }
+            Change::Talks(wanted) => {
+                match wanted {
+                    true => self.start_download(),
+                    false => self.stop_download(),
+                }
+                Ok(())
+            }
             Change::Listens(wanted) => self.listen_always(wanted),
             Change::Aloud(aloud) => {
                 self.settings.aloud = aloud;
@@ -2704,6 +2751,9 @@ impl App {
                     welcome.pick(choice);
                 }
             }
+            Press::Download => self.start_download(),
+            Press::StopDownload => self.stop_download(),
+            Press::LeaveDownload => self.leave_download(),
             Press::Stop => self.stop_work(),
             Press::Interrupt => self.interrupt(),
             Press::EndConversation => self.end_conversation(),
@@ -3086,7 +3136,7 @@ impl App {
         if self
             .welcome
             .as_ref()
-            .is_some_and(|welcome| welcome.step == Step::Listening)
+            .is_some_and(|welcome| matches!(welcome.step, Step::Talking | Step::Listening))
         {
             return Mood::Listening;
         }
@@ -3154,18 +3204,22 @@ impl App {
             return self.notice_content();
         }
         if let Some(welcome) = &self.welcome {
-            return welcome.content(&self.card.typed());
+            return welcome.content(&self.card.typed(), &self.hearing());
         }
         if let Some(screen) = &self.settings_screen {
             let now = Now {
                 settings: &self.settings,
                 mode: self.mode,
                 listens: self.always_listens,
+                hearing: self.hearing(),
             };
             return screen.content(&now, &self.card.typed());
         }
         if let Some(plan) = &self.undoing {
             return self.undo_content(plan);
+        }
+        if self.offers_download {
+            return self.hearing().content();
         }
         let mut content = Content {
             can_fold: true,
