@@ -15,7 +15,7 @@ You need:
   sway. GNOME does not have it.
 - A 64-bit Intel or AMD computer. The ready-built terminal part in `vendor/ghostty` is only for those.
 - [Claude Code](https://claude.com/claude-code), logged in: run `claude` once to check.
-- [Rust](https://rustup.rs) and `zsh`. Tested with Rust 1.99.1.
+- [Rust](https://rustup.rs) and [Node.js](https://nodejs.org), which runs `setup`. Tested with Rust 1.99.1 and Node.js 24.
 
 These are needed only for some things:
 
@@ -30,7 +30,7 @@ These are needed only for some things:
 
 On Arch, all but Antigravity:
 
-    sudo pacman -S --needed zsh rustup curl bzip2 pipewire-audio wtype playerctl wireplumber
+    sudo pacman -S --needed nodejs rustup curl bzip2 pipewire-audio wtype playerctl wireplumber
 
 ## Install
 

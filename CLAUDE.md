@@ -71,7 +71,7 @@ Antigravity's habits that `acp.rs` and its instructions work around: it changes 
 
 - Ask the user before adding a Rust library, and before settling a visible choice; show new looks first.
 - Words on screen, in the readme and in comments are plain, everyday words.
-- Start the user's own shell from `$SHELL`, never `bash`. `setup` and helper scripts are zsh.
+- Start the user's own shell from `$SHELL`, never `bash`. `setup` is a Node.js script without packages, other helper scripts are zsh.
 - The box closes only when the user closes it.
 - The service must do almost nothing while idle: check its processor use after each feature.
 - `rev` of `libghostty-vt` in `Cargo.toml` and the files in `vendor/ghostty` change together (see its README). The same goes for the `sherpa-onnx` version and the download in `setup`. A new version of telmo may not read the file the old one made: then the file needs a new name in `hearing.rs`.
