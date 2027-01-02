@@ -75,7 +75,6 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 use terminal::{News, Terminal};
 use tiny_skia::{Pixmap, PixmapMut, PixmapPaint, Transform};
-use tray::Choice;
 use undo::{Copying, Kept, Undo};
 use welcome::{Answers, Step, Welcome};
 
@@ -117,7 +116,7 @@ pub enum Event {
     Ai(u64, Reply),
     Order(Order, mpsc::Sender<String>),
     BarIconClicked,
-    ChosenInBar(Choice),
+    SettingsChosenInBar,
     /// The assistant was called by its name, and what follows is being recorded.
     Woken,
     FirstStart,
@@ -530,8 +529,8 @@ impl App {
         match event {
             Event::Order(order, reply) => self.obey(order, reply),
             Event::BarIconClicked if self.is_in_use() => self.close(),
-            Event::BarIconClicked | Event::ChosenInBar(Choice::Ask) => self.open_to_type(),
-            Event::ChosenInBar(Choice::Settings) => self.open_settings(),
+            Event::BarIconClicked => self.open_to_type(),
+            Event::SettingsChosenInBar => self.open_settings(),
             Event::FirstStart => {
                 self.open_to_type();
                 self.begin_welcome();

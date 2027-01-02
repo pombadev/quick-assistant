@@ -39,24 +39,11 @@ const SIGNAL: u8 = 4;
 const WANTS_NO_ANSWER: u8 = 1;
 const LARGEST_MESSAGE: usize = 1 << 20;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Choice {
-    Ask,
-    Settings,
-}
-
-/// The lines of the menu. The bar knows each by its place in the list, counted from 1.
-const ENTRIES: [(&str, Choice); 2] = [
-    ("Ask something", Choice::Ask),
-    ("Settings", Choice::Settings),
-];
+/// The only line of the menu, and the number the bar knows it by. The menu itself has number 0.
+const SETTINGS: u32 = 1;
 
 /// The menu never changes.
 const REVISION: u32 = 1;
-
-fn entry(id: u32) -> Option<(&'static str, Choice)> {
-    ENTRIES.get(id.checked_sub(1)? as usize).copied()
-}
 
 pub fn show_icon(events: Sender<Event>) {
     std::thread::spawn(move || {
@@ -172,12 +159,12 @@ impl Packer {
         });
     }
 
-    /// The looks of the menu itself, which has number 0, or of one entry.
+    /// The looks of the menu itself, or of its line.
     fn looks(&mut self, id: u32) {
         self.list(8, |list| {
-            let text = match (id, entry(id)) {
-                (0, _) => ("children-display", "submenu"),
-                (_, Some((label, _))) => ("label", label),
+            let text = match id {
+                0 => ("children-display", "submenu"),
+                SETTINGS => ("label", "Settings"),
                 _ => return,
             };
             list.align(8);
@@ -193,10 +180,8 @@ impl Packer {
         self.looks(id);
         self.list(1, |children| {
             if id == 0 {
-                for child in 1..=ENTRIES.len() as u32 {
-                    children.kind(NODE);
-                    children.node(child);
-                }
+                children.kind(NODE);
+                children.node(SETTINGS);
             }
         });
     }
@@ -495,11 +480,7 @@ impl Bus {
                 let ids: Vec<u32> = std::iter::from_fn(|| asked.number())
                     .take(count as usize)
                     .collect();
-                let ids = if ids.is_empty() {
-                    (1..=ENTRIES.len() as u32).collect()
-                } else {
-                    ids
-                };
+                let ids = if ids.is_empty() { vec![SETTINGS] } else { ids };
                 body.list(8, |list| {
                     for id in ids {
                         list.align(8);
@@ -514,10 +495,10 @@ impl Bus {
                 self.answer(call, ANSWER, &[(8, "g", "b")], &body)
             }
             "Event" => {
-                let chosen = asked.number().and_then(entry);
+                let is_settings = asked.number() == Some(SETTINGS);
                 let is_click = asked.text().is_some_and(|what| what == "clicked");
-                if let Some((_, choice)) = chosen.filter(|_| is_click) {
-                    let _ = events.send(Event::ChosenInBar(choice));
+                if is_settings && is_click {
+                    let _ = events.send(Event::SettingsChosenInBar);
                 }
                 self.answer(call, ANSWER, &[], &body)
             }
@@ -605,14 +586,6 @@ mod tests {
         );
         assert_eq!(message.sender, ":1.5");
         assert_eq!(message.texts().collect::<Vec<_>>(), ["one", "", "three"]);
-    }
-
-    #[test]
-    fn every_line_of_the_menu_can_be_chosen() {
-        assert_eq!(entry(0), None, "that is the menu itself");
-        assert_eq!(entry(1), Some(("Ask something", Choice::Ask)));
-        assert_eq!(entry(2), Some(("Settings", Choice::Settings)));
-        assert_eq!(entry(3), None);
     }
 
     #[test]
