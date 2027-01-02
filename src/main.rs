@@ -303,6 +303,8 @@ pub struct App {
     conversation: Option<Conversation>,
     /// Listens until the user is quiet, not until they let go of the keys.
     hands_free: bool,
+    /// By his name, not with the keys.
+    was_called: bool,
     talk_began: Instant,
     always_listens: bool,
     look: Option<Look>,
@@ -430,6 +432,7 @@ fn run() -> Result<(), String> {
         is_hushed: false,
         conversation: None,
         hands_free: false,
+        was_called: false,
         talk_began: now,
         always_listens: false,
         look: None,
@@ -1954,7 +1957,7 @@ impl App {
         let undone = self.job.was_undone.take().map(str::to_owned);
         let happened = [undone, self.job.background.take()].into_iter().flatten();
         let happened: String = happened.map(|what| format!("[{what}]\n\n")).collect();
-        let aloud = if aloud && self.settings.speaks() {
+        let aloud = if aloud && self.may_speak() {
             SAID_ALOUD
         } else {
             ""
@@ -2316,6 +2319,7 @@ impl App {
             }
             Phase::Listening | Phase::HearingReply(_) | Phase::Hearing => {}
             _ => {
+                self.was_called = false;
                 self.ears.start(Until::Told);
                 self.show_listening(false);
             }
@@ -2364,6 +2368,7 @@ impl App {
         if is_listening || self.look.is_some() {
             return self.ears.cancel();
         }
+        self.was_called = true;
         self.show_listening(true);
     }
 
@@ -2425,6 +2430,11 @@ impl App {
             .filter(|_| self.terminal.is_none());
         if mode.is_some() && !asking {
             self.job.back_from_listening();
+        }
+        if words.is_some() && self.was_called {
+            self.begin_conversation();
+            self.job.asked_aloud |= self.is_conversation();
+            self.is_hushed = false;
         }
         match words {
             _ if mode.is_some() => {
@@ -2646,7 +2656,7 @@ impl App {
         let Some(screen) = &mut self.settings_screen else {
             return;
         };
-        let change = screen.set(line, choice, &self.settings);
+        let change = screen.set(line, choice);
         if screen.is_naming() {
             self.fill_settings_field();
         }
@@ -2690,7 +2700,7 @@ impl App {
             Change::Voice(voice) => {
                 self.settings.voice = voice;
                 self.hush();
-                self.speak(&format!(
+                self.say(&format!(
                     "Hi, I'm {}. This is how I sound.",
                     self.settings.assistant
                 ));

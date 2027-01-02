@@ -64,23 +64,24 @@ The niri shortcuts need niri 26.12 or newer: 26.04 refuses the one for talking, 
 `quick-assistant help` lists everything else it can do.
 
 **Settings:** right-click the robot in the top bar and choose **Settings**, or run `quick-assistant settings`. There you
-change the names, who answers, when it asks for permission, always listening, what happens when you ask by voice, its voice, and backups. Every change counts at once. The box can be dark, light, or the same as your desktop.
+change the names, who answers, when it asks for permission, always listening, what happens when you ask with Super+S, its voice, and backups. Every change counts at once. The box can be dark, light, or the same as your desktop.
 
 It asks before it does anything that needs your permission. To change that, open the settings, or type or say
 `always yes`, `always no`, `afk` or `ask me`. Your choice stays after a restart. The settings and
 `quick-assistant mode` show which one is on.
 
-**Calling it by its name.** With "Always listen" on, saying "Hey Assistant" or "Okay Assistant" works like
-tapping Super+S, and you can go on talking without a pause. **Stop listening** throws away what you said and leaves the
+**Calling it by its name.** With "Always listen" on, saying "Hey Assistant" or "Okay Assistant" opens the box
+and starts a conversation: you can go on talking without a pause, it speaks the answer, and then it listens again, so you
+need not say its name again. **Stop listening** throws away what you said and leaves the
 box open. The box stays until you close it.
 
-**When you ask by voice**, the settings let you choose what happens:
+**When you ask with Super+S**, the settings let you choose what happens:
 
 - **Only show:** the answer comes as text.
 - **Read aloud:** it also speaks the answer.
 - **Keep talking:** it speaks the answer, then listens again, so you can talk back and forth.
 
-**Talking back and forth.** Ask once by voice, and then just answer. Talk over it, or click **Interrupt**, to stop it in the
+**Talking back and forth.** Call it by its name, or use Super+S with "Keep talking". Ask once, and then just answer. Talk over it, or click **Interrupt**, to stop it in the
 middle. Say "bye", click **End conversation** or close the box to end it. It also ends when you have been silent for a
 minute. It asks aloud when it needs your permission, and you can say yes or no. Buying, sending or deleting something online
 needs a click or a typed yes. The microphone is open during the whole conversation and cannot tell who is talking, so other
@@ -95,7 +96,7 @@ takes about a quarter of a second and, only for that moment, 500 MB of memory.
 speech is made on this computer, in English only. The voice is loaded for each answer (about 200 MB of memory) and let go
 after it.
 
-Unless you chose "Only show", the settings offer nine voices, and a click on one lets you hear it. Alba is from
+The settings offer nine voices, and a click on one lets you hear it. Alba is from
 [Piper](https://github.com/rhasspy/piper), made from [recordings](https://datashare.ed.ac.uk/handle/10283/3270) by the
 University of Edinburgh ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). The other eight are from
 [Kitten TTS](https://github.com/KittenML/KittenTTS) ([Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0)).
@@ -184,7 +185,7 @@ It is reached through the [Agent Client Protocol](https://agentclientprotocol.co
 
 - Chats: `~/.local/state/quick-assistant`
 - Copies for undo: `~/.local/state/quick-assistant/undo`, deleted when you move on
-- Names, mode, AI, backups, colors, what happens when you ask by voice, and its voice: `~/.config/quick-assistant/settings.json`
+- Names, mode, AI, backups, colors, what happens when you ask with Super+S, and its voice: `~/.config/quick-assistant/settings.json`
 - What it needs to hear and to speak: `~/.local/share/quick-assistant`
 - What it knows about you: `~/.config/quick-assistant/about-you.md`
 

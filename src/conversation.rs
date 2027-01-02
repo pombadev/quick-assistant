@@ -33,9 +33,11 @@ impl App {
         )
     }
 
-    /// The user said something by voice. From now on it goes back and forth, if they want that.
+    /// The user said something by voice. From now on it goes back and forth, if they called him by his name
+    /// or always want that.
     pub fn begin_conversation(&mut self) {
-        let wanted = self.settings.aloud == Aloud::KeepTalking && self.mode != Mode::Away;
+        let wanted = (self.was_called || self.settings.aloud == Aloud::KeepTalking)
+            && self.mode != Mode::Away;
         if self.is_conversation() || !wanted || self.terminal.is_some() {
             return;
         }
@@ -88,9 +90,19 @@ impl App {
         self.speech.is_some()
     }
 
-    /// Not while the user talks: the microphone would hear him.
+    pub fn may_speak(&self) -> bool {
+        self.settings.speaks() || self.is_conversation()
+    }
+
     pub fn speak(&mut self, words: &str) {
-        if !self.settings.speaks() || self.is_hearing() || !speech::has_something(words, true) {
+        if self.may_speak() {
+            self.say(words);
+        }
+    }
+
+    /// Not while the user talks: the microphone would hear him.
+    pub fn say(&mut self, words: &str) {
+        if self.is_hearing() || !speech::has_something(words, true) {
             return;
         }
         let is_in_the_middle = self.speech.as_ref().is_some_and(Speech::goes_on);
@@ -109,7 +121,7 @@ impl App {
 
     /// Says what is new in the answer in the box.
     pub fn read_answer(&mut self, is_whole: bool) {
-        let is_wanted = self.job.asked_aloud && self.settings.speaks() && self.mode != Mode::Away;
+        let is_wanted = self.job.asked_aloud && self.may_speak() && self.mode != Mode::Away;
         // With more turns, these are the last words of an answer that the user did not wait for.
         let is_current = self.job.turns <= 1 && !self.job.answer_is_old();
         if !is_wanted || !is_current || self.is_hushed || self.is_hearing() {
