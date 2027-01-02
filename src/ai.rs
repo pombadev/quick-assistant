@@ -32,7 +32,7 @@ impl Ai {
     }
 
     pub fn is_installed(self) -> bool {
-        let folders = std::env::var_os("PATH").unwrap_or_default();
+        let folders = crate::claude::path_with_this_program();
         std::env::split_paths(&folders).any(|folder| folder.join(self.program()).is_file())
     }
 

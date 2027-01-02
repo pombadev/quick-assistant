@@ -200,7 +200,9 @@ impl Terminal {
         std::fs::create_dir_all(notes).map_err(|e| e.to_string())?;
         let _ = std::fs::remove_file(&hooks_file);
         let mut command = Command::new(ai.program());
-        command.current_dir(home);
+        command
+            .current_dir(home)
+            .env("PATH", crate::claude::path_with_this_program());
         if ai == Ai::Claude {
             command.arg("--settings").arg(hooks(&hooks_file));
         }
