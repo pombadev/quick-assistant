@@ -248,7 +248,7 @@ impl Terminal {
             command.arg("--settings").arg(hooks(&hooks_file));
         }
         if let Some(chat) = earlier_chat {
-            command.args(["--resume", chat]);
+            command.args(ai.carries_on_with()).arg(chat);
         }
         crate::claude::forget_outer_claude(&mut command);
         command

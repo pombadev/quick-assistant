@@ -16,6 +16,7 @@ mod drop;
 mod due;
 mod ears;
 mod flight;
+mod harness;
 mod hearing;
 mod job;
 mod layer;
@@ -1431,7 +1432,7 @@ impl App {
         };
         let started: std::io::Result<Box<dyn RunningAi>> = match ai {
             Ai::Claude => Claude::start(setup).map(|ai| Box::new(ai) as _),
-            _ => Acp::start(ai, setup).map(|ai| Box::new(ai) as _),
+            Ai::Other(harness) => Acp::start(harness, setup).map(|ai| Box::new(ai) as _),
         };
         started.map_err(|error| {
             eprintln!("Could not start {}: {error}", ai.program());

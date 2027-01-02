@@ -114,7 +114,10 @@ impl SettingsScreen {
     }
 
     pub fn look_what_is_there(&mut self) {
-        self.installed = Ai::ALL.into_iter().filter(|ai| ai.is_installed()).collect();
+        self.installed = Ai::all()
+            .into_iter()
+            .filter(|ai| ai.is_installed())
+            .collect();
         self.can_hear = crate::hearing::is_installed();
         self.can_listen = self.can_hear && crate::ears::can_listen_for_name();
         let voices = Voice::ALL.into_iter().filter(|voice| voice.is_installed());
@@ -156,7 +159,7 @@ impl SettingsScreen {
             Line::Assistant => self.naming = Some(Name::Assistant),
             Line::Owner => self.naming = Some(Name::Owner),
             Line::Ai => {
-                let ai = *Ai::ALL.get(choice)?;
+                let ai = *Ai::all().get(choice)?;
                 return self.installed.contains(&ai).then_some(Change::Ai(ai));
             }
             Line::Mode => return Mode::ALL.get(choice).copied().map(Change::Mode),
@@ -258,18 +261,19 @@ impl SettingsScreen {
                 let is_missing = |ai: &Ai| !self.installed.contains(ai);
                 let install =
                     |ai: Ai| format!("To use {}, install its program {}", ai.name(), ai.program());
-                let missing = Ai::ALL.into_iter().filter(is_missing).map(install);
+                let missing = Ai::all().into_iter().filter(is_missing).map(install);
                 Setting::Choice {
                     label: "Who answers".into(),
                     about: missing.collect::<Vec<_>>().join(". "),
                     other_abouts: vec![],
-                    choices: Ai::ALL
+                    choices: Ai::all()
+                        .into_iter()
                         .map(|ai| Choice {
                             label: ai.name().into(),
                             lit: ai == now.settings.ai,
                             off: is_missing(&ai),
                         })
-                        .into(),
+                        .collect(),
                 }
             }
             Line::Mode => Setting::Choice {
@@ -390,7 +394,7 @@ pub mod tests {
         let mut labels = vec![];
         let pages = Page::ALL.map(|page| [(page, true), (page, false)]);
         for (page, can_listen) in pages.into_iter().flatten() {
-            let mut screen = screen(page, &Ai::ALL, can_listen);
+            let mut screen = screen(page, &Ai::all(), can_listen);
             for (line, shown) in screen.content(&now, "").settings.iter().enumerate() {
                 match shown {
                     Setting::Words { label, .. }
@@ -404,7 +408,7 @@ pub mod tests {
                         assert_eq!(screen.end_naming(None, &settings), None);
                     }
                     Setting::Choice { label, .. } if label.starts_with("Who") => {
-                        assert_eq!(screen.set(line, 1), Some(Change::Ai(Ai::Antigravity)));
+                        assert_eq!(screen.set(line, 1), Some(Change::Ai(Ai::all()[1])));
                     }
                     Setting::Choice { label, .. } if label == "When you ask with Super+S" => {
                         let talks = Some(Change::Aloud(Aloud::KeepTalking));
@@ -447,7 +451,7 @@ pub mod tests {
     #[test]
     fn a_name_is_changed_only_when_saved() {
         let settings = Settings::default();
-        let mut screen = screen(Page::General, &Ai::ALL, true);
+        let mut screen = screen(Page::General, &Ai::all(), true);
         let named = |assistant: &str, owner: &str| Change::Names {
             assistant: assistant.into(),
             owner: owner.into(),

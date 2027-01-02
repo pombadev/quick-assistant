@@ -1,6 +1,7 @@
 //! The AIs that can answer, and what the box needs from each of them.
 use crate::Event;
 use crate::asking::Question;
+use crate::harness::{self, Harness};
 use crate::settings::Settings;
 use smithay_client_toolkit::reexports::calloop::channel::Sender;
 use std::path::Path;
@@ -9,16 +10,20 @@ use std::path::Path;
 pub enum Ai {
     #[default]
     Claude,
-    Antigravity,
+    /// Any other, through the protocol they share.
+    Other(&'static Harness),
 }
 
 impl Ai {
-    pub const ALL: [Self; 2] = [Self::Claude, Self::Antigravity];
+    pub fn all() -> Vec<Self> {
+        let others = harness::ALL.into_iter().map(Self::Other);
+        std::iter::once(Self::Claude).chain(others).collect()
+    }
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Claude => "Claude",
-            Self::Antigravity => "Antigravity",
+            Self::Other(harness) => harness.name,
         }
     }
 
@@ -26,26 +31,43 @@ impl Ai {
     pub fn full_program(self) -> &'static str {
         match self {
             Self::Claude => "Claude Code",
-            Self::Antigravity => "Antigravity",
+            Self::Other(harness) => harness.name,
         }
     }
 
     pub fn program(self) -> &'static str {
         match self {
             Self::Claude => "claude",
-            Self::Antigravity => "agy",
+            Self::Other(harness) => harness.program,
+        }
+    }
+
+    /// What its own program needs before the id of a chat, to go on with that chat.
+    pub fn carries_on_with(self) -> &'static [&'static str] {
+        match self {
+            Self::Claude => &["--resume"],
+            Self::Other(harness) => harness.carries_on_with,
         }
     }
 
     pub fn from_name(name: &str) -> Option<Self> {
-        Self::ALL
+        Self::all()
             .into_iter()
             .find(|ai| ai.name().eq_ignore_ascii_case(name))
     }
 
     pub fn is_installed(self) -> bool {
         let folders = crate::claude::path_with_this_program();
-        std::env::split_paths(&folders).any(|folder| folder.join(self.program()).is_file())
+        let server = match self {
+            Self::Claude => None,
+            Self::Other(harness) => harness.serves_with.first().copied(),
+        };
+        [Some(self.program()), server]
+            .into_iter()
+            .flatten()
+            .all(|program| {
+                std::env::split_paths(&folders).any(|folder| folder.join(program).is_file())
+            })
     }
 
     /// The name a chat is kept under. Claude's have no mark, because they are older than the choice.
@@ -60,7 +82,7 @@ impl Ai {
     /// Whose chat this is, and what that AI itself calls it.
     pub fn of_chat(chat: &str) -> (Self, &str) {
         let marked = chat.split_once(':').and_then(|(program, id)| {
-            Self::ALL
+            Self::all()
                 .into_iter()
                 .find(|ai| ai.program() == program)
                 .map(|ai| (ai, id))
@@ -130,17 +152,15 @@ mod tests {
 
     #[test]
     fn a_chat_remembers_whose_it_is() {
-        for ai in Ai::ALL {
+        for ai in Ai::all() {
             assert_eq!(Ai::of_chat(&ai.chat_named("7f-1")), (ai, "7f-1"));
             assert_eq!(Ai::from_name(ai.name()), Some(ai));
         }
+        let other = Ai::Other(harness::ALL[0]);
         assert_eq!(
-            Ai::to_carry_on(Some("an-older-chat"), Ai::Antigravity),
+            Ai::to_carry_on(Some("an-older-chat"), other),
             (Ai::Claude, Some("an-older-chat"))
         );
-        assert_eq!(
-            Ai::to_carry_on(None, Ai::Antigravity),
-            (Ai::Antigravity, None)
-        );
+        assert_eq!(Ai::to_carry_on(None, other), (other, None));
     }
 }

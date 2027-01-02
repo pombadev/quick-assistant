@@ -1,7 +1,8 @@
-//! Talks to an AI through the Agent Client Protocol, which many of them share.
+//! Talks to an AI through the Agent Client Protocol, which many of them share. What only one of them does is in `harness.rs`.
 use crate::ai::{Ai, Reply, RunningAi, Setup, said_instead};
 use crate::asking::{Ask, Question};
 use crate::claude::{self, INSTRUCTIONS};
+use crate::harness::Harness;
 use crate::{Event, chat_folder, notes};
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::ConnectionTo;
@@ -9,11 +10,11 @@ use agent_client_protocol::v1::schema::{
     CancelNotification, ClientCapabilities, ContentBlock, CreateElicitationRequest,
     CreateElicitationResponse, ElicitationAcceptAction, ElicitationAction, ElicitationCapabilities,
     ElicitationContentValue, ElicitationFormCapabilities, ErrorCode, Implementation,
-    InitializeRequest, MessageId, NewSessionRequest, PermissionOption, PermissionOptionKind,
-    PromptRequest, PromptResponse, RequestPermissionOutcome, RequestPermissionRequest,
-    RequestPermissionResponse, ResumeSessionRequest, SelectedPermissionOutcome, SessionId,
-    SessionNotification, SessionUpdate, SetSessionConfigOptionRequest, SetSessionModeRequest,
-    StopReason, TextContent,
+    InitializeRequest, LoadSessionRequest, MessageId, Meta, NewSessionRequest, PermissionOption,
+    PermissionOptionKind, PromptRequest, PromptResponse, RequestPermissionOutcome,
+    RequestPermissionRequest, RequestPermissionResponse, ResumeSessionRequest,
+    SelectedPermissionOutcome, SessionId, SessionNotification, SessionUpdate,
+    SetSessionConfigOptionRequest, SetSessionModeRequest, StopReason, SystemPrompt, TextContent,
 };
 use agent_client_protocol::{AcpAgent, AcpAgentConfig, Agent, Client, Error, Responder, V1};
 use serde_json::{Value, json};
@@ -26,15 +27,12 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread::Thread;
 
-const ABOUT_ANTIGRAVITY: &str = include_str!("../assets/antigravity.md");
-/// The one in which it asks before it runs commands and changes files.
-const ASKS_FIRST: &str = "default";
 const MOST_REMINDERS: u32 = 5;
 
 type Result<T> = std::result::Result<T, Error>;
 
 pub struct Acp {
-    ai: Ai,
+    harness: &'static Harness,
     number: u64,
     line: Line,
 }
@@ -42,7 +40,7 @@ pub struct Acp {
 /// Shared by the box and the thread that listens to the AI.
 #[derive(Clone)]
 struct Line {
-    ai: Ai,
+    harness: &'static Harness,
     number: u64,
     unattended: bool,
     events: Sender<Event>,
@@ -53,6 +51,10 @@ struct Line {
 struct State {
     /// None until the chat is ready, which takes a few seconds.
     chat: Option<(ConnectionTo<Agent>, SessionId)>,
+    /// Instructions that go along with the first message, because there is no other way to give them.
+    instructions: Option<String>,
+    /// What is known about each tool call of this answer. A question about one may give no more than its id.
+    calls: HashMap<String, Value>,
     unsent: VecDeque<String>,
     is_answering: bool,
     message: Option<MessageId>,
@@ -79,6 +81,36 @@ struct Refusal {
     must_be_told: bool,
 }
 
+/// The way the instructions reach the AI.
+#[derive(Default)]
+struct Told {
+    system_prompt: Option<SystemPrompt>,
+    extra: Option<Meta>,
+    in_first_message: Option<String>,
+}
+
+impl Told {
+    fn new(harness: &Harness, knows_the_usual_way: bool, instructions: String) -> Self {
+        if knows_the_usual_way {
+            let words = ContentBlock::Text(TextContent::new(instructions));
+            return Self {
+                system_prompt: Some(SystemPrompt::new(vec![words])),
+                ..Self::default()
+            };
+        }
+        match harness.takes_instructions {
+            Some(own_way) => Self {
+                extra: own_way(&instructions).as_object().cloned(),
+                ..Self::default()
+            },
+            None => Self {
+                in_first_message: Some(instructions),
+                ..Self::default()
+            },
+        }
+    }
+}
+
 struct Start {
     home: PathBuf,
     pictures: PathBuf,
@@ -87,7 +119,7 @@ struct Start {
 }
 
 impl Acp {
-    pub fn start(ai: Ai, setup: Setup) -> std::io::Result<Self> {
+    pub fn start(harness: &'static Harness, setup: Setup) -> std::io::Result<Self> {
         let Setup {
             number,
             home,
@@ -97,29 +129,37 @@ impl Acp {
             unattended,
             events,
         } = setup;
-        // It changes files in the folder for temporary files without asking, so it must not be the usual one.
+        // Some change files in the folder for temporary files without asking, so it must not be the usual one.
         let temporary = pictures.join("temporary");
         std::fs::create_dir_all(home)?;
         std::fs::create_dir_all(&temporary)?;
-        if !ai.is_installed() {
+        let Some((program, words)) = harness
+            .serves_with
+            .split_first()
+            .filter(|_| Ai::Other(harness).is_installed())
+        else {
             return Err(std::io::ErrorKind::NotFound.into());
-        }
-        let program = AcpAgentConfig::new(ai.program())
-            .arg("acp")
+        };
+        let program = words
+            .iter()
+            .fold(AcpAgentConfig::new(*program), |program, word| {
+                program.arg(*word)
+            })
             .env("PATH", claude::path_with_this_program().to_string_lossy())
             .env("TMPDIR", temporary.to_string_lossy());
         let start = Start {
             home: home.to_owned(),
             pictures: pictures.to_owned(),
             instructions: format!(
-                "{INSTRUCTIONS}{ABOUT_ANTIGRAVITY}{}{}",
+                "{INSTRUCTIONS}{}{}{}",
+                harness.instructions,
                 settings.for_ai(),
                 notes::for_ai()
             ),
             earlier: earlier_chat.map(str::to_owned),
         };
         let line = Line {
-            ai,
+            harness,
             number,
             unattended,
             events,
@@ -128,7 +168,7 @@ impl Acp {
         let listener = line.clone();
         std::thread::spawn(move || {
             let ended = wait_for(listener.clone().listen(AcpAgent::new(program), start));
-            let why = ended.err().map(|error| in_words(ai, &error));
+            let why = ended.err().map(|error| in_words(harness, &error));
             let mut state = listener.state();
             state.chat = None;
             for _ in state.unsent.drain(..).filter(|_| why.is_some()) {
@@ -137,7 +177,11 @@ impl Acp {
             drop(state);
             listener.tell(Reply::Gone(why.unwrap_or_default()));
         });
-        Ok(Self { ai, number, line })
+        Ok(Self {
+            harness,
+            number,
+            line,
+        })
     }
 
     fn take_open(&self, question: &Question) -> Option<Open> {
@@ -153,7 +197,7 @@ impl Acp {
 
 impl RunningAi for Acp {
     fn ai(&self) -> Ai {
-        self.ai
+        Ai::Other(self.harness)
     }
 
     fn number(&self) -> u64 {
@@ -301,17 +345,43 @@ impl Line {
         let hello = InitializeRequest::new(ProtocolVersion::V1)
             .client_capabilities(ClientCapabilities::new().elicitation(forms))
             .client_info(Implementation::new("bendy", env!("CARGO_PKG_VERSION")));
-        connection.send_request(hello).block_task().await?;
+        let can = connection
+            .send_request(hello)
+            .block_task()
+            .await?
+            .agent_capabilities;
 
-        let extra = json!({"antigravity": {"systemPrompt": {"append": start.instructions}}});
-        let extra = extra.as_object().cloned();
-        let folders = vec![start.pictures];
+        let told = Told::new(
+            self.harness,
+            can.session_capabilities.system_prompt.is_some(),
+            start.instructions,
+        );
+        let folders = match can.session_capabilities.additional_directories {
+            Some(_) => vec![start.pictures],
+            None => vec![],
+        };
         let (chat, modes, options) = if let Some(earlier) = start.earlier {
-            let resume = ResumeSessionRequest::new(earlier.clone(), start.home)
-                .additional_directories(folders)
-                .meta(extra);
-            match connection.send_request(resume).block_task().await {
-                Ok(chat) => (earlier.into(), chat.modes, chat.config_options),
+            let chat: SessionId = earlier.into();
+            let found = if can.session_capabilities.resume.is_some() {
+                let resume = ResumeSessionRequest::new(chat.clone(), start.home)
+                    .additional_directories(folders)
+                    .system_prompt(told.system_prompt)
+                    .meta(told.extra);
+                let found = connection.send_request(resume).block_task().await;
+                found.map(|found| (found.modes, found.config_options))
+            } else if can.load_session {
+                // It repeats the whole chat first, which `hear` leaves out.
+                let load = LoadSessionRequest::new(chat.clone(), start.home)
+                    .additional_directories(folders)
+                    .system_prompt(told.system_prompt)
+                    .meta(told.extra);
+                let found = connection.send_request(load).block_task().await;
+                found.map(|found| (found.modes, found.config_options))
+            } else {
+                Err(Error::method_not_found())
+            };
+            match found {
+                Ok((modes, options)) => (chat, modes, options),
                 Err(error) if error.code == ErrorCode::AuthRequired => return Err(error),
                 Err(_) => {
                     self.tell(Reply::ChatLost);
@@ -319,15 +389,19 @@ impl Line {
                 }
             }
         } else {
+            self.state().instructions = told.in_first_message;
             let new = NewSessionRequest::new(start.home)
                 .additional_directories(folders)
-                .meta(extra);
+                .system_prompt(told.system_prompt)
+                .meta(told.extra);
             let chat = connection.send_request(new).block_task().await?;
             (chat.session_id, chat.modes, chat.config_options)
         };
-        if modes.is_some_and(|modes| *modes.current_mode_id.0 != *ASKS_FIRST) {
+        if let (Some(modes), Some(asks_first)) = (modes, self.harness.asks_first)
+            && *modes.current_mode_id.0 != *asks_first
+        {
             connection
-                .send_request(SetSessionModeRequest::new(chat.clone(), ASKS_FIRST))
+                .send_request(SetSessionModeRequest::new(chat.clone(), asks_first))
                 .block_task()
                 .await?;
         }
@@ -347,14 +421,17 @@ impl Line {
         let Some((connection, chat)) = state.chat.clone() else {
             return Ok(());
         };
-        let Some(words) = state.unsent.pop_front() else {
+        let Some(mut words) = state.unsent.pop_front() else {
             return Ok(());
         };
+        if let Some(instructions) = state.instructions.take() {
+            words = format!("[How to work here]\n{instructions}\n\n[From the user]\n{words}");
+        }
         state.is_answering = true;
         state.refusal = None;
         drop(state);
         self.tell(Reply::Started {
-            chat: self.ai.chat_named(&chat.0),
+            chat: Ai::Other(self.harness).chat_named(&chat.0),
         });
         let line = self.clone();
         let message = PromptRequest::new(chat, vec![ContentBlock::Text(TextContent::new(words))]);
@@ -366,6 +443,7 @@ impl Line {
     fn answered(&self, answer: Result<PromptResponse>) -> Result<()> {
         let mut state = self.state();
         state.is_answering = false;
+        state.calls.clear();
         for id in std::mem::take(&mut state.open).into_keys() {
             self.tell(Reply::NoLongerAsks(id));
         }
@@ -391,12 +469,13 @@ impl Line {
                 StopReason::MaxTurnRequests => {
                     Some("It took too many steps and stopped.".to_owned())
                 }
-                StopReason::Refusal => {
-                    Some(format!("{} does not want to answer this.", self.ai.name()))
-                }
+                StopReason::Refusal => Some(format!(
+                    "{} does not want to answer this.",
+                    self.harness.name
+                )),
                 _ => Some("It stopped for an unknown reason.".to_owned()),
             },
-            Err(error) => Some(in_words(self.ai, &error)),
+            Err(error) => Some(in_words(self.harness, &error)),
         };
         drop(state);
         self.tell(Reply::Finished { error });
@@ -404,6 +483,9 @@ impl Line {
     }
 
     fn hear(&self, update: SessionUpdate) {
+        if self.state().chat.is_none() {
+            return;
+        }
         match update {
             SessionUpdate::AgentMessageChunk(part) => {
                 let ContentBlock::Text(words) = part.content else {
@@ -419,9 +501,28 @@ impl Line {
                 drop(state);
                 self.tell(Reply::Words(words.text));
             }
-            SessionUpdate::ToolCall(call) => self.tell(Reply::Doing(doing(&json!(call)))),
+            SessionUpdate::ToolCall(call) => {
+                let call = self.known(json!(call));
+                self.tell(Reply::Doing(doing(self.harness, &call)));
+            }
+            SessionUpdate::ToolCallUpdate(more) => {
+                self.known(json!(more));
+            }
             _ => {}
         }
+    }
+
+    /// This tool call, with all that was said about it until now.
+    fn known(&self, news: Value) -> Value {
+        let id = news["toolCallId"].as_str().unwrap_or_default().to_owned();
+        let mut state = self.state();
+        let call = state.calls.entry(id).or_insert_with(|| json!({}));
+        for (name, value) in news.as_object().into_iter().flatten() {
+            if !value.is_null() {
+                call[name.as_str()] = value.clone();
+            }
+        }
+        call.clone()
     }
 
     fn keep_open(&self, open: Open) -> String {
@@ -437,7 +538,7 @@ impl Line {
         request: RequestPermissionRequest,
         responder: Responder<RequestPermissionResponse, V1>,
     ) -> Result<()> {
-        let (tool, input) = in_claudes_terms(&json!(request.tool_call));
+        let (tool, input) = in_claudes_terms(self.harness, &self.known(json!(request.tool_call)));
         let open = Open::Permission(responder, request.options);
         if tool == "Bash"
             && input["command"]
@@ -642,21 +743,19 @@ fn quoted(path: &str) -> String {
 }
 
 /// The tool and its input as Claude would have called it, so that the card, Undo and dropped files work the same.
-fn in_claudes_terms(call: &Value) -> (String, Value) {
+fn in_claudes_terms(harness: &Harness, call: &Value) -> (String, Value) {
     let given = &call["rawInput"];
-    let word = |names: [&str; 2]| names.iter().find_map(|name| given[*name].as_str());
+    let word = |usual: &str| harness.input(given, usual);
     let changes: Vec<&Value> = call["content"]
         .as_array()
         .into_iter()
         .flatten()
         .filter(|part| part["type"] == "diff")
         .collect();
-    let path = call["locations"][0]["path"]
-        .as_str()
-        .or(word(["Path", "path"]));
+    let path = call["locations"][0]["path"].as_str().or(word("path"));
     match (call["kind"].as_str(), changes.as_slice()) {
-        (Some("execute"), _) if let Some(command) = word(["CommandLine", "command"]) => {
-            let command = match word(["Cwd", "cwd"]) {
+        (Some("execute"), _) if let Some(command) = word("command") => {
+            let command = match word("cwd") {
                 Some(folder) if !folder.is_empty() && Path::new(folder) != chat_folder() => {
                     format!("cd {} && {command}", quoted(folder))
                 }
@@ -664,7 +763,7 @@ fn in_claudes_terms(call: &Value) -> (String, Value) {
             };
             (
                 "Bash".into(),
-                json!({"command": command, "description": word(["toolSummary", "description"])}),
+                json!({"command": command, "description": word("description")}),
             )
         }
         (Some("edit"), [change]) => match change["oldText"].as_str() {
@@ -673,7 +772,7 @@ fn in_claudes_terms(call: &Value) -> (String, Value) {
                     "file_path": change["path"],
                     "old_string": old,
                     "new_string": change["newText"],
-                    "replace_all": is_there_twice(&change["path"], old),
+                    "replace_all": harness.edits_every_match && is_there_twice(&change["path"], old),
                 });
                 ("Edit".into(), input)
             }
@@ -695,18 +794,17 @@ fn in_claudes_terms(call: &Value) -> (String, Value) {
             )
         }
         (Some("read"), _) if path.is_some() => ("Read".into(), json!({"file_path": path})),
-        _ => (
-            call["name"]
-                .as_str()
-                .or(call["title"].as_str())
-                .unwrap_or("a tool")
-                .to_owned(),
-            given.clone(),
-        ),
+        _ => {
+            let (name, title) = (call["name"].as_str(), call["title"].as_str());
+            let input = match title.filter(|_| given.is_null() || name.is_some()) {
+                Some(title) if name != Some(title) => json!({"title": title, "input": given}),
+                _ => given.clone(),
+            };
+            (name.or(title).unwrap_or("a tool").to_owned(), input)
+        }
     }
 }
 
-/// Its edits change every place with the same text.
 fn is_there_twice(path: &Value, text: &str) -> bool {
     let now = path
         .as_str()
@@ -715,15 +813,17 @@ fn is_there_twice(path: &Value, text: &str) -> bool {
     !text.is_empty() && now.matches(text).nth(1).is_some()
 }
 
-fn doing(call: &Value) -> String {
-    match (call["kind"].as_str(), call["name"].as_str()) {
-        (_, Some("search_web")) => claude::doing("WebSearch", &Value::Null),
-        (_, Some("ask_question")) => claude::doing("AskUserQuestion", &Value::Null),
-        (Some("edit" | "delete" | "move"), _) => claude::doing("Edit", &Value::Null),
-        (Some("search"), _) => claude::doing("Grep", &Value::Null),
-        (Some("fetch"), _) => claude::doing("WebFetch", &Value::Null),
+fn doing(harness: &Harness, call: &Value) -> String {
+    let own_name = call["name"].as_str().unwrap_or_default();
+    if let Some(tool) = harness.claudes_tool(own_name) {
+        return claude::doing(tool, &Value::Null);
+    }
+    match call["kind"].as_str() {
+        Some("edit" | "delete" | "move") => claude::doing("Edit", &Value::Null),
+        Some("search") => claude::doing("Grep", &Value::Null),
+        Some("fetch") => claude::doing("WebFetch", &Value::Null),
         _ => {
-            let (tool, input) = in_claudes_terms(call);
+            let (tool, input) = in_claudes_terms(harness, call);
             claude::doing(&tool, &input)
         }
     }
@@ -743,19 +843,18 @@ fn quick_thinking(options: &Value) -> Option<String> {
     (has_low && !is_low).then(|| option["id"].as_str().map(str::to_owned))?
 }
 
-fn in_words(ai: Ai, error: &Error) -> String {
+fn in_words(harness: &Harness, error: &Error) -> String {
     if error.code == ErrorCode::AuthRequired {
         return format!(
-            "{} is not signed in. Run `{} login` in a terminal, then ask again.",
-            ai.name(),
-            ai.program()
+            "{} is not signed in. Run `{}` in a terminal, then ask again.",
+            harness.name, harness.signs_in_with
         );
     }
     let why = match &error.data {
         Some(Value::String(more)) => format!("{}: {more}", error.message),
         _ => error.message.clone(),
     };
-    format!("{} reported a problem: {why}", ai.name())
+    format!("{} reported a problem: {why}", harness.name)
 }
 
 /// Runs one task on this thread until it is done.
@@ -779,18 +878,19 @@ fn wait_for<T>(task: impl Future<Output = T>) -> T {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::harness::antigravity::ANTIGRAVITY;
 
     #[test]
     fn a_command_is_shown_and_kept_like_claudes() {
         let call = json!({"kind": "execute", "title": "rm a", "name": "run_command",
             "rawInput": {"CommandLine": "rm /x/a", "WaitMsBeforeAsync": 5000, "toolSummary": "Delete a"}});
-        let (tool, input) = in_claudes_terms(&call);
+        let (tool, input) = in_claudes_terms(&ANTIGRAVITY, &call);
         assert_eq!(
             (tool.as_str(), &input["command"]),
             ("Bash", &json!("rm /x/a"))
         );
         assert_eq!(claude::question("1", &tool, &input).title, "Delete a?");
-        assert_eq!(doing(&call), "Delete a");
+        assert_eq!(doing(&ANTIGRAVITY, &call), "Delete a");
     }
 
     #[test]
@@ -798,7 +898,7 @@ mod tests {
         let command = |folder: &str| {
             let call = json!({"kind": "execute",
                 "rawInput": {"CommandLine": "rm a.txt", "Cwd": folder}});
-            let (_, input) = in_claudes_terms(&call);
+            let (_, input) = in_claudes_terms(&ANTIGRAVITY, &call);
             input["command"].as_str().unwrap().to_owned()
         };
         assert_eq!(command("/x/y"), "cd /x/y && rm a.txt");
@@ -813,7 +913,7 @@ mod tests {
         std::fs::write(&file, "aa\nbb\naa\n").unwrap();
         let change = |old: Option<&str>| {
             let part = json!({"type": "diff", "path": file, "oldText": old, "newText": "cc"});
-            in_claudes_terms(&json!({"kind": "edit", "content": [part]}))
+            in_claudes_terms(&ANTIGRAVITY, &json!({"kind": "edit", "content": [part]}))
         };
         let (tool, input) = change(Some("aa"));
         assert_eq!(
@@ -833,11 +933,12 @@ mod tests {
     #[test]
     fn what_it_does_not_know_is_shown_in_full() {
         let call = json!({"kind": "other", "title": "Send mail", "rawInput": {"to": "Sam"}});
-        let (tool, input) = in_claudes_terms(&call);
+        let (tool, input) = in_claudes_terms(&ANTIGRAVITY, &call);
         let question = claude::question("1", &tool, &input);
         assert_eq!(question.title, "Use “Send mail”?");
         assert!(question.detail.iter().any(|line| line.text.contains("Sam")));
         let (tool, input) = in_claudes_terms(
+            &ANTIGRAVITY,
             &json!({"kind": "delete", "locations": [{"path": "/x/a"}, {"path": "/x/b"}]}),
         );
         assert_eq!(
@@ -907,5 +1008,154 @@ mod tests {
         );
         assert_eq!(quick_thinking(&options("low")), None);
         assert_eq!(quick_thinking(&Value::Null), None);
+    }
+
+    /// Speaks the protocol and nothing beyond it: it cannot resume a chat, only repeat it, has no modes and no way to
+    /// be given instructions, and its questions give no more than the id of the tool call.
+    const PLAIN_AGENT: &str = r#"#!/usr/bin/env node
+const send = (message) => console.log(JSON.stringify({ jsonrpc: "2.0", ...message }));
+const update = (update) => send({ method: "session/update", params: { sessionId: "s1", update } });
+const say = (text) => update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+let prompt;
+const answers = {
+  initialize: () => ({ protocolVersion: 1, agentCapabilities: { loadSession: true }, authMethods: [] }),
+  "session/new": ({ additionalDirectories, systemPrompt, _meta }) => {
+    if (additionalDirectories?.length || systemPrompt || _meta) process.exit(3);
+    return { sessionId: "s1" };
+  },
+  "session/load": () => (say("An old answer."), {}),
+};
+require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+  const { id, method, params, result } = JSON.parse(line);
+  if (method === "session/prompt") {
+    prompt = id;
+    const words = params.prompt[0].text;
+    say(words.includes("How to work here") ? "Told how. " : "Not told how. ");
+    if (!words.endsWith("remove it")) return send({ id, result: { stopReason: "end_turn" } });
+    const rawInput = { command: "rm a.txt", cwd: "/x" };
+    update({ sessionUpdate: "tool_call", toolCallId: "t1", title: "Remove it", kind: "execute", rawInput });
+    const options = [{ optionId: "y", name: "Yes", kind: "allow_once" }, { optionId: "n", name: "No", kind: "reject_once" }];
+    send({ id: "q", method: "session/request_permission", params: { sessionId: "s1", toolCall: { toolCallId: "t1" }, options } });
+  } else if (id === "q") {
+    say("Picked " + result.outcome.optionId);
+    send({ id: prompt, result: { stopReason: "end_turn" } });
+  } else if (method in answers) send({ id, result: answers[method](params) });
+  else if (id !== undefined) send({ id, error: { code: -32601, message: "no such method" } });
+});
+"#;
+
+    #[test]
+    fn a_harness_with_no_ways_of_its_own_works() {
+        use smithay_client_toolkit::reexports::calloop::channel::channel;
+        use std::os::unix::fs::PermissionsExt;
+        let folder = std::env::temp_dir().join(format!("bendy-harness-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let program = folder.join("plain");
+        std::fs::write(&program, PLAIN_AGENT).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let program: &'static str = program.to_str().unwrap().to_owned().leak();
+        let harness = crate::harness::tests::plain(vec![program].leak());
+        let settings = crate::settings::Settings::default();
+
+        let talk = |earlier_chat, words: &str| {
+            let (events, heard) = channel();
+            let setup = Setup {
+                number: 1,
+                home: &folder,
+                pictures: &folder,
+                settings: &settings,
+                earlier_chat,
+                unattended: false,
+                events,
+            };
+            let mut agent = Acp::start(harness, setup).unwrap();
+            agent.say(words).unwrap();
+            let (mut said, mut asked) = (String::new(), None);
+            loop {
+                let Ok(Event::Ai(1, reply)) = heard.recv() else {
+                    panic!("it ended too soon")
+                };
+                match reply {
+                    Reply::Words(words) => said.push_str(&words),
+                    Reply::Asks(question) => {
+                        agent.allow(&question).unwrap();
+                        asked = Some(question);
+                    }
+                    Reply::Finished { error } => {
+                        assert_eq!(error, None);
+                        return (said, asked);
+                    }
+                    Reply::ChatLost | Reply::Gone(_) => panic!("{reply:?}"),
+                    _ => {}
+                }
+            }
+        };
+        let (said, asked) = talk(None, "Please remove it");
+        let asked = asked.unwrap();
+        assert_eq!(said, "Told how. Picked y");
+        assert_eq!(asked.tool, "Bash");
+        assert_eq!(asked.input["command"], "cd /x && rm a.txt");
+        let (said, _) = talk(Some("s1"), "And now?");
+        assert_eq!(said, "Not told how. ", "what it repeats is not an answer");
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// `HARNESS=Antigravity cargo test --release try_a_harness -- --ignored --nocapture` talks to the real program.
+    /// It should ask before the command, say no more than a few words, and still know the number in the same chat.
+    #[test]
+    #[ignore]
+    fn try_a_harness() {
+        use smithay_client_toolkit::reexports::calloop::channel::channel;
+        let name = std::env::var("HARNESS").unwrap_or_else(|_| "Antigravity".into());
+        let Some(Ai::Other(harness)) = Ai::from_name(&name) else {
+            panic!("no harness is called {name}")
+        };
+        let folder = std::env::temp_dir().join(format!("bendy-try-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let settings = crate::settings::Settings::default();
+        let mut chat: Option<String> = None;
+        for words in [
+            "Remember the number 4711. Then run exactly this command: touch tried.txt",
+            "Which number was it? Answer with the number only.",
+        ] {
+            let (events, heard) = channel();
+            let setup = Setup {
+                number: 1,
+                home: &folder,
+                pictures: &folder.join("pictures"),
+                settings: &settings,
+                earlier_chat: chat.as_deref().map(|chat| Ai::of_chat(chat).1),
+                unattended: false,
+                events,
+            };
+            let mut agent = Acp::start(harness, setup).unwrap();
+            agent.say(words).unwrap();
+            println!("> {words}");
+            let mut began = None;
+            while let Ok(Event::Ai(_, reply)) = heard.recv() {
+                println!("  {reply:?}");
+                match reply {
+                    Reply::Started { chat } => began = Some(chat),
+                    Reply::Asks(question) => agent.refuse(&question, None).unwrap(),
+                    Reply::Finished { .. } | Reply::Gone(_) | Reply::ChatLost => break,
+                    _ => {}
+                }
+            }
+            chat = began;
+        }
+        assert!(!folder.join("tried.txt").exists(), "it did not ask first");
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn instructions_go_the_usual_way_if_there_is_one() {
+        let usual = Told::new(&ANTIGRAVITY, true, "Be kind".into());
+        assert!(usual.system_prompt.is_some() && usual.extra.is_none());
+        let own = Told::new(&ANTIGRAVITY, false, "Be kind".into());
+        assert_eq!(
+            json!(own.extra),
+            json!({"antigravity": {"systemPrompt": {"append": "Be kind"}}})
+        );
+        assert!(own.system_prompt.is_none() && own.in_first_message.is_none());
     }
 }

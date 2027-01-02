@@ -2694,7 +2694,7 @@ mod tests {
                 hearing: Hearing::Ready,
             };
             for page in Page::ALL {
-                card.content = screen(page, &Ai::ALL, true).content(&now, "");
+                card.content = screen(page, &Ai::all(), true).content(&now, "");
                 heights.push(card.lay_out(1.0));
                 if page != Page::General {
                     let place = |setter: &Setter| {
@@ -2704,7 +2704,7 @@ mod tests {
                     places.extend(card.setters.iter().map(place));
                 }
             }
-            let mut naming = screen(Page::General, &Ai::ALL, true);
+            let mut naming = screen(Page::General, &Ai::all(), true);
             naming.set(0, 0);
             card.content = naming.content(&now, "Luna");
             heights.push(card.lay_out(1.0));
@@ -2741,7 +2741,7 @@ mod tests {
         let mut sheet = Pixmap::new(wide * 2 + 120, 2700).unwrap();
         sheet.fill(tiny_skia::Color::from_rgba8(135, 145, 166, 255));
         let looks: [(&'static Colors, &[Ai], bool); 2] =
-            [(&DARK, &Ai::ALL, true), (&LIGHT, &[Ai::Claude], false)];
+            [(&DARK, &Ai::all(), true), (&LIGHT, &[Ai::Claude], false)];
         for (at, (colors, installed, backs_up)) in looks.into_iter().enumerate() {
             let mut y = 40;
             for page in Page::ALL {
@@ -2758,9 +2758,9 @@ mod tests {
                     .draw_pixmap(x, y, one.as_ref(), &paint, straight, None);
                 y += one.height() as i32 + 40;
                 if page == Page::General {
-                    let is_antigravity = |setter: &&Setter| setter.press == Press::Set(2, 1);
-                    let antigravity = card.setters.iter().find(is_antigravity).unwrap().area;
-                    card.mouse_moved(Some(middle(antigravity)));
+                    let is_other = |setter: &&Setter| setter.press == Press::Set(2, 1);
+                    let other = card.setters.iter().find(is_other).unwrap().area;
+                    card.mouse_moved(Some(middle(other)));
                     let pressed = (at == 0).then_some(Press::Set(2, 1));
                     assert_eq!(
                         card.mouse_down(),

@@ -197,7 +197,8 @@ Undo, dropped files and looking at the screen work the same. What differs with A
 - What you say in the built-in terminal is remembered, but not shown in the box or found when searching old chats.
 - It also loads your own Antigravity settings, tools and rules. Anything you always allow there will not ask here.
 
-It is reached through the [Agent Client Protocol](https://agentclientprotocol.com), which many AIs share, so more can follow.
+It is reached through the [Agent Client Protocol](https://agentclientprotocol.com), which many AIs share. To add another one that
+speaks it, describe it in a small file next to `src/harness/antigravity.rs` and list it in `src/harness.rs`.
 
 ## Where things are kept
 

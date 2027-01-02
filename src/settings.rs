@@ -161,7 +161,7 @@ mod tests {
         let choices = Mode::ALL
             .into_iter()
             .cycle()
-            .zip(Ai::ALL.into_iter().cycle());
+            .zip(Ai::all().into_iter().cycle());
         let looks = Theme::ALL.into_iter().cycle();
         let voices = Voice::ALL.into_iter().zip(Aloud::ALL.into_iter().cycle());
         for (((mode, ai), theme), (voice, aloud)) in choices.zip(looks).zip(voices) {
