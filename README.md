@@ -22,7 +22,6 @@ These are needed only for some things:
 | Program | Needed for |
 |---|---|
 | [voxtype](https://github.com/peteonrails/voxtype) and `pw-record` (PipeWire) | talking to it |
-| `espeak-ng` | listening for its name, reading answers aloud |
 | `pw-play` (PipeWire) | reading answers aloud |
 | `pipewire` with its echo filter | talking back and forth, so that it does not hear itself |
 | `wtype` | typing in other apps |
@@ -31,7 +30,7 @@ These are needed only for some things:
 
 On Arch, all but voxtype:
 
-    sudo pacman -S --needed zsh rustup espeak-ng pipewire-audio wtype playerctl wireplumber
+    sudo pacman -S --needed zsh rustup pipewire-audio wtype playerctl wireplumber
 
 ## Install
 
@@ -91,6 +90,8 @@ Unless you chose "Only show", the settings offer nine voices, and a click on one
 [Piper](https://github.com/rhasspy/piper), made from [recordings](https://datashare.ed.ac.uk/handle/10283/3270) by the
 University of Edinburgh ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). The other eight are from
 [Kitten TTS](https://github.com/KittenML/KittenTTS) ([Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0)).
+How English words sound comes from [eSpeak NG](https://github.com/espeak-ng/espeak-ng)
+([GPL 3](https://www.gnu.org/licenses/gpl-3.0.html)), whose data is part of the built program.
 
 You choose its name at the first start. Some names are heard much better than others, and long ones are not always
 better. The same 32 computer-made American voices called each of these names:

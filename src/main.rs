@@ -28,6 +28,7 @@ mod remote;
 mod robot;
 mod settings;
 mod settings_screen;
+mod sounds;
 mod speech;
 mod terminal;
 mod text;

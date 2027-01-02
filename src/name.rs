@@ -1,5 +1,4 @@
 //! The assistant's name: what it may be, how it sounds, and whether somebody is calling it.
-use std::process::{Command, Stdio};
 
 pub const USUAL: &str = "Assistant";
 const LONGEST: usize = 30;
@@ -151,14 +150,8 @@ fn learned_sounds<'a>(word: &str, dictionary: &'a str) -> Option<&'a str> {
 }
 
 fn guessed_sounds(spoken: &str) -> Result<String, String> {
-    let mut command = Command::new("espeak-ng");
-    command
-        .args(["-q", "--ipa", "-v", "en-us", "--", spoken.trim()])
-        .stdin(Stdio::null());
-    let told = command
-        .output()
-        .map_err(|_| "I need the program espeak-ng to know how my name sounds.".to_owned())?;
-    Ok(known_sounds(&String::from_utf8_lossy(&told.stdout)).join(" "))
+    let written = crate::sounds::of(spoken.trim(), "en-us")?;
+    Ok(known_sounds(&written).join(" "))
 }
 
 fn known_sounds(written: &str) -> Vec<String> {

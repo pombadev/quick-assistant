@@ -421,14 +421,8 @@ fn for_player(samples: &[f32]) -> Vec<i16> {
         .collect()
 }
 
-/// espeak-ng only writes down how the words sound. It says nothing itself.
 fn sounds_of(words: &str, accent: &str) -> Result<String, String> {
-    let told = Command::new("espeak-ng")
-        .args(["-q", "--ipa", "-v", accent, "--", words])
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|error| format!("espeak-ng does not start: {error}"))?;
-    let written = String::from_utf8_lossy(&told.stdout);
+    let written = crate::sounds::of(words, accent)?;
     let (mut sounds, mut is_language) = (String::new(), false);
     for sign in written.trim().chars() {
         match sign {
