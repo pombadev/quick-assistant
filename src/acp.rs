@@ -1,8 +1,7 @@
 //! Talks to an AI through the Agent Client Protocol, which many of them share.
-use crate::ai::{Ai, Reply, RunningAi, said_instead};
+use crate::ai::{Ai, Reply, RunningAi, Setup, said_instead};
 use crate::asking::{Ask, Question};
 use crate::claude::{self, INSTRUCTIONS};
-use crate::settings::Settings;
 use crate::{Event, notes};
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::ConnectionTo;
@@ -21,7 +20,7 @@ use serde_json::{Value, json};
 use smithay_client_toolkit::reexports::calloop::channel::Sender;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::future::{Future, poll_fn};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::pin::pin;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll, Wake, Waker};
@@ -45,6 +44,7 @@ pub struct Acp {
 struct Line {
     ai: Ai,
     number: u64,
+    unattended: bool,
     events: Sender<Event>,
     state: Arc<Mutex<State>>,
 }
@@ -87,15 +87,16 @@ struct Start {
 }
 
 impl Acp {
-    pub fn start(
-        ai: Ai,
-        number: u64,
-        home: &Path,
-        pictures: &Path,
-        settings: &Settings,
-        earlier: Option<&str>,
-        events: Sender<Event>,
-    ) -> std::io::Result<Self> {
+    pub fn start(ai: Ai, setup: Setup) -> std::io::Result<Self> {
+        let Setup {
+            number,
+            home,
+            pictures,
+            settings,
+            earlier_chat,
+            unattended,
+            events,
+        } = setup;
         // It changes files in the folder for temporary files without asking, so it must not be the usual one.
         let temporary = pictures.join("temporary");
         std::fs::create_dir_all(home)?;
@@ -115,11 +116,12 @@ impl Acp {
                 settings.for_ai(),
                 notes::for_ai()
             ),
-            earlier: earlier.map(str::to_owned),
+            earlier: earlier_chat.map(str::to_owned),
         };
         let line = Line {
             ai,
             number,
+            unattended,
             events,
             state: Arc::default(),
         };
@@ -443,7 +445,7 @@ impl Line {
         if tool == "Bash"
             && input["command"]
                 .as_str()
-                .is_some_and(claude::never_asks_for)
+                .is_some_and(|command| claude::never_asks_for(command, self.unattended))
         {
             return open.allow();
         }

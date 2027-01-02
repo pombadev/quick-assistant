@@ -44,7 +44,7 @@ impl Mode {
             }
             Self::AlwaysNo => "Turns down everything that needs your permission",
             Self::Away => {
-                "No pop-ups. Skips what needs your permission and lists it for when you are back"
+                "No pop-ups, except reminders. Skips what needs your permission and lists it for when you are back"
             }
         }
     }

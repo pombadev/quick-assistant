@@ -2,7 +2,9 @@
 use crate::ai::{Reply, RunningAi};
 use crate::asking::{Asking, Question};
 use crate::attach::{Attached, may_read};
+use crate::claude::only_reads_a_page;
 use crate::mode::{Decision, Mode};
+use crate::plans::{Due, Kind};
 use crate::undo::{self, Copying, Kept, Undo};
 use crate::{Event, chat_folder, chats};
 use smithay_client_toolkit::reexports::calloop::channel::Sender;
@@ -51,6 +53,15 @@ pub enum Told {
     ChatLost,
 }
 
+/// This did not come from the box: its time had come.
+pub struct Planned {
+    /// Its number in the list of plans.
+    pub plan: u64,
+    pub is_reminder: bool,
+    reads_chrome: bool,
+    pub since: Instant,
+}
+
 pub struct Job {
     pub number: u64,
     pub ai: Option<Box<dyn RunningAi>>,
@@ -87,6 +98,22 @@ pub struct Job {
     pub was_undone: Option<&'static str>,
     /// Finished while the box was closed.
     pub unseen: bool,
+    /// Kept until the user has seen it, however long that takes.
+    pub waits_for_user: bool,
+    pub planned: Option<Planned>,
+    /// What the AI must know before the next message, because it happened without it.
+    pub background: Option<String>,
+}
+
+impl Planned {
+    fn new(due: &Due) -> Self {
+        Self {
+            plan: due.number,
+            is_reminder: due.kind == Kind::Reminder,
+            reads_chrome: matches!(&due.kind, Kind::Job(access) if access.chrome),
+            since: Instant::now(),
+        }
+    }
 }
 
 impl Job {
@@ -118,7 +145,51 @@ impl Job {
             is_undoing: false,
             was_undone: None,
             unseen: false,
+            waits_for_user: false,
+            planned: None,
+            background: None,
         }
+    }
+
+    /// Nothing runs for a reminder until the user answers it.
+    pub fn reminder(number: u64, due: &Due) -> Self {
+        let answer = if due.was_missed {
+            format!("This was for {}.", due.time)
+        } else {
+            format!("Set for {}.", due.time)
+        };
+        Self {
+            planned: Some(Planned::new(due)),
+            background: Some(format!(
+                "You just reminded the user of this, set for {}: {}",
+                due.time, due.words
+            )),
+            asked: due.words.clone(),
+            answer,
+            end: Some(End::Answered(Instant::now())),
+            unseen: true,
+            waits_for_user: true,
+            ..Self::new(number)
+        }
+    }
+
+    /// Starts by itself. It may look at what the user allowed when setting it up, and nothing else.
+    pub fn planned(number: u64, due: &Due) -> Self {
+        let files = match &due.kind {
+            Kind::Job(access) => access.files.as_slice(),
+            Kind::Reminder => &[],
+        };
+        let given = files.iter().filter_map(|file| file.canonicalize().ok());
+        Self {
+            planned: Some(Planned::new(due)),
+            asked: due.words.clone(),
+            given: given.collect(),
+            ..Self::new(number)
+        }
+    }
+
+    pub fn is_reminder(&self) -> bool {
+        self.planned.as_ref().is_some_and(|plan| plan.is_reminder)
     }
 
     pub fn is_busy(&self) -> bool {
@@ -265,11 +336,19 @@ impl Job {
 
     /// An earlier yes, or dropping the file here, already answered this.
     fn is_settled(&self, question: &Question) -> bool {
-        question.yes_covers_request && self.rest_is_approved || may_read(question, &self.given)
+        let may_read_pages = self.planned.as_ref().is_some_and(|plan| plan.reads_chrome);
+        question.yes_covers_request && self.rest_is_approved
+            || may_read(question, &self.given)
+            || may_read_pages && only_reads_a_page(question)
     }
 
     /// Settles waiting questions that need nobody, until one does.
     pub fn next_question(&mut self, rules: &Rules) -> Told {
+        // Nobody asked for it just now, so not even "Always yes" counts.
+        let mode = match self.planned {
+            Some(_) => Mode::Away,
+            None => rules.mode,
+        };
         while matches!(self.phase, Phase::Working | Phase::Idle) {
             let Some(question) = self.waiting.pop_front() else {
                 break;
@@ -277,7 +356,7 @@ impl Job {
             let decision = if self.is_settled(&question) {
                 Decision::Allow
             } else {
-                rules.mode.decide(&question)
+                mode.decide(&question)
             };
             match decision {
                 Decision::Allow => self.allow(question, rules),
@@ -351,6 +430,12 @@ impl Job {
         }
     }
 
+    pub fn give_up(&mut self, why: String) {
+        self.ai = None;
+        self.turns = 0;
+        self.finish(Some(why));
+    }
+
     fn finish(&mut self, error: Option<String>) {
         self.waiting.clear();
         self.give_up_copying();
@@ -374,7 +459,9 @@ impl Job {
             self.answer = "Done.".into();
         }
         if let Some(chat) = &self.chat {
-            chats::keep_open(&chat_folder(), chat);
+            if self.planned.is_none() {
+                chats::keep_open(&chat_folder(), chat);
+            }
             if self.problem.is_none() {
                 chats::record(&chat_folder(), chat, &self.asked, &self.answer);
             }
@@ -386,6 +473,7 @@ impl Job {
 mod tests {
     use super::*;
     use crate::asking::Ask;
+    use serde_json::json;
     use smithay_client_toolkit::reexports::calloop::channel::channel;
 
     fn working() -> Job {
@@ -583,5 +671,52 @@ mod tests {
             Told::Finished
         );
         assert!(job.is_idle() && !job.is_busy() && job.answer == "42");
+    }
+
+    #[test]
+    fn a_planned_job_keeps_to_what_was_settled_even_with_always_yes() {
+        let folder = std::env::temp_dir().canonicalize().unwrap();
+        let to_do = folder.join(format!("quick-assistant-to-do-{}", std::process::id()));
+        std::fs::write(&to_do, "- rest").unwrap();
+        let due = Due {
+            number: 1,
+            kind: Kind::Job(crate::plans::Access {
+                chrome: true,
+                files: vec![to_do.clone()],
+            }),
+            words: "My day".into(),
+            time: "today at 08:00".into(),
+            repeat: None,
+            was_missed: false,
+        };
+        let always_yes = Rules {
+            mode: Mode::AlwaysYes,
+            ..asking_me()
+        };
+        let heard = Rc::default();
+        let mut job = Job::planned(1, &due);
+        job.ai = Some(Box::new(Listener(Rc::clone(&heard))));
+        job.turns = 1;
+        job.start_working("Thinking");
+        let chrome = |tool: &str| format!("mcp__claude-in-chrome__{tool}");
+        for (tool, input) in [
+            (chrome("navigate"), json!({"url": "https://example.com"})),
+            (chrome("computer"), json!({"action": "left_click"})),
+            ("Read".into(), json!({"file_path": to_do})),
+            ("Read".into(), json!({"file_path": "/etc/hostname"})),
+            ("Bash".into(), json!({"command": "rm x"})),
+            ("Write".into(), json!({"file_path": to_do, "content": ""})),
+        ] {
+            let question = crate::claude::question(&tool, &tool, &input);
+            assert_eq!(job.hear(Reply::Asks(question), &always_yes), Told::Nothing);
+        }
+        std::fs::remove_file(&to_do).unwrap();
+        let heard = heard.borrow();
+        let allowed: Vec<bool> = heard.iter().map(|what| *what == "yes").collect();
+        assert_eq!(
+            allowed,
+            [true, false, true, false, false, false],
+            "{heard:?}"
+        );
     }
 }

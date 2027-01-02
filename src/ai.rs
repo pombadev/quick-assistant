@@ -1,5 +1,9 @@
 //! The AIs that can answer, and what the box needs from each of them.
+use crate::Event;
 use crate::asking::Question;
+use crate::settings::Settings;
+use smithay_client_toolkit::reexports::calloop::channel::Sender;
+use std::path::Path;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Ai {
@@ -88,6 +92,19 @@ pub enum Reply {
     /// The chat to carry on with no longer exists.
     ChatLost,
     Gone(String),
+}
+
+/// What an AI program is started with.
+pub struct Setup<'a> {
+    /// Its replies come with this number.
+    pub number: u64,
+    pub home: &'a Path,
+    pub pictures: &'a Path,
+    pub settings: &'a Settings,
+    pub earlier_chat: Option<&'a str>,
+    /// Nobody asked for this just now, so it leaves the screen alone.
+    pub unattended: bool,
+    pub events: Sender<Event>,
 }
 
 /// A running AI with one chat. Its replies come as `Event::Ai`.

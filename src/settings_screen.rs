@@ -224,7 +224,7 @@ impl SettingsScreen {
             }
             Line::Speaks => Setting::Switch {
                 label: "Read answers aloud".into(),
-                about: "Only when you asked by voice".into(),
+                about: "When you asked by voice. Reminders too".into(),
                 on: now.settings.speaks,
             },
             Line::BacksUp => Setting::Switch {

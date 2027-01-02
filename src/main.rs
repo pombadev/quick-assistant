@@ -21,6 +21,7 @@ mod name;
 mod notes;
 mod panel;
 mod place;
+mod plans;
 mod pty;
 mod remote;
 mod robot;
@@ -36,7 +37,7 @@ mod wayland;
 mod welcome;
 
 use acp::Acp;
-use ai::{Ai, Reply, RunningAi};
+use ai::{Ai, Reply, RunningAi, Setup};
 use asking::{Asking, Meaning, Outcome, Question, TOO_SOON_TO_CLICK, TypedNumber};
 use attach::Attached;
 use card::{Button, Card, Content, Mark, Opt, Press, Row, Sign};
@@ -45,11 +46,13 @@ use claude::Claude;
 use drop::Drops;
 use ears::{Called, Ears, Until};
 use flight::{Flight, Route, Way};
+use jiff::{Timestamp, ZonedDateTime};
 use job::{End, Job, Phase, Rules, Told};
 use mode::{Decision, Mode};
 use mouse::MouseWatch;
 use panel::{Panel, Screen, Spot, Touch};
 use place::{Moved, ScreenArea};
+use plans::{Due, Kind, Plans};
 use remote::Order;
 use robot::{Bubble, Mood, Robot};
 use settings::Settings;
@@ -99,6 +102,10 @@ const ALWAYS_LISTENS: &str = "always-listening";
 const MOST_AT_ONCE: usize = 4;
 const MOST_LISTED: usize = 5;
 const MOST_DROPPED: usize = 20;
+/// A job that nobody is watching ends after this.
+const LONGEST_PLANNED: Duration = Duration::from_secs(15 * 60);
+/// At login the network needs a moment, and a job that was missed would start before it is there.
+const SETTLING_IN: Duration = Duration::from_secs(30);
 /// How long he cheers about an answer.
 const HAPPY_FOR: Duration = Duration::from_secs(4);
 
@@ -115,6 +122,13 @@ quick-assistant wake [on|off] show or set listening for its name all the time
 quick-assistant chats [WORDS] search what was said in earlier chats
 quick-assistant remember NOTE add a note about you, read at the start of every chat
 quick-assistant forget WORDS  remove the note with these words
+quick-assistant remind WHEN WORDS
+                              show a reminder. WHEN is: in 20 minutes, 17:00, tomorrow 09:00, every weekday 08:00 ...
+quick-assistant plan [--chrome] [--file PATH] WHEN WORDS
+                              do something by itself at that time. It may only look things up, and read
+                              pages in your Chrome or the named files if you say so here
+quick-assistant plans         list the reminders and planned jobs
+quick-assistant cancel WHICH  take one off the list, by its number or words
 quick-assistant look          save a picture of the screen it is on
 quick-assistant point X Y     point at a spot in that picture";
 
@@ -241,6 +255,8 @@ pub struct App {
     /// The others: still running, or done and not looked at yet.
     parked: Vec<Job>,
     jobs_started: u64,
+    plans: Plans,
+    started: Instant,
     ais_started: u64,
     /// The box shows only what got done while it was closed.
     notice: bool,
@@ -372,6 +388,8 @@ fn run() -> Result<(), String> {
         mode: settings.mode,
         settings,
         is_set_up,
+        plans: Plans::load(&chat_folder()),
+        started: now,
         welcome: None,
         settings_screen: None,
         undoing: None,
@@ -478,6 +496,10 @@ impl App {
                 .as_ref()
                 .filter(|terminal| terminal.has_words_to_pass_on())
                 .map(|_| Duration::from_millis(50)),
+            // A little later than due, or it would wake just before.
+            self.plans
+                .next_in(Timestamp::now())
+                .map(|next| next + Duration::from_millis(5)),
         ];
         waiting
             .into_iter()
@@ -487,6 +509,8 @@ impl App {
     }
 
     fn tick(&mut self) {
+        self.do_what_is_due();
+        self.end_what_takes_too_long();
         self.ask_waiting_questions();
         self.check_terminal();
         self.take_picture_when_hidden();
@@ -504,7 +528,11 @@ impl App {
             self.forget_chat();
         }
         if self.mode != Mode::Away {
-            let is_old = |job: &Job| !job.is_busy() && job.last_used.elapsed() > CHAT_KEPT_FOR;
+            let is_notice = self.notice;
+            let is_old = |job: &Job| {
+                let is_needed = job.unseen && (is_notice || job.waits_for_user);
+                !job.is_busy() && !is_needed && job.last_used.elapsed() > CHAT_KEPT_FOR
+            };
             while let Some(at) = self.parked.iter().position(is_old) {
                 self.parked.remove(at).delete_backup();
             }
@@ -648,6 +676,15 @@ impl App {
                 };
                 let _ = reply.send(done.err().unwrap_or(state));
             }
+            Order::Remind(text) => self.plan(Kind::Reminder, &text, &reply),
+            Order::Plan(access, text) => self.plan(Kind::Job(access), &text, &reply),
+            Order::Plans => {
+                let _ = reply.send(self.plans.list(&ZonedDateTime::now()));
+            }
+            Order::Cancel(which) => {
+                let done = self.plans.cancel(&which, &ZonedDateTime::now());
+                let _ = reply.send(done.unwrap_or_else(|problem| problem));
+            }
             Order::Point(..) if self.mode == Mode::Away => {
                 let _ = reply.send("The user is away, so there is nobody to show this to.".into());
             }
@@ -695,7 +732,9 @@ impl App {
         self.robot.up = true;
         let was_folded = std::mem::take(&mut self.folded);
         self.folds_again = !with_keyboard && (self.folds_again || was_folded);
-        self.wake_ai();
+        if !self.notice {
+            self.wake_ai();
+        }
         self.fill_card();
         if self.card_panel.is_none() || (with_keyboard && !self.card.has_keyboard) {
             self.open_card(with_keyboard, output);
@@ -938,8 +977,12 @@ impl App {
 
     /// The user is done with what the box showed, so its copies for undo go. What is done but not seen keeps them.
     pub fn close(&mut self) {
+        if self.notice {
+            self.news_was_seen();
+        }
         if self.is_in_use() && self.welcome.is_none() && self.settings_screen.is_none() {
             self.job.unseen = false;
+            self.forget_reminders(usize::MAX);
         }
         for job in self.every_job() {
             if !job.is_busy() && !job.unseen {
@@ -1251,27 +1294,38 @@ impl App {
         if self.job.ai.is_none() && self.terminal.is_none() {
             let chat = self.job.chat.clone();
             let (ai, earlier) = Ai::to_carry_on(chat.as_deref(), self.settings.ai);
-            self.job.ai = self.new_ai(ai, earlier);
+            self.job.ai = self.new_ai_or_problem(ai, earlier);
         }
     }
 
-    fn new_ai(&mut self, ai: Ai, earlier: Option<&str>) -> Option<Box<dyn RunningAi>> {
+    fn new_ai_or_problem(&mut self, ai: Ai, earlier: Option<&str>) -> Option<Box<dyn RunningAi>> {
+        let started = self.new_ai(ai, earlier, false);
+        started
+            .map_err(|problem| self.job.problem = Some(problem))
+            .ok()
+    }
+
+    fn new_ai(
+        &mut self,
+        ai: Ai,
+        earlier_chat: Option<&str>,
+        unattended: bool,
+    ) -> Result<Box<dyn RunningAi>, String> {
         self.ais_started += 1;
-        let (number, events) = (self.ais_started, self.events.clone());
-        let (home, pictures, settings) = (chat_folder(), remote::folder(), &self.settings);
+        let setup = Setup {
+            number: self.ais_started,
+            home: &chat_folder(),
+            pictures: &remote::folder(),
+            settings: &self.settings,
+            earlier_chat,
+            unattended,
+            events: self.events.clone(),
+        };
         let started: std::io::Result<Box<dyn RunningAi>> = match ai {
-            Ai::Claude => Claude::start(number, &home, &pictures, settings, earlier, events)
-                .map(|ai| Box::new(ai) as _),
-            _ => Acp::start(ai, number, &home, &pictures, settings, earlier, events)
-                .map(|ai| Box::new(ai) as _),
+            Ai::Claude => Claude::start(setup).map(|ai| Box::new(ai) as _),
+            _ => Acp::start(ai, setup).map(|ai| Box::new(ai) as _),
         };
-        let failed = |error| {
-            self.job.problem = Some(format!(
-                "I could not start the {} program: {error}",
-                ai.program()
-            ))
-        };
-        started.map_err(failed).ok()
+        started.map_err(|error| format!("I could not start the {} program: {error}", ai.program()))
     }
 
     // ---- several jobs at once
@@ -1442,7 +1496,10 @@ impl App {
         }
         self.parked.push(job);
         if self.parked.len() > MOST_LISTED
-            && let Some(at) = self.parked.iter().position(|job| !job.is_busy())
+            && let Some(at) = self
+                .parked
+                .iter()
+                .position(|job| !job.is_busy() && !job.unseen)
         {
             self.parked.remove(at).delete_backup();
         }
@@ -1458,7 +1515,10 @@ impl App {
             return;
         }
         let mut job = self.parked.remove(at);
-        job.unseen = false;
+        (job.unseen, job.waits_for_user, job.last_used) = (false, false, Instant::now());
+        if let Some(plan) = job.planned.as_ref().filter(|plan| plan.is_reminder) {
+            self.plans.was_seen(plan.plan);
+        }
         if let Phase::Asking(asking) = &mut job.phase {
             asking.is_shown_now();
         }
@@ -1516,6 +1576,123 @@ impl App {
         self.notice = false;
         self.job.unseen &= number != self.job.number;
         self.bring(number);
+    }
+
+    // ---- reminders, and jobs at a set time
+
+    fn plan(&mut self, kind: Kind, text: &str, reply: &mpsc::Sender<String>) {
+        let done = self.plans.add(kind, text, &ZonedDateTime::now());
+        let _ = reply.send(done.unwrap_or_else(|problem| problem));
+    }
+
+    fn do_what_is_due(&mut self) {
+        if !self.plans.has_due(Timestamp::now()) {
+            return;
+        }
+        let now = ZonedDateTime::now();
+        let mut reminders = vec![];
+        loop {
+            let running = self.every_job().filter(|job| job.is_busy()).count();
+            let jobs_may_start = running < MOST_AT_ONCE && self.started.elapsed() > SETTLING_IN;
+            let Some(due) = self.plans.take_due(&now, jobs_may_start) else {
+                break;
+            };
+            self.jobs_started += 1;
+            // What came last time and was never looked at is old news.
+            self.parked.retain(|job| {
+                let is_same = job.planned.as_ref().map(|plan| plan.plan) == Some(due.number);
+                !is_same || job.is_busy() || !job.unseen
+            });
+            if due.kind == Kind::Reminder {
+                self.park(Job::reminder(self.jobs_started, &due));
+                reminders.push(format!("Reminder: {}", due.words));
+            } else {
+                self.start_planned(&due, &now);
+            }
+        }
+        if reminders.is_empty() {
+            return;
+        }
+        self.card_changed = true;
+        // The user set these themselves, so they come up even while away.
+        if !self.is_in_use() {
+            self.show_news();
+        }
+        self.speak(&reminders.join("\n"));
+    }
+
+    /// Runs beside whatever is in the box.
+    fn start_planned(&mut self, due: &Due, now: &ZonedDateTime) {
+        let mut job = Job::planned(self.jobs_started, due);
+        let needs_chrome = matches!(&due.kind, Kind::Job(access) if access.chrome);
+        let ai = if needs_chrome {
+            Ai::Claude
+        } else {
+            self.settings.ai
+        };
+        let message = format!(
+            "[The user set this up earlier, for {}. It is now {}. Nobody is there to answer questions. \
+            Do it and give the result, without saying how you were started.]\n\n{}",
+            due.repeat.as_ref().unwrap_or(&due.time),
+            now.strftime("%A %Y-%m-%d %H:%M"),
+            due.words
+        );
+        let number = job.number;
+        match self.new_ai(ai, None, true) {
+            Ok(ai) => {
+                job.ai = Some(ai);
+                job.turns = 1;
+                job.start_working("Thinking");
+                job.tell_ai(|ai| ai.say(&message));
+                job.sent = message;
+                self.park(job);
+            }
+            Err(problem) => {
+                job.give_up(problem);
+                self.park(job);
+                self.finished(number);
+            }
+        }
+        self.card_changed = true;
+    }
+
+    fn end_what_takes_too_long(&mut self) {
+        let takes_too_long = |job: &&mut Job| {
+            let planned = job.planned.as_ref().filter(|_| job.is_busy());
+            planned.is_some_and(|plan| plan.since.elapsed() > LONGEST_PLANNED)
+        };
+        let Some(job) = self.every_job().find(takes_too_long) else {
+            return;
+        };
+        let minutes = LONGEST_PLANNED.as_secs() / 60;
+        job.give_up(format!(
+            "This was not done after {minutes} minutes, so I stopped it."
+        ));
+        let number = job.number;
+        self.finished(number);
+    }
+
+    /// The user closed the note about what is done.
+    fn news_was_seen(&mut self) {
+        for job in self.every_job() {
+            job.waits_for_user &= job.is_reminder();
+        }
+        self.forget_reminders(MOST_LISTED);
+    }
+
+    /// The latest ones, because a note does not show more.
+    fn forget_reminders(&mut self, most: usize) {
+        let shown = self.finished_unseen().into_iter().take(most);
+        let seen: Vec<(u64, u64)> = shown
+            .filter_map(|job| {
+                let plan = job.planned.as_ref().filter(|plan| plan.is_reminder)?;
+                Some((job.number, plan.plan))
+            })
+            .collect();
+        for (number, plan) in seen {
+            self.parked.retain(|job| job.number != number);
+            self.plans.was_seen(plan);
+        }
     }
 
     // ---- things that go along with a question
@@ -1723,13 +1900,11 @@ impl App {
         self.job.asked_aloud = false;
         self.job.rest_is_approved = false;
         self.start_working("Thinking");
-        let undone = self
-            .job
-            .was_undone
-            .take()
-            .map(|what| format!("[{what}]\n\n"))
-            .unwrap_or_default();
-        let message = format!("{undone}{}", attach::message(words, &attached));
+        self.job.planned = None;
+        let undone = self.job.was_undone.take().map(str::to_owned);
+        let happened = [undone, self.job.background.take()].into_iter().flatten();
+        let happened: String = happened.map(|what| format!("[{what}]\n\n")).collect();
+        let message = format!("{happened}{}", attach::message(words, &attached));
         self.job.tell_ai(|ai| ai.say(&message));
         self.job.sent = message;
     }
@@ -1740,7 +1915,7 @@ impl App {
             .every_job()
             .find(|job| job.number == number)
             .and_then(|job| job.chat.clone());
-        let connection = self.new_ai(
+        let connection = self.new_ai_or_problem(
             lost.map_or(self.settings.ai, |chat| Ai::of_chat(&chat).0),
             None,
         );
@@ -2007,25 +2182,32 @@ impl App {
             job.ai = None;
         }
         let spoken = job.spoken_answer().map(str::to_owned);
-        job.unseen = !is_in_use || is_behind_settings;
+        // The user may not notice something that started by itself, even with the box open.
+        job.waits_for_user = job.planned.is_some() && !is_in_box;
+        job.unseen = !is_in_use || is_behind_settings || job.waits_for_user;
         if !is_in_use && self.terminal.is_none() && self.mode != Mode::Away {
-            self.shown_since = Instant::now();
-            self.notice = true;
-            self.show(false);
+            self.show_news();
         }
-        if let Some(answer) = spoken {
-            self.read_aloud(&answer);
+        if let Some(answer) = spoken.filter(|_| self.mode != Mode::Away) {
+            self.speak(&answer);
         }
     }
 
+    /// Brings up the box with a note. Next to the terminal the box itself comes up, which lists the same things.
+    fn show_news(&mut self) {
+        self.shown_since = Instant::now();
+        self.notice = self.terminal.is_none();
+        self.show(false);
+    }
+
     /// Not while the user talks: the microphone would hear him.
-    fn read_aloud(&mut self, answer: &str) {
+    fn speak(&mut self, words: &str) {
         let user_talks = matches!(
             self.job.phase,
             Phase::Listening | Phase::Hearing | Phase::HearingReply(_)
         );
-        if self.settings.speaks && !user_talks && self.mode != Mode::Away {
-            self.speech = Speech::say(answer);
+        if self.settings.speaks && !user_talks {
+            self.speech = Speech::say(words);
         }
     }
 
@@ -2415,7 +2597,10 @@ impl App {
 
     pub fn pressed(&mut self, press: Press) {
         match press {
-            Press::Close if self.notice => self.put_away(),
+            Press::Close if self.notice => {
+                self.news_was_seen();
+                self.put_away();
+            }
             Press::Close => self.close(),
             Press::Fold => self.fold(),
             Press::Next if self.has_settings_open() => self.go_on_in_settings(),
@@ -2905,6 +3090,8 @@ impl App {
     fn notice_content(&self) -> Content {
         let jobs = self.finished_unseen();
         let went_well = jobs.iter().all(|job| job.problem.is_none());
+        let reminders = jobs.iter().filter(|job| job.is_reminder()).count();
+        let more = jobs.len().saturating_sub(MOST_LISTED);
         let option = |job: &&Job| Opt {
             label: card::shorten(&job.asked, 90),
             about: card::shorten(
@@ -2915,13 +3102,20 @@ impl App {
             lit: false,
         };
         Content {
-            headline: if went_well {
-                "Done"
-            } else {
-                "Finished, but not all went well"
+            headline: match reminders {
+                _ if !went_well => "Finished, but not all went well",
+                0 => "Done",
+                1 if jobs.len() == 1 => "Reminder",
+                all if all == jobs.len() => "Reminders",
+                _ => "Reminders and finished jobs",
             }
             .into(),
-            options: jobs.iter().map(option).collect(),
+            options: jobs.iter().take(MOST_LISTED).map(option).collect(),
+            note: if more > 0 {
+                format!("And {more} more.")
+            } else {
+                String::new()
+            },
             ..Content::default()
         }
     }
@@ -3278,6 +3472,7 @@ fn row(job: &Job) -> Row {
     let (state, sign) = match &job.phase {
         Phase::Asking(_) => ("Needs you", Some(Sign::NeedsYou)),
         _ if job.is_busy() => ("Working", Some(Sign::Working)),
+        _ if job.unseen && job.is_reminder() => ("Reminder", Some(Sign::NeedsYou)),
         _ if job.asked.is_empty() => ("Not sent", None),
         _ if job.problem.is_some() => ("Stopped", None),
         _ => ("Done", Some(Sign::Done)),

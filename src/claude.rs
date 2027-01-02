@@ -1,10 +1,8 @@
-use crate::ai::{Ai, Reply, RunningAi, said_instead};
+use crate::ai::{Ai, Reply, RunningAi, Setup, said_instead};
 use crate::asking::{Ask, Question};
 use crate::changes::{Before, compare, file_name, file_now, path_line, plain_lines};
-use crate::settings::Settings;
 use crate::{Event, notes};
 use serde_json::{Value, json};
-use smithay_client_toolkit::reexports::calloop::channel::Sender;
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -16,12 +14,14 @@ const CHROME: &str = "mcp__claude-in-chrome__";
 const CHROME_UPLOAD_FILE: &str = "mcp__claude-in-chrome__file_upload";
 const CHROME_UPLOAD_PICTURE: &str = "mcp__claude-in-chrome__upload_image";
 
-const NEVER_ASKS_FOR: [&str; 16] = [
+const NEVER_ASKS_FOR: [&str; 18] = [
     "WebSearch",
     "WebFetch",
     "Bash(quick-assistant look)",
     "Bash(quick-assistant point:*)",
     "Bash(quick-assistant chats:*)",
+    "Bash(quick-assistant remind:*)",
+    "Bash(quick-assistant plans)",
     "Bash(niri msg --json windows)",
     "Bash(niri msg --json focused-window)",
     "Bash(niri msg --json outputs)",
@@ -35,6 +35,27 @@ const NEVER_ASKS_FOR: [&str; 16] = [
     "Bash(wpctl set-volume:*)",
 ];
 
+const ABOUT_JOBS: &str = "It then runs by itself and skips whatever would need your permission. \
+With --chrome it may read any page in your Chrome, but not click or type.";
+
+/// Those of them that would disturb somebody who is doing something else.
+const DISTURBS: [&str; 3] = [
+    "Bash(quick-assistant look)",
+    "Bash(quick-assistant point:*)",
+    "Bash(niri msg action focus-window:*)",
+];
+
+/// What shows a page in Chrome without changing anything on it.
+const ONLY_LOOKS: [&str; 6] = [
+    "tabs_context_mcp",
+    "tabs_create_mcp",
+    "navigate",
+    "read_page",
+    "get_page_text",
+    "find",
+];
+const ONLY_LOOKS_AROUND: [&str; 4] = ["screenshot", "scroll", "zoom", "wait"];
+
 pub struct Claude {
     child: Child,
     stdin: ChildStdin,
@@ -43,14 +64,16 @@ pub struct Claude {
 }
 
 impl Claude {
-    pub fn start(
-        number: u64,
-        home: &Path,
-        pictures: &Path,
-        settings: &Settings,
-        earlier_chat: Option<&str>,
-        events: Sender<Event>,
-    ) -> std::io::Result<Self> {
+    pub fn start(setup: Setup) -> std::io::Result<Self> {
+        let Setup {
+            number,
+            home,
+            pictures,
+            settings,
+            earlier_chat,
+            unattended,
+            events,
+        } = setup;
         std::fs::create_dir_all(home)?;
         std::fs::create_dir_all(pictures)?;
         let mut command = Command::new("claude");
@@ -88,7 +111,7 @@ impl Claude {
             .arg("--add-dir")
             .arg(pictures)
             .arg("--allowedTools")
-            .args(NEVER_ASKS_FOR)
+            .args(free_to_use(unattended))
             .current_dir(home)
             .env("PATH", path_with_this_program())
             .stdin(Stdio::piped())
@@ -205,23 +228,44 @@ impl Drop for Claude {
     }
 }
 
+fn free_to_use(unattended: bool) -> impl Iterator<Item = &'static str> {
+    NEVER_ASKS_FOR
+        .into_iter()
+        .filter(move |rule| !(unattended && DISTURBS.contains(rule)))
+}
+
+/// Whether this only reads a web page in Chrome: no clicks, no typing, no code.
+pub fn only_reads_a_page(question: &Question) -> bool {
+    let input = &question.input;
+    match question.tool.strip_prefix(CHROME) {
+        // An address can also be a piece of code to run on the page.
+        Some("navigate") => input["url"]
+            .as_str()
+            .is_some_and(|url| url.starts_with("https://") || url.starts_with("http://")),
+        Some("computer") => input["action"]
+            .as_str()
+            .is_some_and(|action| ONLY_LOOKS_AROUND.contains(&action)),
+        Some(tool) => ONLY_LOOKS.contains(&tool),
+        None => false,
+    }
+}
+
 /// Whether this is one of the commands above and nothing more. Anything with a meaning to the shell counts as more.
-pub fn never_asks_for(command: &str) -> bool {
+pub fn never_asks_for(command: &str, unattended: bool) -> bool {
     const HAS_A_MEANING_TO_THE_SHELL: [char; 18] = [
         '$', '`', ';', '&', '|', '<', '>', '(', ')', '{', '}', '[', '*', '?', '~', '#', '!', '\\',
     ];
     let is_plain =
         !command.contains(HAS_A_MEANING_TO_THE_SHELL) && !command.contains(char::is_control);
-    let rules = NEVER_ASKS_FOR
-        .iter()
-        .filter_map(|rule| rule.strip_prefix("Bash(")?.strip_suffix(')'));
+    let mut rules =
+        free_to_use(unattended).filter_map(|rule| rule.strip_prefix("Bash(")?.strip_suffix(')'));
     let fits = |rule: &str| match rule.strip_suffix(":*") {
         Some(start) => command
             .strip_prefix(start)
             .is_some_and(|rest| rest.is_empty() || rest.starts_with(' ')),
         None => command == rule,
     };
-    is_plain && rules.into_iter().any(fits)
+    is_plain && rules.any(fits)
 }
 
 /// Without this, a Claude Code that started the assistant would pass its own settings on, or even an API key.
@@ -299,6 +343,10 @@ pub fn doing(tool: &str, input: &Value) -> String {
         "Bash" if command.starts_with("quick-assistant chats") => {
             "Looking through old chats".into()
         }
+        "Bash" if command.starts_with("quick-assistant remind") => "Setting a reminder".into(),
+        "Bash" if command.starts_with("quick-assistant plans") => {
+            "Looking at what is planned".into()
+        }
         "Bash" => input["description"]
             .as_str()
             .unwrap_or("Running a command")
@@ -335,7 +383,11 @@ pub fn question(id: &str, tool: &str, input: &Value) -> Question {
         "Bash" => {
             let title = input["description"].as_str().unwrap_or("Run this command");
             question.title = format!("{}. Okay?", title.trim_end_matches('.'));
-            question.detail = plain_lines(&text(&input["command"]));
+            let command = text(&input["command"]);
+            if command.starts_with("quick-assistant plan ") {
+                question.note = ABOUT_JOBS.into();
+            }
+            question.detail = plain_lines(&command);
         }
         "Edit" | "Write" | "NotebookEdit" => show_file_change(&mut question, tool, input),
         "Read" => {
@@ -498,14 +550,18 @@ mod tests {
             "quick-assistant look",
             "quick-assistant point 5 7",
             "quick-assistant chats 'tax form'",
+            "quick-assistant remind in 5 minutes tea",
+            "quick-assistant plans",
             "pacman -Ss obs",
         ] {
-            assert!(never_asks_for(fine), "{fine}");
+            assert!(never_asks_for(fine, false), "{fine}");
         }
         for not_fine in [
             "quick-assistant look now",
             "quick-assistant pointer",
             "quick-assistant remember x",
+            "quick-assistant plan every day 08:00 x",
+            "quick-assistant cancel tea",
             "pacman -S obs",
             "pacman -Ss obs; rm x",
             "pacman -Ss obs\nrm x",
@@ -513,8 +569,49 @@ mod tests {
             "playerctl play > x",
             "",
         ] {
-            assert!(!never_asks_for(not_fine), "{not_fine}");
+            assert!(!never_asks_for(not_fine, false), "{not_fine}");
         }
+    }
+
+    #[test]
+    fn a_job_that_runs_by_itself_leaves_the_screen_alone() {
+        let alone = |command: &str| never_asks_for(command, true);
+        assert!(alone("quick-assistant remind 17:00 tea") && alone("playerctl play"));
+        assert!(!alone("quick-assistant look") && !alone("quick-assistant point 5 7"));
+        assert!(!alone("niri msg action focus-window --id 3"));
+        let missing = |rule: &&str| !NEVER_ASKS_FOR.contains(rule);
+        assert!(!DISTURBS.iter().any(missing), "they must be spelled alike");
+    }
+
+    #[test]
+    fn reading_a_page_is_not_clicking_on_it() {
+        let reads = |tool: &str, input: Value| {
+            only_reads_a_page(&question("1", &format!("{CHROME}{tool}"), &input))
+        };
+        assert!(reads(
+            "navigate",
+            json!({"url": "https://calendar.google.com"})
+        ));
+        assert!(reads("get_page_text", json!({"tabId": 1})));
+        assert!(reads("computer", json!({"action": "scroll"})));
+        assert!(!reads("navigate", json!({"url": "javascript:send()"})));
+        assert!(!reads("navigate", json!({})));
+        for action in ["left_click", "type", "key", "left_click_drag"] {
+            assert!(!reads("computer", json!({"action": action})), "{action}");
+        }
+        for tool in [
+            "form_input",
+            "javascript_tool",
+            "file_upload",
+            "browser_batch",
+        ] {
+            assert!(!reads(tool, json!({})), "{tool}");
+        }
+        assert!(!only_reads_a_page(&question(
+            "1",
+            "Bash",
+            &json!({"command": "ls"})
+        )));
     }
 
     #[test]

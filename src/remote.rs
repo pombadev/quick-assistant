@@ -1,5 +1,6 @@
 use crate::Event;
 use crate::mode::Mode;
+use crate::plans::Access;
 use smithay_client_toolkit::reexports::calloop::channel::Sender;
 use std::io::{Read, Write};
 use std::net::Shutdown;
@@ -24,6 +25,10 @@ pub enum Order {
     Ask(String),
     Mode(Option<Mode>),
     Wake(Option<bool>),
+    Remind(String),
+    Plan(Access, String),
+    Plans,
+    Cancel(String),
 }
 
 impl Order {
@@ -43,8 +48,34 @@ impl Order {
             ["wake"] => Self::Wake(None),
             ["wake", "on"] => Self::Wake(Some(true)),
             ["wake", "off"] => Self::Wake(Some(false)),
+            ["remind", rest @ ..] if !rest.is_empty() => Self::Remind(rest.join(" ")),
+            ["plan", rest @ ..] => {
+                let (access, rest) = read_access(rest)?;
+                Self::Plan(access, rest.join(" "))
+            }
+            ["plans"] => Self::Plans,
+            ["cancel", rest @ ..] if !rest.is_empty() => Self::Cancel(rest.join(" ")),
             _ => return None,
         })
+    }
+}
+
+fn read_access<'a>(mut words: &'a [&'a str]) -> Option<(Access, &'a [&'a str])> {
+    let mut access = Access::default();
+    loop {
+        words = match words {
+            ["--chrome", rest @ ..] => {
+                access.chrome = true;
+                rest
+            }
+            ["--file", file, rest @ ..] => {
+                access.files.push(file.into());
+                rest
+            }
+            [] => return None,
+            [first, ..] if first.starts_with("--") => return None,
+            rest => return Some((access, rest)),
+        };
     }
 }
 
@@ -140,6 +171,32 @@ mod tests {
         assert_eq!(Order::read(&["mode", "whatever"]), None);
         assert_eq!(Order::read(&["wake", "on"]), Some(Order::Wake(Some(true))));
         assert_eq!(Order::read(&["wake", "maybe"]), None);
+    }
+
+    #[test]
+    fn reads_what_a_job_may_look_at() {
+        let access = Access {
+            chrome: true,
+            files: vec!["/home/me/to do.md".into()],
+        };
+        assert_eq!(
+            Order::read(&[
+                "plan",
+                "--file",
+                "/home/me/to do.md",
+                "--chrome",
+                "every day 08:00",
+                "my day"
+            ]),
+            Some(Order::Plan(access, "every day 08:00 my day".into()))
+        );
+        assert_eq!(
+            Order::read(&["plan", "17:00", "run", "--chrome"]),
+            Some(Order::Plan(Access::default(), "17:00 run --chrome".into())),
+            "after the time it is only a word"
+        );
+        assert_eq!(Order::read(&["plan", "--everything", "17:00", "x"]), None);
+        assert_eq!(Order::read(&["plan", "--chrome"]), None);
     }
 
     #[test]

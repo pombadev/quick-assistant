@@ -60,7 +60,7 @@ The niri shortcuts need niri 26.12 or newer: 26.04 refuses the one for talking, 
 `quick-assistant help` lists everything else it can do.
 
 **Settings:** right-click the robot in the top bar and choose **Settings**, or run `quick-assistant settings`. There you
-change the names, who answers, when it asks for permission, always listening, reading answers aloud, and backups. Every change counts at once. The box can be dark, light, or the same as your desktop.
+change the names, who answers, when it asks for permission, always listening, reading aloud, and backups. Every change counts at once. The box can be dark, light, or the same as your desktop.
 
 It asks before it does anything that needs your permission. To change that, open the settings, or type or say
 `always yes`, `always no`, `afk` or `ask me`. Your choice stays after a restart. The settings and
@@ -104,6 +104,23 @@ to get the box back. It comes out by itself when Claude has a question or is don
 
 The box shows the whole chat: scroll up, or press Page Up, for earlier messages. After 30 minutes without use
 a new chat starts.
+
+**Reminders:** say or type "remind me at 5 to call the bank" or "tell me in 20 minutes to take the pizza out". It comes up
+at that time, also in AFK mode, and says it aloud if reading aloud is on. Click the reminder to answer it, for example
+"again in 10 minutes". Reminders can come back on the days of the week you choose. What came while the computer was off or
+asleep is shown when it is back.
+
+**Jobs at a set time:** "every weekday at 8, tell me what is on my calendar". The job runs by itself, with your
+subscription, and the answer waits until you have seen it. Nobody is there to say yes, so the rules are strict and no mode loosens
+them, not even "Always yes":
+
+- It may search the web, play music and set reminders. Everything else that needs your permission is skipped and listed in the answer.
+- It reads files or pages in your Chrome only if that was settled when you set it up. It can then open and read any page in
+  Chrome, but not click or type.
+- It is stopped after 15 minutes. If the computer was off, a repeating job is made up for only within 12 hours.
+
+Ask "what is planned?" to see everything, and "cancel the one about the calendar" to take one off. The commands are
+`quick-assistant plans` and `quick-assistant cancel`. Times of the day on days of the week work; every hour or every month does not.
 
 **Files:** drag files or folders from a file manager onto the robot or the box, then ask about them. Dropping
 something lets Claude read it without asking again. Changing it still needs your yes.

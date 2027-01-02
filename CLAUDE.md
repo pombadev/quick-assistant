@@ -31,7 +31,7 @@ CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_TARGE
 
 ## How it fits together
 
-**One program, two roles.** `quick-assistant start` is the long-running service. Any other command (`type`, `talk`, `look`, `mode` …) is an `Order` sent to it over a socket (`remote.rs`). `chats`, `remember` and `forget` work on the files directly. The AIs call these same commands as their tools for the screen, old chats and notes.
+**One program, two roles.** `quick-assistant start` is the long-running service. Any other command (`type`, `talk`, `look`, `mode` …) is an `Order` sent to it over a socket (`remote.rs`), also `remind`, `plan`, `plans` and `cancel`. `chats`, `remember` and `forget` work on the files directly. The AIs call these same commands as their tools for the screen, old chats and notes.
 
 **One event loop.** `App` in `main.rs` holds all state and runs on one thread (calloop). Slow work runs on other threads and comes back as an `Event`, handled in `App::happened`. `wayland.rs` implements the desktop's callbacks for `App`; `panel.rs` is one on-screen surface, and card, robot and terminal each have their own.
 
@@ -46,6 +46,8 @@ CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_TARGE
 Antigravity's habits that `acp.rs` and its instructions work around: it changes files in `TMPDIR` without asking, so it gets a private one; after a refusal it ends without a word, so the reason is sent as a follow-up message; its edits change every matching place; whatever a command starts dies with the command, unless started with `setsid -f`.
 
 **Permission.** An AI's request becomes a `Question` (`asking.rs`). `Mode::decide` shows, allows or refuses it. Only a click on Yes or No, or a typed or spoken yes or no, answers it; Enter on an empty box does nothing. Long details must be scrolled to the end before a yes counts. "Always yes" still asks for choices and for sending files, and choices include the "final step" question before buying, sending or deleting online. Before an allowed change, `undo.rs` copies the files it names, whatever their size, and only then does the AI get its yes (`Event::Kept`). The user can turn that off in the settings. The copies go when the user moves on (`Job::delete_backup`): with the next question, a new chat, the terminal or closing the box, but not before the answer was seen.
+
+**Reminders and planned jobs.** `plans.rs` keeps them in `plans.json` and reads times ("every weekday 08:00"). Only the running service changes that file. `App::next_check` wakes for the next one, `App::do_what_is_due` shows or starts it. Both become a parked `Job` with `Job::planned` set. Such a job always follows `Mode::Away`, whatever the user chose (`Job::next_question`), plus what its `Access` allows: named files, and Chrome tools that only look (`claude::only_reads_a_page`). It also gets a shorter list of free commands (`Setup::unattended`). A reminder stays in the file until the user has seen it, so a restart shows it again. An answer that is still waiting (`waits_for_user`) is not cleared away after 30 minutes.
 
 **Colours.** `colors.rs` has all colours of the box, dark and light. `daylight.rs` hears over D-Bus (`bus.rs`) which of them the desktop uses, for people who chose "System". The terminal is always dark, because the programs in it expect that.
 
@@ -68,4 +70,4 @@ Antigravity's habits that `acp.rs` and its instructions work around: it changes 
 
 ## Where it keeps things
 
-Chats and undo copies are in `~/.local/state/quick-assistant`, settings and notes about the user in `~/.config/quick-assistant`, the socket and screen pictures in `$XDG_RUNTIME_DIR/quick-assistant`. The service is `quick-assistant.service` (systemd user unit).
+Chats, reminders, planned jobs and undo copies are in `~/.local/state/quick-assistant`, settings and notes about the user in `~/.config/quick-assistant`, the socket and screen pictures in `$XDG_RUNTIME_DIR/quick-assistant`. The service is `quick-assistant.service` (systemd user unit).
