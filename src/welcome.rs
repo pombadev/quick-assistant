@@ -4,7 +4,6 @@ use crate::download::Hearing;
 use crate::mode::Mode;
 use crate::name;
 use crate::size_in_words;
-use std::rc::Rc;
 
 const LISTENING: [(&str, &str); 2] = [
     (
@@ -158,62 +157,11 @@ impl Welcome {
         });
     }
 
-    /// Every question that has been answered, and the answer.
-    fn said(&self) -> Vec<(&'static str, String)> {
-        let Answers {
-            assistant,
-            owner,
-            talks,
-            listens,
-            mode,
-        } = &self.answers;
-        let answer_to = |step: &Step| match step {
-            Step::Assistant => ("What should I be called?", assistant.clone()),
-            Step::Owner => (
-                "And what should I call you?",
-                if owner.is_empty() {
-                    "Skipped".into()
-                } else {
-                    owner.clone()
-                },
-            ),
-            Step::Talking => (
-                "Do you want to talk to me?",
-                if *talks == Some(true) {
-                    "Yes"
-                } else {
-                    "Only type"
-                }
-                .into(),
-            ),
-            Step::Listening => (
-                "Should I always listen for my name?",
-                if *listens == Some(true) { "On" } else { "Off" }.into(),
-            ),
-            Step::Mode | Step::Done => (
-                "What should I do when I need your permission?",
-                mode.name().into(),
-            ),
-        };
-        self.steps().iter().take(self.at()).map(answer_to).collect()
-    }
-
     /// `typed` is what the field holds now.
     pub fn content(&self, typed: &str, hearing: &Hearing) -> Content {
-        let mut said = self.said();
-        // The talk is kept as what the user said, and what they were told after it. Here the assistant speaks first.
-        let mut past: Vec<(String, String)> = vec![];
-        let mut answer = String::new();
-        for (question, next) in said.drain(..) {
-            past.push((std::mem::replace(&mut answer, next), question.to_owned()));
-        }
-        let mut content = Content {
-            past: Rc::new(past),
-            asked: answer,
-            ..Content::default()
-        };
+        let mut content = Content::default();
         if self.step > Step::Talking {
-            content.status = hearing.status();
+            content.note = hearing.status();
         }
         let call = |name: &str| name::calls(name).map(|call| format!("\u{201c}{call}\u{201d}"));
         let next = |label: &str| Button {
@@ -264,7 +212,9 @@ impl Welcome {
             Step::Listening => {
                 let [hey, _] = call(&self.answers.assistant);
                 content.headline = format!("Should I always listen for {hey}?");
-                content.note = self.problem.clone().unwrap_or_default();
+                if let Some(problem) = &self.problem {
+                    content.note = problem.clone();
+                }
                 content.options = self.options(&LISTENING);
             }
             Step::Mode => {
@@ -298,7 +248,7 @@ impl Welcome {
                     _ => "Press Super+A to type, or Super+S to talk.".into(),
                 };
                 content.note = format!(
-                    "{start} To change any of this, right-click me in the top bar and choose Settings."
+                    "{start} To change any of this, open the settings at the top of the box."
                 );
                 content.buttons = vec![next("Start")];
                 return content;
@@ -397,7 +347,6 @@ pub mod tests {
         welcome.go(1);
         assert_eq!(welcome.step, Step::Mode);
         assert_eq!(welcome.content("", &hearing).count, "4 of 4");
-        assert_eq!(welcome.content("", &hearing).asked, "Only type");
         welcome.go(-1);
         assert_eq!(welcome.step, Step::Talking);
     }
@@ -413,19 +362,10 @@ pub mod tests {
     }
 
     #[test]
-    fn the_talk_starts_with_the_assistant() {
+    fn shows_one_question_at_a_time() {
         let content = at(Step::Talking).content("", &Hearing::Ready);
-        let past = [
-            ("", "What should I be called?"),
-            ("Assistant", "And what should I call you?"),
-        ];
-        assert_eq!(
-            *content.past,
-            past.map(|(asked, told)| (asked.to_owned(), told.to_owned()))
-        );
-        assert_eq!(content.asked, "Sam");
-        let first = |typed| at(Step::Assistant).content(typed, &Hearing::Ready);
-        assert!(first("").past.is_empty());
-        assert!(first("Luna").below_field.contains("Okay Luna"));
+        assert!(content.past.is_empty() && content.asked.is_empty());
+        let first = at(Step::Assistant).content("Luna", &Hearing::Ready);
+        assert!(first.below_field.contains("Okay Luna"));
     }
 }

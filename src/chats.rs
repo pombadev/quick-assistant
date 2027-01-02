@@ -1,4 +1,5 @@
 //! Questions and answers from every chat, so old ones can be searched, and which chat to carry on with.
+use jiff::civil::{Date, DateTime};
 use serde_json::{Value, json};
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
@@ -7,7 +8,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const RECORD: &str = "chats.jsonl";
 const LAST: &str = ".last-chat";
+const WRITTEN_TIME: &str = "%Y-%m-%d %H:%M";
 const MOST_SHOWN: usize = 8;
+const MOST_LISTED: usize = 60;
 const LONGEST_SHOWN: usize = 700;
 
 /// The chat that was going on when the assistant last stopped.
@@ -16,6 +19,15 @@ pub struct Unfinished {
     pub age: Duration,
     /// Every question with its answer, the oldest first.
     pub talk: Vec<(String, String)>,
+}
+
+/// An old chat on one line.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Old {
+    pub chat: String,
+    /// The first question in it.
+    pub asked: String,
+    pub when: String,
 }
 
 pub fn write_private(file: &Path, text: &str) -> std::io::Result<()> {
@@ -39,7 +51,7 @@ fn seconds_now() -> u64 {
 
 fn local_time() -> String {
     jiff::ZonedDateTime::now()
-        .strftime("%Y-%m-%d %H:%M")
+        .strftime(WRITTEN_TIME)
         .to_string()
 }
 
@@ -126,6 +138,44 @@ fn shortened(text: &str) -> String {
     }
 }
 
+/// The old chats, the one that was used last first.
+pub fn old_ones(folder: &Path) -> Vec<Old> {
+    newest_first(entries(folder), jiff::ZonedDateTime::now().date())
+}
+
+fn newest_first(entries: Vec<Value>, today: Date) -> Vec<Old> {
+    let mut found: Vec<Old> = vec![];
+    for entry in entries.iter().rev() {
+        let (chat, asked) = (part(entry, "chat"), part(entry, "asked"));
+        match found.iter_mut().find(|old| old.chat == chat) {
+            Some(old) if !asked.trim().is_empty() => old.asked = asked.to_owned(),
+            None if !chat.is_empty() && !asked.trim().is_empty() => found.push(Old {
+                chat: chat.to_owned(),
+                asked: asked.to_owned(),
+                when: how_long_ago(part(entry, "when"), today),
+            }),
+            _ => {}
+        }
+    }
+    found.truncate(MOST_LISTED);
+    found
+}
+
+fn how_long_ago(when: &str, today: Date) -> String {
+    let Ok(when) = DateTime::strptime(WRITTEN_TIME, when) else {
+        return String::new();
+    };
+    let days = (today - when.date()).get_days();
+    let written = match days {
+        0 => "%H:%M",
+        1 => return "Yesterday".into(),
+        2..7 => "%A",
+        ..300 => "%-d %B",
+        _ => "%-d %B %Y",
+    };
+    when.strftime(written).to_string()
+}
+
 pub fn keep_open(folder: &Path, chat: &str) {
     let _ = write_private(&folder.join(LAST), &format!("{chat} {}\n", seconds_now()));
 }
@@ -210,6 +260,37 @@ mod tests {
         }
         assert!(search(&folder, "video").contains("(14 more"));
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn lists_old_chats_by_when_they_were_used() {
+        let entry = |when: &str, chat: &str, asked: &str| json!({"when": when, "chat": chat, "asked": asked, "answer": "Yes"});
+        let entries = vec![
+            entry("2024-12-30 09:00", "old", "Long ago"),
+            entry("2026-02-03 09:00", "a", "First question"),
+            entry("2026-03-05 09:00", "week", "This week"),
+            entry("2026-03-09 23:59", "b", "Late"),
+            entry("2026-03-10 10:12", "a", "Second question"),
+            entry("2026-03-10 10:13", "", "Lost"),
+        ];
+        let found = newest_first(entries, jiff::civil::date(2026, 3, 10));
+        let found: Vec<[&str; 3]> = found
+            .iter()
+            .map(|old| [&old.chat, &old.asked, &old.when].map(String::as_str))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ["a", "First question", "10:12"],
+                ["b", "Late", "Yesterday"],
+                ["week", "This week", "Thursday"],
+                ["old", "Long ago", "30 December 2024"],
+            ]
+        );
+        let today = jiff::civil::date(2026, 3, 10);
+        assert_eq!(how_long_ago("2026-02-03 09:00", today), "3 February");
+        assert_eq!(how_long_ago("2025-12-30 09:00", today), "30 December");
+        assert_eq!(how_long_ago("some day", today), "");
     }
 
     #[test]

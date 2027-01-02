@@ -46,6 +46,7 @@ use asking::{Asking, Meaning, Outcome, Question, TOO_SOON_TO_CLICK, TypedNumber}
 use attach::Attached;
 use card::{Button, Card, Content, Mark, Opt, Press, Row, Sign};
 use changes::Line;
+use chats::Old;
 use claude::Claude;
 use conversation::Conversation;
 use download::{Download, Progress};
@@ -62,7 +63,7 @@ use plans::{Due, Kind, Plans};
 use remote::Order;
 use robot::{Bubble, Mood, Robot};
 use settings::Settings;
-use settings_screen::{Change, Now, SettingsScreen};
+use settings_screen::{Change, Now, Page, SettingsScreen};
 use smithay_client_toolkit::{
     output::OutputState,
     reexports::{
@@ -85,10 +86,12 @@ use smithay_client_toolkit::{
 use speech::Speech;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::rc::Rc;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 use terminal::{News, Terminal};
 use tiny_skia::{Pixmap, PixmapMut, PixmapPaint, Transform};
+use tray::Tray;
 use undo::{Copying, Kept, Undo};
 use welcome::{Answers, Step, Welcome};
 
@@ -109,6 +112,9 @@ const MOST_AT_ONCE: usize = 4;
 /// Comes before what was said by voice. The instructions tell the AI what it means.
 const SAID_ALOUD: &str = "[Said aloud]\n\n";
 const MOST_LISTED: usize = 5;
+const MOST_RECENT: usize = 3;
+/// How long the button says that it copied the answer.
+const COPIED_FOR: Duration = Duration::from_secs(2);
 const MOST_DROPPED: usize = 20;
 /// A job that nobody is watching ends after this.
 const LONGEST_PLANNED: Duration = Duration::from_secs(15 * 60);
@@ -124,7 +130,7 @@ bendy talk          start listening (again to stop)
 bendy talk-end      the keys were let go: after a hold, answer; after a tap, listen until it is quiet
 bendy ask WORDS     ask something right away
 bendy hide          put it away
-bendy mode [MODE]   show or set the mode: ask, always yes, always no, afk
+bendy mode [MODE]   show or set the mode: ask, always yes, always no, away
 bendy settings      open the settings
 bendy wake [on|off] show or set listening for its name all the time
 bendy chats [WORDS] search what was said in earlier chats
@@ -157,6 +163,8 @@ pub enum Event {
     TalksOverHim(u64, String),
     /// Only his words were understood, but somebody is much louder than he is.
     TalksLouder,
+    /// How loud the user spoke in the last moment, while the microphone is open for them.
+    Loudness(f32),
     /// This speech is over.
     SaidAll(u64),
     CannotHear(String),
@@ -288,6 +296,15 @@ pub struct App {
     undoing: Option<Vec<Line>>,
     /// The card about what he needs to hear and to speak is on.
     offers_download: bool,
+    /// The list of old chats covers the one in the box.
+    shows_old_chats: bool,
+    old_chats: Rc<Vec<Old>>,
+    /// The few that an empty box offers.
+    recent_chats: Rc<Vec<Old>>,
+    copied_at: Option<Instant>,
+    /// When the button in the field got another meaning.
+    field_button_since: Instant,
+    tray: Tray,
     download: Option<Download>,
     downloads_started: u64,
     /// Why it ended too early. Empty if the connection broke.
@@ -355,7 +372,7 @@ fn run() -> Result<(), String> {
         })
         .map_err(|e| e.to_string())?;
     remote::listen(events.clone())?;
-    tray::show_icon(events.clone());
+    let tray = tray::show_icon(events.clone());
     daylight::watch(events.clone());
 
     let ears = Ears::new(remote::folder(), events.clone());
@@ -423,6 +440,12 @@ fn run() -> Result<(), String> {
         settings_screen: None,
         undoing: None,
         offers_download: false,
+        shows_old_chats: false,
+        old_chats: Rc::default(),
+        recent_chats: Rc::default(),
+        copied_at: None,
+        field_button_since: now,
+        tray,
         download: None,
         downloads_started: 0,
         download_failed: None,
@@ -534,6 +557,8 @@ impl App {
                 .as_ref()
                 .filter(|terminal| terminal.has_words_to_pass_on())
                 .map(|_| Duration::from_millis(50)),
+            self.copied_at
+                .map(|at| COPIED_FOR.saturating_sub(at.elapsed())),
             // A little later than due, or it would wake just before.
             self.plans
                 .next_in(Timestamp::now())
@@ -575,9 +600,23 @@ impl App {
                 self.parked.remove(at).delete_backup();
             }
         }
+        self.copied_at.take_if(|at| at.elapsed() >= COPIED_FOR);
+        self.tray.tell(self.news_for_tray());
         self.refresh_card();
         if self.robot_is_due_in().is_some() {
             self.draw_robot();
+        }
+    }
+
+    fn news_for_tray(&self) -> tray::News {
+        let mut jobs = self.parked.iter().chain([&self.job]);
+        if jobs.clone().any(|job| job.asking().is_some()) {
+            tray::News::NeedsYou
+        } else if jobs.any(Job::is_busy) || self.terminal.as_ref().is_some_and(Terminal::is_working)
+        {
+            tray::News::Working
+        } else {
+            tray::News::Nothing
         }
     }
 
@@ -624,7 +663,7 @@ impl App {
             Event::Order(order, reply) => self.obey(order, reply),
             Event::BarIconClicked if self.is_in_use() => self.close(),
             Event::BarIconClicked => self.open_to_type(),
-            Event::SettingsChosenInBar => self.open_settings(),
+            Event::SettingsChosenInBar => self.open_settings(Page::General),
             Event::DesktopIsLight(is_light) => {
                 self.desktop_is_light = is_light;
                 self.use_colors();
@@ -646,6 +685,9 @@ impl App {
             Event::Heard(words) => self.heard(words),
             Event::TalksOverHim(check, words) => self.talks_over_him(check, &words),
             Event::TalksLouder => self.is_interrupted(),
+            Event::Loudness(loudness) => {
+                self.card_changed |= self.is_hearing() && self.card.heard(loudness);
+            }
             Event::SaidAll(number) => self.said_all(number),
             Event::Pasted(text) if self.card.terminal_has_keys => {
                 if let Some(terminal) = &mut self.terminal {
@@ -702,7 +744,7 @@ impl App {
             Order::Talk => self.listen(),
             Order::TalkEnd => self.keys_let_go(),
             Order::Hide => self.close(),
-            Order::Settings => self.open_settings(),
+            Order::Settings => self.open_settings(Page::General),
             Order::Mode(mode) => {
                 if let Some(mode) = mode {
                     self.use_mode(mode);
@@ -774,6 +816,9 @@ impl App {
             self.forget_chat();
         }
         self.job.last_used = Instant::now();
+        if !self.open {
+            self.list_old_chats();
+        }
         self.open = true;
         self.robot.up = true;
         let was_folded = std::mem::take(&mut self.folded);
@@ -1885,6 +1930,54 @@ impl App {
         self.wake_ai();
     }
 
+    /// Except for those that are in the box or in the list of jobs.
+    fn list_old_chats(&mut self) {
+        let mut old = chats::old_ones(&chat_folder());
+        let here: Vec<String> = self
+            .every_job()
+            .filter_map(|job| job.chat.clone())
+            .collect();
+        old.retain(|old| !here.contains(&old.chat));
+        self.recent_chats = Rc::new(old.iter().take(MOST_RECENT).cloned().collect());
+        self.old_chats = Rc::new(old);
+    }
+
+    fn show_old_chats(&mut self) {
+        self.shows_old_chats = !self.shows_old_chats;
+        if self.shows_old_chats {
+            self.end_conversation();
+            self.stop_hearing();
+            self.hush();
+            self.list_old_chats();
+        }
+        self.card.scroll_to_top();
+    }
+
+    /// Goes on with an old chat. What is typed stays.
+    fn open_old_chat(&mut self, chat: String) {
+        self.leave_cards();
+        if self.terminal.is_some() {
+            self.job.problem = Some("Close the terminal first, then open that one.".into());
+            return;
+        }
+        let attached = std::mem::take(&mut self.job.attached);
+        if self.job.is_busy() {
+            self.job.attached = attached;
+            if !self.start_another() {
+                return;
+            }
+        } else {
+            self.forget_chat();
+            self.go_home();
+            self.job.attached = attached;
+        }
+        self.card.scroll_to_top();
+        self.job.ai = None;
+        self.job.show_talk(chats::talk(&chat_folder(), &chat));
+        self.job.chat = Some(chat);
+        self.wake_ai();
+    }
+
     fn forget_chat(&mut self) {
         self.end_conversation();
         self.jobs_started += 1;
@@ -1895,6 +1988,7 @@ impl App {
         }
         chats::close(&chat_folder());
         self.leave_cards();
+        self.list_old_chats();
         self.picture = None;
         let _ = std::fs::remove_file(remote::folder().join("screen.png"));
     }
@@ -2125,12 +2219,7 @@ impl App {
             return;
         }
         let covers_request = asking.question.yes_covers_request;
-        let title = asking
-            .question
-            .title
-            .trim_end_matches(" Okay?")
-            .trim_end_matches('.')
-            .to_owned();
+        let title = asking.question.title.trim_end_matches('?').to_owned();
         self.job.rest_is_approved |= covers_request;
         let status = if covers_request {
             "Using Chrome"
@@ -2192,7 +2281,7 @@ impl App {
 
     pub fn enter_pressed(&mut self) {
         let typed = self.card.typed();
-        if self.is_conversation() && !typed.is_empty() {
+        if !typed.is_empty() {
             self.reply_by_hand();
             self.enter_was_pressed(typed);
             return self.listen_on();
@@ -2306,7 +2395,8 @@ impl App {
     }
 
     /// The keys for talking are pressed. While it listens by itself, that ends it.
-    fn listen(&mut self) {
+    pub fn listen(&mut self) {
+        self.shows_old_chats = false;
         if !hearing::is_installed() {
             return self.offer_download(true);
         }
@@ -2335,19 +2425,6 @@ impl App {
         self.make_way();
         self.show(false);
         self.begin_hearing(hands_free);
-    }
-
-    fn listens_until_quiet(&self) -> bool {
-        self.hands_free && matches!(self.job.phase, Phase::Listening | Phase::HearingReply(_))
-    }
-
-    /// Throws away what was said so far. The box stays, to type in instead.
-    fn stop_listening(&mut self) {
-        if !self.listens_until_quiet() {
-            return;
-        }
-        self.ears.cancel();
-        self.job.back_from_listening();
     }
 
     fn keys_let_go(&mut self) {
@@ -2412,6 +2489,10 @@ impl App {
     }
 
     fn heard(&mut self, words: Option<String>) {
+        // The user stopped it while the words were being written down.
+        if !self.is_hearing() && !self.is_conversation() {
+            return;
+        }
         let words = words.map(|words| self.only_the_users(words));
         if self.is_about_conversation(words.as_deref()) {
             return;
@@ -2504,7 +2585,7 @@ impl App {
     }
 
     fn leave_cards(&mut self) {
-        (self.undoing, self.offers_download) = (None, false);
+        (self.undoing, self.offers_download, self.shows_old_chats) = (None, false, false);
     }
 
     fn put_back_draft(&mut self, draft: &str) {
@@ -2587,10 +2668,13 @@ impl App {
 
     // ---- the settings
 
-    fn open_settings(&mut self) {
+    fn open_settings(&mut self, page: Page) {
         let box_was_open = self.is_in_use();
         let folds_again = self.folded || self.folds_again;
-        if box_was_open && self.settings_screen.is_some() {
+        if let Some(screen) = self.settings_screen.as_mut().filter(|_| box_was_open) {
+            if !screen.is_naming() {
+                screen.turn_to(page);
+            }
             return;
         }
         // A note that something is done stays for later.
@@ -2602,7 +2686,7 @@ impl App {
         self.folds_again = folds_again;
         let draft = self.leave_screens().unwrap_or_else(|| self.card.typed());
         self.leave_cards();
-        self.settings_screen = Some(SettingsScreen::new(draft, box_was_open));
+        self.settings_screen = Some(SettingsScreen::new(page, draft, box_was_open));
         self.fill_settings_field();
     }
 
@@ -2753,6 +2837,7 @@ impl App {
                 self.news_was_seen();
                 self.put_away();
             }
+            Press::Close if self.has_settings_open() => self.go_back_in_settings(),
             Press::Close => self.close(),
             Press::Fold => self.fold(),
             Press::Next if self.has_settings_open() => self.go_on_in_settings(),
@@ -2768,11 +2853,27 @@ impl App {
             Press::Download => self.start_download(),
             Press::StopDownload => self.stop_download(),
             Press::LeaveDownload => self.leave_download(),
-            Press::Stop => self.stop_work(),
-            Press::Interrupt => self.interrupt(),
-            Press::EndConversation => self.end_conversation(),
+            Press::Stop | Press::Talk if self.field_button_since.elapsed() < TOO_SOON_TO_CLICK => {}
+            Press::Stop => self.stop(),
+            Press::Talk => self.talk(),
             Press::NewChat => self.start_new_chat(),
-            Press::StopListening => self.stop_listening(),
+            Press::History => self.show_old_chats(),
+            Press::Chat(chat) => self.open_old_chat(chat),
+            Press::Settings => self.open_settings(Page::General),
+            Press::Safety => self.open_settings(Page::Safety),
+            Press::Page(number) => {
+                if let (Some(screen), Some(page)) =
+                    (&mut self.settings_screen, Page::ALL.get(number))
+                {
+                    screen.turn_to(*page);
+                }
+            }
+            Press::Copy => {
+                let answer = self.job.answer.clone();
+                std::thread::spawn(move || voice::copy(&answer));
+                self.copied_at = Some(Instant::now());
+            }
+            Press::Link(address) => wayland::open_link(address),
             Press::Pick(choice) if self.notice => {
                 if self.shown_since.elapsed() > TOO_SOON_TO_CLICK {
                     self.open_finished(choice);
@@ -2800,7 +2901,13 @@ impl App {
                 match press {
                     Press::Yes => self.approve(),
                     Press::No => self.refuse(),
-                    Press::Pick(choice) => asking.pick(choice),
+                    Press::Pick(choice) => {
+                        asking.pick(choice);
+                        let is_enough = asking.ask().is_some_and(|ask| !ask.several);
+                        if is_enough && !asking.needs_a_clear_yes() {
+                            self.settle(&typed);
+                        }
+                    }
                     Press::Back => {
                         asking.go_back(&typed);
                         let own_words = asking.own_words();
@@ -2814,7 +2921,7 @@ impl App {
         }
     }
 
-    fn stop_work(&mut self) {
+    pub fn stop_work(&mut self) {
         self.job.stopped = true;
         self.job.stop_working();
     }
@@ -3235,20 +3342,40 @@ impl App {
         if self.offers_download {
             return self.hearing().content();
         }
-        let mut content = Content {
+        let tools = Content {
+            has_tools: true,
+            can_start_new: !self.job.is_blank() || self.terminal.is_some(),
+            mode: Some(self.mode).filter(|mode| *mode != Mode::AskMe),
             can_fold: true,
             has_minimized_terminal: self.has_minimized_terminal(),
+            ..Content::default()
+        };
+        if self.shows_old_chats {
+            return Content {
+                chats_title: if self.old_chats.is_empty() {
+                    "No earlier chats yet"
+                } else {
+                    "Earlier chats"
+                },
+                chats: self.old_chats.clone(),
+                ..tools
+            };
+        }
+        let mut content = Content {
+            has_tools: tools.has_tools,
+            can_start_new: tools.can_start_new,
+            mode: tools.mode,
+            can_fold: tools.can_fold,
+            has_minimized_terminal: tools.has_minimized_terminal,
+            hears: self.hears(),
+            field_button: self.field_button(),
             ..self.job_content()
         };
         content.jobs = self.parked.iter().map(row).collect();
         content.attached = self.job.attached.iter().map(Attached::label).collect();
-        if self.is_conversation() {
-            let end = Button::new("End conversation", Press::EndConversation);
-            content.buttons.push(end);
-        } else if self.listens_until_quiet() {
-            content
-                .buttons
-                .push(Button::new("Stop listening", Press::StopListening));
+        let is_empty = self.job.is_blank() && self.job.is_idle() && self.terminal.is_none();
+        if is_empty && content.attached.is_empty() && !self.recent_chats.is_empty() {
+            (content.chats_title, content.chats) = ("Recent", self.recent_chats.clone());
         }
         if self.dropping {
             content.headline = "Drop it here to ask about it".into();
@@ -3321,30 +3448,15 @@ impl App {
         let asked = self.job.asked.clone();
         let problem = self.job.problem.clone().unwrap_or_default();
         match &self.job.phase {
-            Phase::Listening | Phase::Hearing if self.is_conversation() => Content {
-                past: self.job.earlier.clone(),
-                asked,
-                status: if matches!(self.job.phase, Phase::Listening) {
-                    "Listening"
-                } else {
-                    "Got it"
-                }
-                .into(),
-                answer: self.job.answer.clone(),
+            Phase::Listening | Phase::Hearing if self.terminal.is_some() => Content {
                 typing: true,
                 ..Content::default()
             },
-            Phase::Listening => Content {
-                headline: "Listening".into(),
-                note: if self.hands_free {
-                    "I answer when you stop talking.".into()
-                } else {
-                    String::new()
-                },
-                ..Content::default()
-            },
-            Phase::Hearing => Content {
-                headline: "Got it".into(),
+            Phase::Listening | Phase::Hearing => Content {
+                past: self.job.earlier.clone(),
+                asked,
+                answer: self.job.answer.clone(),
+                typing: true,
                 ..Content::default()
             },
             Phase::Working => Content {
@@ -3359,22 +3471,12 @@ impl App {
                 },
                 answer: self.job.answer.clone(),
                 note: problem,
-                buttons: if self.is_conversation() {
-                    let stop = || Button::new("Stop", Press::Stop);
-                    vec![self.interrupt_button().unwrap_or_else(stop)]
-                } else {
-                    vec![
-                        Button::new("Stop", Press::Stop),
-                        Button::new("Ask something else", Press::NewChat),
-                    ]
-                },
-                typing: self.card.has_keyboard,
+                typing: true,
                 ..Content::default()
             },
             Phase::Asking(asking) | Phase::HearingReply(asking) => self.question_content(asking),
             Phase::Idle if self.terminal.is_some() => Content {
                 headline: problem,
-                buttons: vec![Button::new("New chat", Press::NewChat)],
                 hint: if self.has_minimized_terminal() {
                     "Type here"
                 } else {
@@ -3393,27 +3495,15 @@ impl App {
             },
             Phase::Idle => {
                 let ready = attach::ready_questions(&self.job.attached);
-                let mut buttons: Vec<Button> = ready
+                let buttons: Vec<Button> = ready
                     .iter()
                     .map(|ready| Button::new(ready.label, Press::Ready(ready.words)))
                     .collect();
-                if let Some(interrupt) = self.interrupt_button() {
-                    buttons.push(interrupt);
-                }
-                if ready.is_empty() && !self.is_conversation() {
-                    if self.job.undo.has_changes() {
-                        let label = if self.job.undo.are_undone() {
-                            "Redo"
-                        } else {
-                            "Undo"
-                        };
-                        buttons.push(Button::new(label, Press::AskToUndo));
-                    }
-                    if !self.job.asked.is_empty() {
-                        buttons.push(Button::new("New chat", Press::NewChat));
-                    }
-                    buttons.push(Button::new("Open in terminal", Press::OpenTerminal));
-                }
+                let quiet_buttons = if asked.is_empty() || self.is_conversation() {
+                    vec![]
+                } else {
+                    self.buttons_under_answer()
+                };
                 Content {
                     past: self.job.earlier.clone(),
                     headline: if asked.is_empty() {
@@ -3429,6 +3519,7 @@ impl App {
                     asked,
                     answer: self.job.answer.clone(),
                     buttons,
+                    quiet_buttons,
                     typing: true,
                     ..Content::default()
                 }
@@ -3436,9 +3527,50 @@ impl App {
         }
     }
 
-    fn interrupt_button(&self) -> Option<Button> {
-        (self.is_conversation() && self.is_speaking())
-            .then(|| Button::new("Interrupt", Press::Interrupt))
+    fn buttons_under_answer(&self) -> Vec<Button> {
+        let copy = if self.copied_at.is_some() {
+            "Copied"
+        } else {
+            "Copy"
+        };
+        let undo = if self.job.undo.are_undone() {
+            "Redo"
+        } else {
+            "Undo"
+        };
+        let all = [
+            (!self.job.answer.is_empty(), copy, Press::Copy),
+            (self.job.undo.has_changes(), undo, Press::AskToUndo),
+            (true, "Open in terminal", Press::OpenTerminal),
+        ];
+        all.into_iter()
+            .filter(|(is_needed, ..)| *is_needed)
+            .map(|(_, label, press)| Button::new(label, press))
+            .collect()
+    }
+
+    /// What the field says while the microphone is open.
+    fn hears(&self) -> Option<&'static str> {
+        Some(match &self.job.phase {
+            Phase::HearingReply(asking) if asking.ask().is_none() => "Say yes or no",
+            Phase::HearingReply(_) => "Say which one",
+            Phase::Hearing => "Got it",
+            Phase::Listening if self.is_conversation() => {
+                "Listening. Say \u{201c}bye\u{201d} to end"
+            }
+            Phase::Listening if self.hands_free => "Listening. I answer when you stop",
+            Phase::Listening => "Listening. Let go to send",
+            _ => return None,
+        })
+    }
+
+    fn field_button(&self) -> Option<Press> {
+        let is_working = matches!(self.job.phase, Phase::Working);
+        if is_working || self.is_hearing() || self.is_speaking() {
+            Some(Press::Stop)
+        } else {
+            (!self.job.is_undoing).then_some(Press::Talk)
+        }
     }
 
     fn question_content(&self, asking: &Asking) -> Content {
@@ -3516,10 +3648,13 @@ impl App {
             ..Button::new(&label, Press::Confirm)
         };
         content.wants_yes = ask.final_step;
+        content.picks_at_once = !ask.several && !ask.final_step;
         if !asking.is_first() {
             content.buttons.push(Button::new("Back", Press::Back));
         }
-        content.buttons.push(confirm);
+        if !content.picks_at_once {
+            content.buttons.push(confirm);
+        }
         if ask.several {
             content.beside_buttons = key("Space ticks").to_owned();
         }
@@ -3529,6 +3664,10 @@ impl App {
     fn fill_card(&mut self) {
         let content = self.content();
         if self.card.content != content {
+            let meaning = |content: &Content| (content.field_button.clone(), content.hears);
+            if meaning(&self.card.content) != meaning(&content) {
+                self.field_button_since = Instant::now();
+            }
             self.card.content = content;
             self.card_changed = true;
         }

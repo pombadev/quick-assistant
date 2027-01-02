@@ -264,7 +264,7 @@ impl Mood {
     fn tint(self) -> [f32; 3] {
         match self {
             Self::Ready | Self::Asking | Self::Done => [120.0, 215.0, 255.0],
-            Self::Listening => [255.0, 120.0, 90.0],
+            Self::Listening => [155.0, 126.0, 245.0],
             Self::Working | Self::Failed => [255.0, 205.0, 110.0],
         }
     }

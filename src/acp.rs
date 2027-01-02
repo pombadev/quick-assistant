@@ -448,7 +448,7 @@ impl Line {
         }
         let mut question = claude::question(&self.keep_open(open), &tool, &input);
         if tool == SEVERAL_FILES {
-            question.title = "Change these files. Okay?".into();
+            question.title = "Change these files?".into();
         }
         self.tell(Reply::Asks(question));
         Ok(())
@@ -770,10 +770,7 @@ mod tests {
             (tool.as_str(), &input["command"]),
             ("Bash", &json!("rm /x/a"))
         );
-        assert_eq!(
-            claude::question("1", &tool, &input).title,
-            "Delete a. Okay?"
-        );
+        assert_eq!(claude::question("1", &tool, &input).title, "Delete a?");
         assert_eq!(doing(&call), "Delete a");
     }
 
@@ -805,7 +802,7 @@ mod tests {
         let call = json!({"kind": "other", "title": "Send mail", "rawInput": {"to": "Sam"}});
         let (tool, input) = in_claudes_terms(&call);
         let question = claude::question("1", &tool, &input);
-        assert_eq!(question.title, "Use Send mail. Okay?");
+        assert_eq!(question.title, "Use Send mail?");
         assert!(question.detail.iter().any(|line| line.text.contains("Sam")));
         let (tool, input) = in_claudes_terms(
             &json!({"kind": "delete", "locations": [{"path": "/x/a"}, {"path": "/x/b"}]}),

@@ -364,7 +364,7 @@ pub fn question(id: &str, tool: &str, input: &Value) -> Question {
         id: id.to_owned(),
         tool: tool.to_owned(),
         input: input.clone(),
-        title: format!("Use {tool}. Okay?"),
+        title: format!("Use {tool}?"),
         ..Question::default()
     };
     match tool {
@@ -378,7 +378,7 @@ pub fn question(id: &str, tool: &str, input: &Value) -> Question {
         }
         "Bash" => {
             let title = input["description"].as_str().unwrap_or("Run this command");
-            question.title = format!("{}. Okay?", title.trim_end_matches('.'));
+            question.title = format!("{}?", title.trim_end_matches(['.', '?']));
             let command = text(&input["command"]);
             if command.starts_with("bendy plan ") {
                 question.note = ABOUT_JOBS.into();
@@ -387,15 +387,15 @@ pub fn question(id: &str, tool: &str, input: &Value) -> Question {
         }
         "Edit" | "Write" | "NotebookEdit" => show_file_change(&mut question, tool, input),
         "Read" => {
-            question.title = "Read this file. Okay?".into();
+            question.title = "Read this file?".into();
             question.detail = vec![path_line(&text(&input["file_path"]))];
         }
         "Glob" | "Grep" => {
-            question.title = "Look through this folder. Okay?".into();
+            question.title = "Look through this folder?".into();
             question.detail = plain_lines(&text(&input["path"]));
         }
         _ if [CHROME_UPLOAD_FILE, CHROME_UPLOAD_PICTURE].contains(&tool) => {
-            question.title = "Send a file to this web page. Okay?".into();
+            question.title = "Send a file to this web page?".into();
             question.sends_a_file = true;
             question.detail = plain_lines(&serde_json::to_string_pretty(input).unwrap_or_default());
         }
@@ -457,7 +457,7 @@ fn show_file_change(question: &mut Question, tool: &str, input: &Value) {
     if changes.is_empty() && question.note.is_empty() {
         question.note = "Nothing in the text would change.".into();
     }
-    question.title = format!("{verb} {}. Okay?", file_name(path));
+    question.title = format!("{verb} {}?", file_name(path));
     question.detail = std::iter::once(path_line(path)).chain(changes).collect();
 }
 
@@ -473,7 +473,7 @@ mod tests {
         let Reply::Asks(question) = understand(&message).remove(0) else {
             panic!("not a question")
         };
-        assert_eq!(question.title, "Install OBS. Okay?");
+        assert_eq!(question.title, "Install OBS?");
         assert_eq!(question.detail, plain_lines("pkexec pacman -S obs-studio"));
         assert!(question.asks.is_empty());
     }
@@ -519,7 +519,7 @@ mod tests {
             "Edit",
             json!({"file_path": "/x/wez.lua", "old_string": "size = 11", "new_string": "size = 13"}),
         );
-        assert_eq!(edit.title, "Change wez.lua. Okay?");
+        assert_eq!(edit.title, "Change wez.lua?");
         assert_eq!(shown(&edit), ["- size = 11", "+ size = 13"]);
 
         let file = std::env::temp_dir().join(format!("bendy-change-{}", std::process::id()));

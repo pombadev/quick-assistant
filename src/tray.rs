@@ -2,11 +2,13 @@
 //! this speaks just enough of it to show one icon with a menu, and hear what is clicked. The menu has a standard
 //! of its own, "dbusmenu". The bar draws it.
 use crate::Event;
-use crate::bus::{ANSWER, BUS, Bus, CALL, Message, Packer, REFUSAL, SIGNAL, Unpacker};
+use crate::bus::{ANSWER, BUS, Bus, CALL, Crier, Message, Packer, REFUSAL, SIGNAL, Unpacker};
+use crate::colors::DARK;
 use smithay_client_toolkit::reexports::calloop::channel::Sender;
 use std::io::Result;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
-use tiny_skia::Pixmap;
+use tiny_skia::{BlendMode, FillRule, Paint, PathBuilder, Pixmap, Transform};
 
 const ICONS: [&[u8]; 2] = [
     include_bytes!("../assets/bar-32.png"),
@@ -37,19 +39,99 @@ const SETTINGS: u32 = 1;
 /// The menu never changes.
 const REVISION: u32 = 1;
 
-pub fn show_icon(events: Sender<Event>) {
+/// What the user should know while the box is closed. Shown as a dot on the icon.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum News {
+    #[default]
+    Nothing,
+    Working,
+    NeedsYou,
+}
+
+impl News {
+    fn about(self) -> &'static str {
+        match self {
+            Self::Nothing => "Click to ask something",
+            Self::Working => "Still working",
+            Self::NeedsYou => "Needs your answer",
+        }
+    }
+}
+
+#[derive(Default)]
+struct Shown {
+    news: News,
+    /// Only while there is a bus.
+    crier: Option<Crier>,
+}
+
+#[derive(Clone, Default)]
+pub struct Tray(Arc<Mutex<Shown>>);
+
+impl Tray {
+    fn shown(&self) -> MutexGuard<'_, Shown> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn tell(&self, news: News) {
+        let mut shown = self.shown();
+        if shown.news == news {
+            return;
+        }
+        shown.news = news;
+        if let Some(crier) = &mut shown.crier {
+            let told = crier
+                .cry(PLACE, ITEM, "NewIcon")
+                .and_then(|()| crier.cry(PLACE, ITEM, "NewToolTip"));
+            if told.is_err() {
+                shown.crier = None;
+            }
+        }
+    }
+}
+
+pub fn show_icon(events: Sender<Event>) -> Tray {
+    let tray = Tray::default();
+    let own = tray.clone();
     std::thread::spawn(move || {
         loop {
-            if let Err(error) = Bus::connect().and_then(|bus| bus.serve(&events)) {
+            if let Err(error) = Bus::connect().and_then(|bus| bus.serve(&events, &own)) {
                 eprintln!("The icon in the top bar is not available: {error}");
             }
+            own.shown().crier = None;
             std::thread::sleep(Duration::from_secs(30));
         }
     });
+    tray
+}
+
+/// The dot at the bottom right, with a gap around it.
+fn draw_news(icon: &mut Pixmap, news: News) {
+    let color = match news {
+        News::Nothing => return,
+        News::Working => DARK.caret,
+        News::NeedsYou => DARK.warning,
+    };
+    let size = icon.width() as f32;
+    let (radius, gap) = (size * 0.2, size * 0.07);
+    let middle = size - radius;
+    let [r, g, b, a] = color.as_rgba();
+    let mut dot = Paint::default();
+    dot.set_color_rgba8(r, g, b, a);
+    let hole = Paint {
+        blend_mode: BlendMode::Clear,
+        ..Paint::default()
+    };
+    for (radius, paint) in [(radius + gap, hole), (radius, dot)] {
+        if let Some(circle) = PathBuilder::from_circle(middle, middle, radius) {
+            let (rule, place) = (FillRule::Winding, Transform::identity());
+            icon.fill_path(&circle, &paint, rule, place, None);
+        }
+    }
 }
 
 impl Packer {
-    fn property(&mut self, name: &str) -> bool {
+    fn property(&mut self, name: &str, news: News) -> bool {
         let text = match name {
             "Category" => "ApplicationStatus",
             "Id" => "bendy",
@@ -63,7 +145,7 @@ impl Packer {
             }
             "IconPixmap" => {
                 self.kind("a(iiay)");
-                self.icons();
+                self.icons(news);
                 return true;
             }
             "ToolTip" => {
@@ -72,7 +154,7 @@ impl Packer {
                 self.text("");
                 self.list(8, |_| {});
                 self.text("Bendy");
-                self.text("Click to ask something");
+                self.text(news.about());
                 return true;
             }
             "Menu" => {
@@ -106,7 +188,7 @@ impl Packer {
         true
     }
 
-    fn properties(&mut self, names: &[&str], property: fn(&mut Self, &str) -> bool) {
+    fn properties(&mut self, names: &[&str], property: impl Fn(&mut Self, &str) -> bool) {
         self.list(8, |list| {
             for name in names {
                 list.align(8);
@@ -143,9 +225,10 @@ impl Packer {
         });
     }
 
-    fn icons(&mut self) {
+    fn icons(&mut self, news: News) {
         self.list(8, |list| {
-            for icon in ICONS.iter().filter_map(|png| Pixmap::decode_png(png).ok()) {
+            for mut icon in ICONS.iter().filter_map(|png| Pixmap::decode_png(png).ok()) {
+                draw_news(&mut icon, news);
                 list.align(8);
                 list.number(icon.width());
                 list.number(icon.height());
@@ -175,7 +258,7 @@ impl Bus {
         )
     }
 
-    fn serve(mut self, events: &Sender<Event>) -> Result<()> {
+    fn serve(mut self, events: &Sender<Event>, tray: &Tray) -> Result<()> {
         let name = format!("{ITEM}-{}-1", std::process::id());
         let mut body = Packer::default();
         body.text(&name);
@@ -184,12 +267,16 @@ impl Bus {
         self.hear_about(&format!(
             "type='signal',sender='{BUS}',member='NameOwnerChanged',arg0='{WATCHER}'"
         ))?;
+        tray.shown().crier = Some(self.crier()?);
         self.offer_icon(&name)?;
 
         loop {
             let message = Message::read(&mut self.stream)?;
             match message.sort {
-                CALL => self.respond(&message, events)?,
+                CALL => {
+                    let news = tray.shown().news;
+                    self.respond(&message, events, news)?
+                }
                 SIGNAL if message.member == "NameOwnerChanged" => {
                     let bar_arrived = message
                         .texts()
@@ -204,7 +291,7 @@ impl Bus {
         }
     }
 
-    fn respond(&mut self, call: &Message, events: &Sender<Event>) -> Result<()> {
+    fn respond(&mut self, call: &Message, events: &Sender<Event>, news: News) -> Result<()> {
         let mut body = Packer::default();
         let mut asked = Unpacker {
             bytes: &call.body,
@@ -259,10 +346,10 @@ impl Bus {
                 )
             }
             "GetAll" => {
-                body.properties(&PROPERTIES, Packer::property);
+                body.properties(&PROPERTIES, |body, name| body.property(name, news));
                 self.answer(call, ANSWER, &[(8, "g", "a{sv}")], &body)
             }
-            "Get" if body.property(&call.texts().nth(1).unwrap_or_default()) => {
+            "Get" if body.property(&call.texts().nth(1).unwrap_or_default(), news) => {
                 self.answer(call, ANSWER, &[(8, "g", "v")], &body)
             }
             "Introspect" => {
@@ -297,7 +384,7 @@ fn description() -> String {
         .map(|name| format!(r#"<method name="{name}"><arg type="i" direction="in"/><arg type="i" direction="in"/></method>"#))
         .concat();
     format!(
-        r#"<node name="{PLACE}"><interface name="{ITEM}">{properties}{clicks}</interface><interface name="org.freedesktop.DBus.Properties"><method name="Get"><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="v" direction="out"/></method><method name="GetAll"><arg type="s" direction="in"/><arg type="a{{sv}}" direction="out"/></method></interface></node>"#
+        r#"<node name="{PLACE}"><interface name="{ITEM}">{properties}{clicks}<signal name="NewIcon"/><signal name="NewToolTip"/></interface><interface name="org.freedesktop.DBus.Properties"><method name="Get"><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="v" direction="out"/></method><method name="GetAll"><arg type="s" direction="in"/><arg type="a{{sv}}" direction="out"/></method></interface></node>"#
     )
 }
 
@@ -310,14 +397,28 @@ mod tests {
         assert!(
             PROPERTIES
                 .iter()
-                .all(|name| Packer::default().property(name))
+                .all(|name| Packer::default().property(name, News::Nothing))
         );
-        assert!(!Packer::default().property("Unheard of"));
+        assert!(!Packer::default().property("Unheard of", News::Nothing));
         assert!(
             MENU_PROPERTIES
                 .iter()
                 .all(|name| Packer::default().menu_property(name))
         );
         assert!(ICONS.iter().all(|png| Pixmap::decode_png(png).is_ok()));
+    }
+
+    #[test]
+    fn news_is_a_dot_on_the_icon() {
+        let icon = |news| {
+            let mut icon = Pixmap::decode_png(ICONS[1]).unwrap();
+            draw_news(&mut icon, news);
+            let color = icon.pixel(51, 51).unwrap().demultiply();
+            [color.red(), color.green(), color.blue()]
+        };
+        let rgb = |color: cosmic_text::Color| [color.r(), color.g(), color.b()];
+        assert_eq!(icon(News::Working), rgb(DARK.caret));
+        assert_eq!(icon(News::NeedsYou), rgb(DARK.warning));
+        assert_ne!(icon(News::Nothing), rgb(DARK.caret));
     }
 }

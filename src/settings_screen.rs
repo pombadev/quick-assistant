@@ -9,7 +9,36 @@ use crate::settings::{Aloud, Settings};
 use crate::size_in_words;
 use crate::speech::Voice;
 
-/// One line of the screen, from the top down.
+/// The screen is in parts, so that each of them fits on a small display.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Page {
+    #[default]
+    General,
+    Voice,
+    Safety,
+}
+
+impl Page {
+    pub const ALL: [Self; 3] = [Self::General, Self::Voice, Self::Safety];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::General => "General",
+            Self::Voice => "Voice",
+            Self::Safety => "Safety",
+        }
+    }
+
+    fn lines(self) -> &'static [Line] {
+        match self {
+            Self::General => &[Line::Assistant, Line::Owner, Line::Ai, Line::Theme],
+            Self::Voice => &[Line::Talks, Line::Listens, Line::Aloud, Line::Voice],
+            Self::Safety => &[Line::Mode, Line::BacksUp],
+        }
+    }
+}
+
+/// One line of the screen.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Line {
     Assistant,
@@ -53,6 +82,7 @@ pub struct Now<'a> {
 }
 
 pub struct SettingsScreen {
+    page: Page,
     /// The name that is being changed, on a card of its own.
     naming: Option<Name>,
     pub problem: Option<String>,
@@ -67,8 +97,9 @@ pub struct SettingsScreen {
 }
 
 impl SettingsScreen {
-    pub fn new(draft: String, box_was_open: bool) -> Self {
+    pub fn new(page: Page, draft: String, box_was_open: bool) -> Self {
         let mut screen = Self {
+            page,
             naming: None,
             problem: None,
             draft,
@@ -91,18 +122,6 @@ impl SettingsScreen {
     }
 
     fn lines(&self) -> Vec<Line> {
-        let all = [
-            Line::Assistant,
-            Line::Owner,
-            Line::Ai,
-            Line::Mode,
-            Line::Talks,
-            Line::Listens,
-            Line::Aloud,
-            Line::Voice,
-            Line::BacksUp,
-            Line::Theme,
-        ];
         let is_shown = |line: &Line| match line {
             Line::Talks => !self.can_hear,
             Line::Listens => self.can_listen,
@@ -110,7 +129,12 @@ impl SettingsScreen {
             Line::Voice => self.voices.len() > 1,
             _ => true,
         };
-        all.into_iter().filter(is_shown).collect()
+        let lines = self.page.lines().iter().copied();
+        lines.filter(is_shown).collect()
+    }
+
+    pub fn turn_to(&mut self, page: Page) {
+        (self.page, self.problem) = (page, None);
     }
 
     pub fn is_naming(&self) -> bool {
@@ -161,14 +185,14 @@ impl SettingsScreen {
 
     /// `typed` is what the field holds now.
     pub fn content(&self, now: &Now, typed: &str) -> Content {
-        let main = |label: &str, key| Button {
-            main: true,
-            key,
-            ..Button::new(label, Press::Next)
-        };
         if let Some(name) = self.naming {
+            let save = Button {
+                main: true,
+                key: "Enter",
+                ..Button::new("Save", Press::Next)
+            };
             let mut content = Content {
-                buttons: vec![main("Save", "Enter"), Button::new("Cancel", Press::Back)],
+                buttons: vec![save, Button::new("Cancel", Press::Back)],
                 typing: true,
                 field_first: true,
                 ..Content::default()
@@ -198,7 +222,13 @@ impl SettingsScreen {
                 .into_iter()
                 .map(|line| self.setting(line, now))
                 .collect(),
-            buttons: vec![main("Done", "")],
+            tabs: Page::ALL
+                .map(|page| Choice {
+                    label: page.name().into(),
+                    lit: page == self.page,
+                    off: false,
+                })
+                .into(),
             ..Content::default()
         }
     }
@@ -218,7 +248,7 @@ impl SettingsScreen {
                     |ai: Ai| format!("To use {}, install its program {}", ai.name(), ai.program());
                 let missing = Ai::ALL.into_iter().filter(is_missing).map(install);
                 Setting::Choice {
-                    label: "Who answers new chats".into(),
+                    label: "Who answers".into(),
                     about: missing.collect::<Vec<_>>().join(". "),
                     choices: Ai::ALL
                         .map(|ai| Choice {
@@ -293,10 +323,7 @@ impl SettingsScreen {
             },
             Line::Theme => Setting::Choice {
                 label: "Colors".into(),
-                about: match now.settings.theme {
-                    Theme::System => "The same as the rest of your desktop".into(),
-                    _ => String::new(),
-                },
+                about: String::new(),
                 choices: Theme::ALL
                     .map(|theme| Choice {
                         label: theme.name().into(),
@@ -313,8 +340,9 @@ impl SettingsScreen {
 pub mod tests {
     use super::*;
 
-    pub fn screen(installed: &[Ai], can_listen: bool) -> SettingsScreen {
+    pub fn screen(page: Page, installed: &[Ai], can_listen: bool) -> SettingsScreen {
         SettingsScreen {
+            page,
             naming: None,
             problem: None,
             draft: String::new(),
@@ -342,9 +370,16 @@ pub mod tests {
             listens: false,
             hearing: Hearing::Missing { left: 1 },
         };
-        for can_listen in [true, false] {
-            let mut screen = screen(&Ai::ALL, can_listen);
+        let mut labels = vec![];
+        let pages = Page::ALL.map(|page| [(page, true), (page, false)]);
+        for (page, can_listen) in pages.into_iter().flatten() {
+            let mut screen = screen(page, &Ai::ALL, can_listen);
             for (line, shown) in screen.content(&now, "").settings.iter().enumerate() {
+                match shown {
+                    Setting::Words { label, .. }
+                    | Setting::Choice { label, .. }
+                    | Setting::Switch { label, .. } => labels.push(label.clone()),
+                }
                 match shown {
                     Setting::Words { .. } => {
                         assert_eq!(screen.set(line, 0), None);
@@ -380,11 +415,14 @@ pub mod tests {
             }
             assert_eq!(screen.set(10, 0), None);
         }
+        labels.sort();
+        labels.dedup();
+        assert_eq!(labels.len(), 10, "every setting is on one of the pages");
     }
 
     #[test]
     fn a_missing_ai_cannot_be_picked() {
-        let mut screen = screen(&[Ai::Claude], true);
+        let mut screen = screen(Page::General, &[Ai::Claude], true);
         assert_eq!(screen.set(2, 1), None);
         assert_eq!(screen.set(2, 0), Some(Change::Ai(Ai::Claude)));
     }
@@ -392,7 +430,7 @@ pub mod tests {
     #[test]
     fn a_name_is_changed_only_when_saved() {
         let settings = Settings::default();
-        let mut screen = screen(&Ai::ALL, true);
+        let mut screen = screen(Page::General, &Ai::ALL, true);
         let named = |assistant: &str, owner: &str| Change::Names {
             assistant: assistant.into(),
             owner: owner.into(),

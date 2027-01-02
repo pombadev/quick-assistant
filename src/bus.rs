@@ -2,6 +2,7 @@
 //! whether the desktop is dark or light.
 use std::io::{BufRead, BufReader, Error, Read, Result, Write};
 use std::os::unix::{fs::MetadataExt, net::UnixStream};
+use std::sync::{Arc, Mutex, PoisonError};
 
 pub const BUS: &str = "org.freedesktop.DBus";
 
@@ -193,6 +194,28 @@ pub struct Bus {
     pub stream: BufReader<UnixStream>,
     /// Messages are numbered.
     sent: u32,
+    /// Held while a message is written, so that two of them do not get mixed up.
+    writing: Arc<Mutex<()>>,
+}
+
+/// Tells everybody who listens that something changed, while another thread waits for messages.
+pub struct Crier {
+    stream: UnixStream,
+    sent: u32,
+    writing: Arc<Mutex<()>>,
+}
+
+impl Crier {
+    /// Far from the numbers that the bus itself counts up.
+    const FIRST: u32 = 1 << 30;
+
+    pub fn cry(&mut self, path: &str, interface: &str, member: &str) -> Result<()> {
+        self.sent += 1;
+        let fields = [(1, "o", path), (2, "s", interface), (3, "s", member)];
+        let message = pack(SIGNAL, Self::FIRST + self.sent, &fields, None, &[]);
+        let _alone = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
+        self.stream.write_all(&message)
+    }
 }
 
 impl Bus {
@@ -219,7 +242,11 @@ impl Bus {
             return Err(Error::other("the bus did not let me in"));
         }
         write!(stream.get_mut(), "BEGIN\r\n")?;
-        let mut bus = Self { stream, sent: 0 };
+        let mut bus = Self {
+            stream,
+            sent: 0,
+            writing: Arc::default(),
+        };
         bus.call(
             BUS,
             "/org/freedesktop/DBus",
@@ -239,7 +266,16 @@ impl Bus {
     ) -> Result<()> {
         self.sent += 1;
         let message = pack(sort, self.sent, fields, answers, &body.0);
+        let _alone = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
         self.stream.get_mut().write_all(&message)
+    }
+
+    pub fn crier(&self) -> Result<Crier> {
+        Ok(Crier {
+            stream: self.stream.get_ref().try_clone()?,
+            sent: 0,
+            writing: self.writing.clone(),
+        })
     }
 
     pub fn call(

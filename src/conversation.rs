@@ -28,7 +28,7 @@ impl App {
         self.speech.is_some()
     }
 
-    fn is_hearing(&self) -> bool {
+    pub fn is_hearing(&self) -> bool {
         matches!(
             self.job.phase,
             Phase::Listening | Phase::Hearing | Phase::HearingReply(_)
@@ -62,7 +62,7 @@ impl App {
         self.card_changed = true;
     }
 
-    fn stop_hearing(&mut self) {
+    pub fn stop_hearing(&mut self) {
         if self.is_hearing() {
             self.ears.cancel();
             self.job.back_from_listening();
@@ -215,6 +215,7 @@ impl App {
             }
             _ => Phase::Listening,
         };
+        self.card.forget_loudness();
         self.card_changed = true;
     }
 
@@ -250,8 +251,8 @@ impl App {
         }
     }
 
-    /// The button does the same as talking over him.
-    pub fn interrupt(&mut self) {
+    /// The stop button does the same as talking over him.
+    fn interrupt(&mut self) {
         if !self.is_speaking() {
             return;
         }
@@ -260,6 +261,34 @@ impl App {
             conversation.last_word = Instant::now();
             self.begin_hearing(true);
             self.ears.listen_on(SILENCE_ENDS_IT);
+        }
+    }
+
+    /// The one button that ends whatever goes on.
+    pub fn stop(&mut self) {
+        let is_working = matches!(self.job.phase, Phase::Working);
+        match (self.is_hearing(), self.is_speaking()) {
+            (true, _) if self.is_conversation() => self.end_conversation(),
+            (true, _) => self.stop_hearing(),
+            (_, true) if self.is_conversation() => self.interrupt(),
+            (_, is_speaking) => {
+                if is_speaking {
+                    self.hush();
+                }
+                if is_working {
+                    self.stop_work();
+                }
+            }
+        }
+        self.card_changed = true;
+    }
+
+    /// The microphone in the box does the same as tapping the keys for talking.
+    pub fn talk(&mut self) {
+        self.listen();
+        if self.is_hearing() && !self.hands_free {
+            self.hands_free = true;
+            self.ears.wait_for_quiet();
         }
     }
 
@@ -316,8 +345,6 @@ impl App {
 
     /// Clicking or typing a reply takes the place of saying it.
     pub fn reply_by_hand(&mut self) {
-        if self.is_conversation() {
-            self.stop_hearing();
-        }
+        self.stop_hearing();
     }
 }

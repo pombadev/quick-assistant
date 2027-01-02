@@ -11,6 +11,8 @@ pub enum Look {
     Normal,
     Strong,
     Code,
+    /// Which of the addresses of this text it opens.
+    Link(usize),
 }
 
 pub type Pieces = Vec<(String, Look)>;
@@ -18,6 +20,7 @@ pub type Pieces = Vec<(String, Look)>;
 pub struct Writer {
     pub fonts: FontSystem,
     pub cache: SwashCache,
+    pub link_color: Color,
     family: Option<&'static str>,
 }
 
@@ -26,6 +29,7 @@ impl Writer {
         let mut writer = Self {
             fonts: FontSystem::new(),
             cache: SwashCache::new(),
+            link_color: Color::rgb(120, 215, 255),
             family: None,
         };
         writer.family = writer.first_installed(&PREFERRED_FONTS);
@@ -65,12 +69,13 @@ impl Writer {
         let mut buffer = Buffer::new(&mut self.fonts, Metrics::new(size, (size * 1.42).round()));
         buffer.set_wrap(Wrap::WordOrGlyph);
         buffer.set_size(Some(width), None);
-        let normal = self.attrs(weight);
+        let (normal, link_color) = (self.attrs(weight), self.link_color);
         let spans = pieces.iter().map(|(text, look)| {
             let attrs = match look {
                 Look::Normal => normal.clone(),
                 Look::Strong => normal.clone().weight(Weight(700)),
                 Look::Code => Attrs::new().family(Family::Monospace),
+                Look::Link(address) => normal.clone().color(link_color).metadata(address + 1),
             };
             (text.as_str(), attrs)
         });
@@ -87,6 +92,23 @@ impl Writer {
         buffer.shape_until_scroll(&mut self.fonts, false);
         buffer
     }
+}
+
+/// Where the links are in a text that was laid out, each with the number of its address: across, down to the line
+/// under it, and how wide and tall its part of this row is.
+pub fn links_in(buffer: &Buffer) -> Vec<(usize, [f32; 4])> {
+    let mut found: Vec<(usize, [f32; 4])> = vec![];
+    for run in buffer.layout_runs() {
+        let first_in_row = found.len();
+        for glyph in run.glyphs.iter().filter(|glyph| glyph.metadata > 0) {
+            let address = glyph.metadata - 1;
+            match found[first_in_row..].last_mut() {
+                Some((last, [x, .., w, _])) if *last == address => *w = glyph.x + glyph.w - *x,
+                _ => found.push((address, [glyph.x, run.line_top, glyph.w, run.line_height])),
+            }
+        }
+    }
+    found
 }
 
 pub fn size_of(buffer: &Buffer) -> (f32, f32) {
@@ -155,9 +177,13 @@ pub fn write(
             break;
         }
         for glyph in run.glyphs {
-            let glyph = glyph.physical((0.0, run.line_y), 1.0);
-            if let Some(image) = writer.cache.get_image(&mut writer.fonts, glyph.cache_key) {
-                stamp(canvas, window, image, glyph.x, glyph.y, color);
+            let ink = glyph.color_opt.unwrap_or(color);
+            let physical = glyph.physical((0.0, run.line_y), 1.0);
+            if let Some(image) = writer
+                .cache
+                .get_image(&mut writer.fonts, physical.cache_key)
+            {
+                stamp(canvas, window, image, physical.x, physical.y, ink);
             }
         }
     }
@@ -218,8 +244,20 @@ pub fn first_line(text: &str) -> String {
         .collect()
 }
 
+/// For words that are only looked at.
 pub fn read_marks(markdown: &str) -> Pieces {
-    let mut pieces = Pieces::new();
+    let mut pieces = read_links(markdown).0;
+    for (_, look) in &mut pieces {
+        if matches!(look, Look::Link(_)) {
+            *look = Look::Normal;
+        }
+    }
+    pieces
+}
+
+/// The text, and the web addresses its links open.
+pub fn read_links(markdown: &str) -> (Pieces, Vec<String>) {
+    let mut read = Reader::default();
     let mut in_code = false;
     for line in markdown.trim_end().lines() {
         if line.trim_start().starts_with("```") {
@@ -227,68 +265,157 @@ pub fn read_marks(markdown: &str) -> Pieces {
             continue;
         }
         if in_code {
-            pieces.push((format!("{line}\n"), Look::Code));
+            read.add(&format!("{line}\n"), Look::Code);
             continue;
         }
         let indent = &line[..line.len() - line.trim_start().len()];
         let body = line.trim_start();
         if let Some(heading) = body.strip_prefix('#') {
-            pieces.push((
-                heading.trim_start_matches('#').trim().to_owned(),
-                Look::Strong,
-            ));
+            read.words(heading.trim_start_matches('#').trim(), Look::Strong);
         } else if let Some(item) = body.strip_prefix("- ").or(body.strip_prefix("* ")) {
-            pieces.push((format!("{indent}•  "), Look::Normal));
-            read_line(item, &mut pieces);
+            read.add(&format!("{indent}•  "), Look::Normal);
+            read.line(item);
         } else {
-            pieces.push((indent.to_owned(), Look::Normal));
-            read_line(body, &mut pieces);
+            read.add(indent, Look::Normal);
+            read.line(body);
         }
-        pieces.push(("\n".into(), Look::Normal));
+        read.add("\n", Look::Normal);
     }
-    if let Some((last, _)) = pieces.last_mut() {
+    if let Some((last, _)) = read.pieces.last_mut() {
         last.truncate(last.trim_end_matches('\n').len());
     }
-    pieces.retain(|(text, _)| !text.is_empty());
-    pieces
+    read.pieces.retain(|(text, _)| !text.is_empty());
+    (read.pieces, read.addresses)
 }
 
-fn read_line(line: &str, pieces: &mut Pieces) {
-    let mut rest = line;
-    while !rest.is_empty() {
-        let marks = [("**", Look::Strong), ("`", Look::Code)];
-        let next = marks
-            .into_iter()
-            .filter_map(|(mark, look)| {
-                let start = rest.find(mark)?;
-                let inside = start + mark.len();
-                let end = inside + rest[inside..].find(mark)?;
-                (end > inside).then_some((start, inside, end, end + mark.len(), look))
-            })
-            .min_by_key(|found| found.0);
-        let Some((start, inside, end, after, look)) = next else {
-            break;
-        };
-        pieces.push((without_link(&rest[..start]), Look::Normal));
-        pieces.push((rest[inside..end].to_owned(), look));
-        rest = &rest[after..];
-    }
-    pieces.push((without_link(rest), Look::Normal));
+#[derive(Default)]
+struct Reader {
+    pieces: Pieces,
+    addresses: Vec<String>,
 }
 
-fn without_link(text: &str) -> String {
-    let mut out = String::new();
-    let mut rest = text;
-    while let Some(middle) = rest.find("](") {
-        let (Some(open), Some(close)) = (rest[..middle].rfind('['), rest[middle..].find(')'))
-        else {
-            break;
-        };
-        out.push_str(&rest[..open]);
-        out.push_str(&rest[open + 1..middle]);
-        rest = &rest[middle + close + 1..];
+impl Reader {
+    fn add(&mut self, text: &str, look: Look) {
+        if !text.is_empty() {
+            self.pieces.push((text.to_owned(), look));
+        }
     }
-    out + rest
+
+    fn line(&mut self, line: &str) {
+        let mut rest = line;
+        while !rest.is_empty() {
+            let marks = [("**", Look::Strong), ("`", Look::Code)];
+            let next = marks
+                .into_iter()
+                .filter_map(|(mark, look)| {
+                    let start = rest.find(mark)?;
+                    let inside = start + mark.len();
+                    let end = inside + rest[inside..].find(mark)?;
+                    (end > inside).then_some((start, inside, end, end + mark.len(), look))
+                })
+                .min_by_key(|found| found.0);
+            let Some((start, inside, end, after, look)) = next else {
+                break;
+            };
+            // The words of a link may have marks of their own.
+            if let Some(link) =
+                next_link(rest).filter(|link| link.start < start && link.end > start)
+            {
+                self.words(&rest[..link.end], Look::Normal);
+                rest = &rest[link.end..];
+                continue;
+            }
+            self.words(&rest[..start], Look::Normal);
+            match look {
+                Look::Code => self.add(&rest[inside..end], look),
+                _ => self.words(&rest[inside..end], look),
+            }
+            rest = &rest[after..];
+        }
+        self.words(rest, Look::Normal);
+    }
+
+    /// Text in one look, except for the links in it.
+    fn words(&mut self, text: &str, look: Look) {
+        let mut rest = text;
+        while let Some(link) = next_link(rest) {
+            self.add(&rest[..link.start], look);
+            let words = link.words.replace("**", "").replace('`', "");
+            if is_web_address(link.address) {
+                self.add(&words, Look::Link(self.addresses.len()));
+                self.addresses.push(link.address.to_owned());
+            } else {
+                self.add(&words, look);
+            }
+            rest = &rest[link.end..];
+        }
+        self.add(rest, look);
+    }
+}
+
+struct Link<'a> {
+    start: usize,
+    end: usize,
+    words: &'a str,
+    address: &'a str,
+}
+
+fn is_web_address(address: &str) -> bool {
+    ["https://", "http://"]
+        .iter()
+        .any(|start| address.len() > start.len() && address.starts_with(start))
+}
+
+/// `[words](address)`, or an address on its own.
+fn next_link(text: &str) -> Option<Link<'_>> {
+    let (named, bare) = (named_link(text), bare_link(text));
+    match (&named, &bare) {
+        (Some(one), Some(other)) if other.start < one.start => bare,
+        (None, _) => bare,
+        _ => named,
+    }
+}
+
+fn named_link(text: &str) -> Option<Link<'_>> {
+    let middle = text.find("](")?;
+    let start = text[..middle].rfind('[')?;
+    let address = &text[middle + 2..];
+    let mut open = 1;
+    let length = address.find(|c| {
+        open += match c {
+            '(' => 1,
+            ')' => -1,
+            _ => 0,
+        };
+        open == 0
+    })?;
+    Some(Link {
+        start,
+        end: middle + 2 + length + 1,
+        words: &text[start + 1..middle],
+        // A title may follow the address.
+        address: address[..length].split_whitespace().next().unwrap_or(""),
+    })
+}
+
+fn bare_link(text: &str) -> Option<Link<'_>> {
+    let start = [text.find("https://"), text.find("http://")]
+        .into_iter()
+        .flatten()
+        .min()?;
+    let length = text[start..]
+        .find(|c: char| c.is_whitespace() || "<>\"*`[]".contains(c))
+        .unwrap_or(text.len() - start);
+    let mut address = text[start..start + length].trim_end_matches(['.', ',', ';', ':', '!', '?']);
+    while address.ends_with(')') && address.matches(')').count() > address.matches('(').count() {
+        address = address[..address.len() - 1].trim_end_matches(['.', ',']);
+    }
+    is_web_address(address).then_some(Link {
+        start,
+        end: start + address.len(),
+        words: address,
+        address,
+    })
 }
 
 #[cfg(test)]
@@ -322,10 +449,59 @@ mod tests {
     }
 
     #[test]
-    fn links_show_only_their_words() {
-        assert_eq!(
-            without_link("see [the page](https://a.b) now"),
-            "see the page now"
-        );
+    fn links_open_web_addresses_only() {
+        let read = |text: &str| {
+            let (pieces, addresses) = read_links(text);
+            let shown: String = pieces.iter().map(|(words, _)| words.as_str()).collect();
+            let links = pieces.into_iter().filter_map(|(words, look)| match look {
+                Look::Link(at) => Some(format!("{words} > {}", addresses[at])),
+                _ => None,
+            });
+            (shown, links.collect::<Vec<_>>())
+        };
+        for (text, shown, links) in [
+            (
+                "see [the page](https://a.b) now",
+                "see the page now",
+                vec!["the page > https://a.b"],
+            ),
+            ("[notes](/home/me/notes.md)", "notes", vec![]),
+            ("[it](javascript:alert)", "it", vec![]),
+            (
+                "**[Café](https://a.b/x \"Title\")**, or [`b`](https://b.c)",
+                "Café, or b",
+                vec!["Café > https://a.b/x", "b > https://b.c"],
+            ),
+            (
+                "(see https://a.b/c_(d)). Also https://e.f, or http://g.h?i=1.",
+                "(see https://a.b/c_(d)). Also https://e.f, or http://g.h?i=1.",
+                vec![
+                    "https://a.b/c_(d) > https://a.b/c_(d)",
+                    "https://e.f > https://e.f",
+                    "http://g.h?i=1 > http://g.h?i=1",
+                ],
+            ),
+            (
+                "[film](https://w.org/Up_(film)) and [half](https://",
+                "film and [half](https://",
+                vec!["film > https://w.org/Up_(film)"],
+            ),
+            ("`curl https://a.b`", "curl https://a.b", vec![]),
+        ] {
+            let links: Vec<String> = links.into_iter().map(str::to_owned).collect();
+            assert_eq!(read(text), (shown.to_owned(), links), "{text}");
+        }
+        assert_eq!(read_marks("[a](https://b)"), [piece("a", Look::Normal)]);
+    }
+
+    #[test]
+    fn a_link_over_two_rows_has_two_places() {
+        let mut writer = Writer::new();
+        let (pieces, _) = read_links("Before [some longer words in a link](https://a.b) after");
+        let buffer = writer.lay_out(&pieces, 16.0, 400, 150.0);
+        let places = links_in(&buffer);
+        assert!(places.len() >= 2);
+        assert!(places.iter().all(|(address, _)| *address == 0));
+        assert!(places[0].1[0] > 30.0 && places[1].1[1] > places[0].1[1]);
     }
 }

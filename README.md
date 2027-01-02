@@ -63,16 +63,22 @@ The niri shortcuts need niri 26.12 or newer: 26.04 refuses the one for talking, 
 `bendy selected`.
 `bendy help` lists everything else it can do.
 
-**Settings:** right-click the robot in the top bar and choose **Settings**, or run `bendy settings`. There you
-change the names, who answers, when it asks for permission, always listening, what happens when you ask with Super+S, its voice, and backups. Every change counts at once. The box can be dark, light, or the same as your desktop.
+**The box** has the same icons at the top all the time: old chats and a new chat on the left; settings, minimize and close on
+the right. An empty box lists your last three chats; one click goes on with one. At the right end of the field is the
+microphone. While the assistant works, speaks or listens, that is the stop button. Under an answer you can copy it or open the
+chat in a terminal, and a click opens the links in it. When it asks you to choose, one click is the answer, except before buying, sending or deleting something online.
+
+**Settings:** click the icon with the two sliders at the top of the box, right-click the robot in the top bar, or run `bendy settings`. They
+have three pages: **General** for the names, who answers and the colors, **Voice** for listening and speaking, and **Safety** for permission and
+backups. Every change counts at once.
 
 It asks before it does anything that needs your permission. To change that, open the settings, or type or say
-`always yes`, `always no`, `afk` or `ask me`. Your choice stays after a restart. The settings and
-`bendy mode` show which one is on.
+`always yes`, `always no`, `away` or `ask me`. Your choice stays after a restart. Unless it is "Ask me", the top of the box shows it, and a click there
+lets you change it.
 
 **Calling it by its name.** With "Always listen" on, saying "Hey Assistant" or "Okay Assistant" opens the box
 and starts a conversation: you can go on talking without a pause, it speaks the answer, and then it listens again, so you
-need not say its name again. **Stop listening** throws away what you said and leaves the
+need not say its name again. While it listens, the field is violet and its bars move with your voice. The stop button throws away what you said and leaves the
 box open. The box stays until you close it.
 
 **When you ask with Super+S**, the settings let you choose what happens:
@@ -81,8 +87,8 @@ box open. The box stays until you close it.
 - **Read aloud:** it also speaks the answer.
 - **Keep talking:** it speaks the answer, then listens again, so you can talk back and forth.
 
-**Talking back and forth.** Call it by its name, or use Super+S with "Keep talking". Ask once, and then just answer. Talk over it, or click **Interrupt**, to stop it in the
-middle. Say "bye", click **End conversation** or close the box to end it. It also ends when you have been silent for a
+**Talking back and forth.** Call it by its name, or use Super+S with "Keep talking". Ask once, and then just answer. Talk over it, or click the stop button, to stop it in the
+middle. Say "bye", click the stop button while it listens, or close the box to end it. It also ends when you have been silent for a
 minute. It asks aloud when it needs your permission, and you can say yes or no. Buying, sending or deleting something online
 needs a click or a typed yes. The microphone is open during the whole conversation and cannot tell who is talking, so other
 people or a television nearby can answer for you.
@@ -92,7 +98,7 @@ people or a television nearby can answer for you.
 ([Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0)) and [telmo](https://github.com/mesa-hills-research/telmo). That
 takes about a quarter of a second and, only for that moment, 500 MB of memory.
 
-**Reading aloud.** Ask something else or close the box to make it quiet. Of a long answer it reads only the start, and it leaves out code. The
+**Reading aloud.** Click the stop button, ask something else or close the box to make it quiet. Of a long answer it reads only the start, and it leaves out code. The
 speech is made on this computer, in English only. The voice is loaded for each answer (about 200 MB of memory) and let go
 after it.
 
@@ -128,10 +134,13 @@ The dash next to the closing cross puts the box into the robot's head, and only 
 to get the box back. It comes out by itself when Claude has a question or is done.
 
 The box shows the whole chat: scroll up, or press Page Up, for earlier messages. After 30 minutes without use
-a new chat starts.
+a new chat starts. You find the old ones behind the clock icon.
+
+While the box is closed, a blue dot on the robot in the top bar says that it is still working, and a yellow one that it needs your
+answer.
 
 **Reminders:** say or type "remind me at 5 to call the bank" or "tell me in 20 minutes to take the pizza out". It comes up
-at that time, also in AFK mode, and says it aloud unless you chose "Only show". Click the reminder to answer it, for example
+at that time, also when you are "Away", and says it aloud unless you chose "Only show". Click the reminder to answer it, for example
 "again in 10 minutes". Reminders can come back on the days of the week you choose. What came while the computer was off or
 asleep is shown when it is back.
 
@@ -150,11 +159,11 @@ Ask "what is planned?" to see everything, and "cancel the one about the calendar
 **Files:** drag files or folders from a file manager onto the robot or the box, then ask about them. Dropping
 something lets Claude read it without asking again. Changing it still needs your yes.
 
-**Several things at once:** while something is running, press **Ask something else**, or close the box and
+**Several things at once:** while something is running, click the plus at the top, or close the box and
 open it again. Up to 4 can run at the same time. The others are listed at the top of the box; click one to
 open it. If the box is closed when something is done, a small note comes up; click it for the answer.
 
-**Undo:** files are copied before Claude changes them. An **Undo** button then appears under the answer, or type
+**Undo:** files are copied before Claude changes them. **Undo** then appears under the answer, or type
 `undo`. It lists what will be put back before doing it. The copies are deleted when you move on: when you ask the next
 thing, start a new chat, open the terminal or close the box. To have no copies at all, and no Undo, turn off "Back up
 files before changing them" in the settings. Know its limits:
@@ -171,7 +180,7 @@ files before changing them" in the settings. Know its limits:
 The robot watches your mouse while it is on screen. It gets only the position, never a picture. Tested on niri
 26.12; where the desktop does not tell the position, the robot sees the mouse only over its own windows.
 
-**Another AI:** with `agy` installed, pick Claude or Antigravity under "Who answers new chats" in the settings. A chat stays with the AI it began with, so picking another one starts a new chat. Questions, modes,
+**Another AI:** with `agy` installed, pick Claude or Antigravity under "Who answers" in the settings. A chat stays with the AI it began with, so picking another one starts a new chat. Questions, modes,
 Undo, dropped files and looking at the screen work the same. What differs with Antigravity:
 
 - It cannot use your Chrome. It can search the web and open pages for you.

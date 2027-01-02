@@ -32,6 +32,11 @@ pub struct Colors {
     pub removed: Color,
     pub added: Color,
     pub caret: Color,
+    /// Always stands for the user: the microphone is open for them.
+    pub voice: Color,
+    pub voice_hover: Fill,
+    pub voice_field: Fill,
+    pub on_voice: Color,
     pub selected: Color,
 }
 
@@ -62,6 +67,10 @@ pub static DARK: Colors = Colors {
     removed: Color::rgb(255, 157, 145),
     added: Color::rgb(143, 224, 168),
     caret: Color::rgb(120, 215, 255),
+    voice: Color::rgb(185, 166, 245),
+    voice_hover: [205, 190, 250, 255],
+    voice_field: [47, 41, 68, 255],
+    on_voice: Color::rgb(23, 20, 29),
     selected: Color::rgb(66, 84, 122),
 };
 
@@ -73,7 +82,7 @@ pub static LIGHT: Colors = Colors {
     button: [228, 224, 216, 255],
     button_hover: [214, 209, 199, 255],
     bubble: [238, 235, 228, 255],
-    own_bubble: [207, 230, 245, 255],
+    own_bubble: [224, 215, 248, 255],
     option: [241, 238, 231, 255],
     lit_option: [225, 240, 249, 255],
     lit: [20, 112, 164, 255],
@@ -92,6 +101,10 @@ pub static LIGHT: Colors = Colors {
     removed: Color::rgb(176, 44, 32),
     added: Color::rgb(18, 112, 56),
     caret: Color::rgb(20, 112, 164),
+    voice: Color::rgb(104, 74, 190),
+    voice_hover: [124, 94, 208, 255],
+    voice_field: [236, 230, 251, 255],
+    on_voice: Color::rgb(255, 255, 255),
     selected: Color::rgb(176, 214, 240),
 };
 
@@ -172,6 +185,11 @@ mod tests {
                 (c.on_main, c.main_button_hover),
                 (c.warning, c.background),
                 (c.caret, c.background),
+                (c.caret, c.bubble),
+                (c.text, c.voice_field),
+                (c.voice, c.voice_field),
+                (c.on_voice, c.voice.as_rgba()),
+                (c.on_voice, c.voice_hover),
                 (c.added, c.background),
                 (c.added, c.code_box),
                 (c.removed, c.code_box),

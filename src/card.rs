@@ -1,7 +1,11 @@
 use crate::changes::{Line, Shade};
+use crate::chats::Old;
 use crate::colors::{Colors, DARK};
+use crate::mode::Mode;
 use crate::robot::rounded;
-use crate::text::{Look, Pieces, Window, Writer, paint, read_marks, size_of, write};
+use crate::text::{
+    Look, Pieces, Window, Writer, links_in, paint, read_links, read_marks, size_of, write,
+};
 use cosmic_text::{
     Action, Buffer, Color, Cursor, Edit, Editor, Metrics, Motion, Selection, Shaping, Wrap,
 };
@@ -22,6 +26,20 @@ const TALLEST_DETAIL: f32 = 200.0;
 const DETAIL_LINE: f32 = 20.0;
 const SETTING_SIDE: f32 = 16.0;
 const PILL: f32 = 32.0;
+/// The row of icons at the top.
+const ICONS_TOP: f32 = 14.0;
+const ICON: f32 = 30.0;
+const ICON_STEP: f32 = 36.0;
+const MOST_CHATS_SEEN: usize = 8;
+const CHAT_ROW: f32 = 32.0;
+/// The bars that show how loud the user speaks.
+const BARS: usize = 12;
+const BAR_STEP: f32 = 5.0;
+const TALLEST_BAR: f32 = 24.0;
+/// Speech as quiet as this, and as loud as this, makes the shortest and the tallest bar.
+const QUIETEST: f32 = 80.0;
+const LOUDEST: f32 = 4000.0;
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Press {
     Yes,
@@ -29,11 +47,20 @@ pub enum Press {
     Pick(usize),
     Confirm,
     Back,
-    StopListening,
-    Interrupt,
-    EndConversation,
+    /// Whatever goes on right now: he listens, speaks or works.
     Stop,
+    Talk,
     NewChat,
+    History,
+    /// Goes on with this old chat.
+    Chat(String),
+    Settings,
+    /// The settings about what he may do.
+    Safety,
+    Page(usize),
+    Copy,
+    /// Opens a web address.
+    Link(String),
     OpenTerminal,
     /// Brings back the minimized terminal.
     ShowTerminal,
@@ -148,9 +175,16 @@ impl Button {
 
 #[derive(Default, Clone, PartialEq)]
 pub struct Content {
+    /// The icons for old chats and the settings.
+    pub has_tools: bool,
+    pub can_start_new: bool,
+    /// Shown at the top, because it is not the usual one.
+    pub mode: Option<Mode>,
     pub can_fold: bool,
     pub has_minimized_terminal: bool,
     pub jobs: Vec<Row>,
+    pub chats_title: &'static str,
+    pub chats: Rc<Vec<Old>>,
     /// What was said in this chat before, above the current question and scrolled along with the answer.
     pub past: Rc<Vec<(String, String)>>,
     /// What the AI is doing or what went wrong, at the end of the talk.
@@ -164,7 +198,12 @@ pub struct Content {
     pub earlier: Vec<(String, String)>,
     pub detail: Vec<Line>,
     pub note: String,
+    /// Small ones under the answer.
+    pub quiet_buttons: Vec<Button>,
     pub options: Vec<Opt>,
+    /// A click on a choice is the answer.
+    pub picks_at_once: bool,
+    pub tabs: Vec<Choice>,
     pub settings: Vec<Setting>,
     pub buttons: Vec<Button>,
     pub beside_buttons: String,
@@ -177,6 +216,10 @@ pub struct Content {
     /// Shown while nothing is typed, instead of the usual words.
     pub hint: &'static str,
     pub wants_yes: bool,
+    /// The microphone is open. The field shows that, and these words while nothing is typed.
+    pub hears: Option<&'static str>,
+    /// At the right end of the field: the microphone, or the button that stops what goes on.
+    pub field_button: Option<Press>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -217,6 +260,9 @@ struct Said {
     bubble: Area,
     color: Color,
     fill: [u8; 4],
+    addresses: Vec<String>,
+    /// Counted from the first letter.
+    links: Vec<(usize, Area)>,
 }
 
 impl Said {
@@ -259,6 +305,7 @@ struct Setter {
 enum SetterLook {
     Pill { label: Buffer, lit: bool, off: bool },
     Switch { whole: Area, on: bool },
+    Row,
 }
 
 struct Block {
@@ -289,15 +336,26 @@ pub struct Card {
     jobs: Vec<(Area, Row)>,
     /// Each with the spot that leaves it out.
     attached: Vec<(Area, Area)>,
+    chats: Vec<(Area, String)>,
+    /// In rows, as far as there are more than fit.
+    chats_scroll: f32,
     options: Vec<(Area, Opt)>,
-    /// The boxes behind the settings, and what can be clicked in them.
-    settings: Vec<Area>,
+    /// What is shown in a choice under the mouse, and in one that Enter takes.
+    pick_hints: Option<[Buffer; 2]>,
+    /// The box behind the settings, the lines in it, and what can be clicked there.
+    settings: Option<Area>,
+    setting_lines: Vec<f32>,
     setters: Vec<Setter>,
     buttons: Vec<(Area, Buffer, Option<Buffer>, Button)>,
+    quiet_buttons: Vec<(Area, Buffer, Press)>,
     field: Option<Area>,
-    close: Area,
-    fold: Option<Area>,
-    terminal: Option<Area>,
+    /// Where the text begins, from the left edge of the field.
+    field_inset: f32,
+    field_button: Option<(Area, Press)>,
+    /// How tall the bars are, from 0 to 1, the latest at the end.
+    loudness: [f32; BARS],
+    controls: Vec<(Area, Icon, Press)>,
+    mode: Option<(Area, Buffer, Color)>,
     height: f32,
     scroll: f32,
     /// The user looks at another part of the talk than the current question.
@@ -329,14 +387,21 @@ impl Card {
             dividers: vec![],
             jobs: vec![],
             attached: vec![],
+            chats: vec![],
+            chats_scroll: 0.0,
             options: vec![],
-            settings: vec![],
+            pick_hints: None,
+            settings: None,
+            setting_lines: vec![],
             setters: vec![],
             buttons: vec![],
+            quiet_buttons: vec![],
             field: None,
-            close: Area::default(),
-            fold: None,
-            terminal: None,
+            field_inset: BUBBLE_SIDE,
+            field_button: None,
+            loudness: [0.0; BARS],
+            controls: vec![],
+            mode: None,
             height: 0.0,
             scroll: 0.0,
             has_scrolled: false,
@@ -353,6 +418,7 @@ impl Card {
 
     pub fn use_colors(&mut self, colors: &'static Colors) {
         self.colors = colors;
+        self.writer.link_color = colors.caret;
         // What is kept laid out has its colours in it.
         self.past.scale = 0.0;
         self.detail.scale = 0.0;
@@ -383,9 +449,23 @@ impl Card {
             .with_buffer_mut(|buffer| buffer.set_text("", &attrs, Shaping::Advanced, None));
     }
 
+    /// How loud the user speaks at this moment. Says whether the bars changed.
+    pub fn heard(&mut self, loudness: f32) -> bool {
+        let before = self.loudness;
+        self.loudness.rotate_left(1);
+        let size = (loudness / QUIETEST).max(1.0).ln() / (LOUDEST / QUIETEST).ln();
+        self.loudness[BARS - 1] = (size.min(1.0) * 20.0).round() / 20.0;
+        self.loudness != before
+    }
+
+    pub fn forget_loudness(&mut self) {
+        self.loudness = [0.0; BARS];
+    }
+
     /// Back to the current question and its answer.
     pub fn scroll_to_top(&mut self) {
         self.scroll = 0.0;
+        self.chats_scroll = 0.0;
         self.has_scrolled = false;
     }
 
@@ -395,63 +475,24 @@ impl Card {
         let s = scale;
         let inner = WIDTH - PADDING * 2.0;
         let mut content = self.content.clone();
-        let mut y = PADDING - 4.0;
         self.blocks.clear();
-        self.close = Area {
-            x: WIDTH - 42.0,
-            y: 10.0,
-            w: 30.0,
-            h: 30.0,
-        };
-        self.fold = content.can_fold.then_some(Area {
-            x: self.close.x - 32.0,
-            ..self.close
-        });
-        let beside = self.fold.unwrap_or(self.close);
-        self.terminal = content.has_minimized_terminal.then_some(Area {
-            x: beside.x - 32.0,
-            ..beside
-        });
-        let controls = self.terminal.unwrap_or(beside).x;
-        let beside_controls = controls - PADDING - 4.0;
-
         self.dividers.clear();
+        let beside_controls = self.lay_out_controls(&content);
+        let mut y = if content.has_tools {
+            ICONS_TOP + ICON + 9.0
+        } else {
+            ICONS_TOP + 1.0
+        };
+
         self.jobs.clear();
         for row in std::mem::take(&mut content.jobs) {
-            // The first row makes room for the closing cross.
-            let right = if self.jobs.is_empty() {
-                controls - 4.0
-            } else {
-                WIDTH - PADDING + 10.0
-            };
-            let area = Area {
-                x: PADDING - 10.0,
-                y,
-                w: right - PADDING + 10.0,
-                h: 30.0,
-            };
-            self.add_text(
-                vec![(row.state.into(), Look::Normal)],
-                14.0,
-                400,
-                row.sign
-                    .map_or(self.colors.dim, |sign| sign.color(self.colors)),
-                y + 5.5,
-                120.0,
-            );
-            let state = self.blocks.last_mut().map_or(0.0, |block| {
-                block.area.x = right - 10.0 - block.area.w;
-                block.area.x
-            });
-            self.add_line(
-                &row.label,
-                15.0,
-                self.colors.dim,
-                (PADDING + 18.0, y + 5.0),
-                state - PADDING - 34.0,
-            );
+            let color = row
+                .sign
+                .map_or(self.colors.dim, |sign| sign.color(self.colors));
+            let label = (row.label.as_str(), self.colors.dim, PADDING + 18.0);
+            let area = self.add_row(label, (row.state, color), y);
             self.jobs.push((area, row));
-            y += 32.0;
+            y += CHAT_ROW;
         }
         let has_jobs = !self.jobs.is_empty();
         if has_jobs {
@@ -460,25 +501,15 @@ impl Card {
             y += GAP + 2.0;
         }
 
-        if !content.step.is_empty() {
-            self.add_text(
-                vec![(content.step.clone(), Look::Normal)],
-                15.0,
-                400,
-                self.colors.dim,
-                y - 1.0,
-                80.0,
-            );
-        }
-        // The talk has the full width, so it starts below the cross.
-        let top_of_talk = if has_jobs {
-            y
-        } else {
-            self.close.y + self.close.h + 6.0
-        };
+        // The talk has the full width, so it starts below the icons.
+        let top_of_talk = y.max(ICONS_TOP + ICON + 6.0);
         let below_talk = self.lay_out_talk(&content, top_of_talk);
         if self.talk.is_some() {
             y = below_talk;
+        }
+        self.quiet_buttons.clear();
+        if !content.quiet_buttons.is_empty() {
+            y = self.lay_out_quiet_buttons(&content.quiet_buttons, y - 5.0) + GAP - 4.0;
         }
         let mut under_earlier = None;
         for (question, answer) in std::mem::take(&mut content.earlier) {
@@ -494,7 +525,7 @@ impl Card {
             y += GAP + 5.0;
         }
         if !content.headline.is_empty() {
-            let room = if self.talk.is_none() && !has_jobs {
+            let room = if self.talk.is_none() && !content.has_tools {
                 beside_controls
             } else {
                 inner
@@ -507,6 +538,11 @@ impl Card {
                 y,
                 room,
             ) + GAP;
+        }
+
+        self.chats.clear();
+        if !content.chats_title.is_empty() {
+            y = self.lay_out_chats(content.chats_title, &content.chats, y) + GAP - 4.0;
         }
 
         self.code_box = None;
@@ -547,10 +583,10 @@ impl Card {
             ) + GAP;
         }
 
-        self.field = None;
+        (self.field, self.field_button) = (None, None);
         self.attached.clear();
         if content.typing && content.field_first {
-            y = self.lay_out_field(&content.attached, y, beside_controls);
+            y = self.lay_out_field(&content, y);
             if !content.below_field.is_empty() {
                 y = self.add_text(
                     read_marks(&content.below_field),
@@ -564,7 +600,13 @@ impl Card {
         }
 
         self.options.clear();
-        for option in content.options {
+        self.pick_hints = content.picks_at_once.then(|| {
+            ["Click to choose", "Enter"].map(|hint| {
+                let hint = vec![(hint.to_owned(), Look::Normal)];
+                self.writer.lay_out(&hint, 14.5 * s, 400, inner * s)
+            })
+        });
+        for option in std::mem::take(&mut content.options) {
             let top = y;
             let label = vec![(option.label.clone(), Look::Normal)];
             let mut texts = vec![(label, 16.0, 600, self.colors.text)];
@@ -622,28 +664,35 @@ impl Card {
             y += GAP - 6.0;
         }
 
-        self.settings.clear();
         self.setters.clear();
-        for (at, setting) in content.settings.iter().enumerate() {
-            y = self.lay_out_setting(at, setting, y) + 8.0;
+        self.setting_lines.clear();
+        if !content.tabs.is_empty() {
+            self.lay_out_pills(&content.tabs, (PADDING, y), Press::Page);
+            y += PILL + GAP;
         }
-        if !self.settings.is_empty() {
-            y += GAP - 8.0;
+        self.settings = None;
+        if !content.settings.is_empty() {
+            let top = y;
+            for (at, setting) in content.settings.iter().enumerate() {
+                if at > 0 {
+                    self.setting_lines.push(y);
+                }
+                y = self.lay_out_setting(at, setting, y);
+            }
+            self.settings = Some(Area {
+                x: PADDING,
+                y: top,
+                w: inner,
+                h: y - top,
+            });
+            y += GAP;
         }
 
         self.buttons.clear();
         if !content.buttons.is_empty() {
-            let alone = y < PADDING;
-            let right = if alone {
-                controls - 8.0
-            } else {
-                WIDTH - PADDING
-            };
-            if alone {
-                self.move_controls(y + (40.0 - self.close.h) / 2.0);
-            }
+            let right = WIDTH - PADDING;
             let mut x = PADDING;
-            for button in content.buttons {
+            for button in std::mem::take(&mut content.buttons) {
                 let pieces: Pieces = vec![(shorten(&button.label, 56), Look::Normal)];
                 let buffer = self.writer.lay_out(&pieces, 15.0 * s, 600, inner * s);
                 let key = (!button.key.is_empty()).then(|| {
@@ -696,53 +745,200 @@ impl Card {
         }
 
         if content.typing && !content.field_first {
-            y = self.lay_out_field(&content.attached, y, beside_controls);
+            y = self.lay_out_field(&content, y);
         }
         self.height = y - GAP + PADDING - 4.0;
         self.height.ceil() as u32
     }
 
+    /// The icons at the top. Gives the room that is left for words beside them.
+    fn lay_out_controls(&mut self, content: &Content) -> f32 {
+        let place = |x: f32| Area {
+            x,
+            y: ICONS_TOP,
+            w: ICON,
+            h: ICON,
+        };
+        self.controls.clear();
+        let mut right = WIDTH - PADDING - ICON + 4.0;
+        let on_right = [
+            (true, Icon::Cross, Press::Close),
+            (content.can_fold, Icon::Dash, Press::Fold),
+            (content.has_tools, Icon::Settings, Press::Settings),
+            (
+                content.has_minimized_terminal,
+                Icon::Terminal,
+                Press::ShowTerminal,
+            ),
+        ];
+        for (_, icon, press) in on_right.into_iter().filter(|(is_shown, ..)| *is_shown) {
+            self.controls.push((place(right), icon, press));
+            right -= ICON_STEP;
+        }
+        let mut left = PADDING - 4.0;
+        let on_left = [
+            (content.has_tools, Icon::History, Press::History),
+            (content.can_start_new, Icon::Plus, Press::NewChat),
+        ];
+        for (_, icon, press) in on_left.into_iter().filter(|(is_shown, ..)| *is_shown) {
+            self.controls.push((place(left), icon, press));
+            left += ICON_STEP;
+        }
+        left += 4.0;
+        self.mode = content.mode.map(|mode| {
+            let (words, s) = (vec![(mode.name().to_owned(), Look::Normal)], self.scale);
+            let label = self.writer.lay_out(&words, 13.5 * s, 600, WIDTH * s);
+            let area = Area {
+                x: left,
+                y: ICONS_TOP + 2.5,
+                w: size_of(&label).0 / s + 22.0,
+                h: 25.0,
+            };
+            left += area.w + 12.0;
+            let color = match mode {
+                Mode::AlwaysYes => self.colors.warning,
+                _ => self.colors.dim,
+            };
+            (area, label, color)
+        });
+        if !content.step.is_empty() {
+            let step = vec![(content.step.clone(), Look::Normal)];
+            self.add_text(step, 15.0, 400, self.colors.dim, ICONS_TOP + 4.5, 80.0);
+            if let Some(block) = self.blocks.last_mut().filter(|_| content.has_tools) {
+                block.area.x = left + 2.0;
+            }
+        }
+        right + ICON_STEP - PADDING - 8.0
+    }
+
+    /// Some words on the left and a few at the right end. Gives the area to click.
+    fn add_row(
+        &mut self,
+        (label, color, x): (&str, Color, f32),
+        (end, end_color): (&str, Color),
+        y: f32,
+    ) -> Area {
+        let end = vec![(end.to_owned(), Look::Normal)];
+        self.add_text(end, 14.0, 400, end_color, y + 5.5, 160.0);
+        let end = self.blocks.last_mut().map_or(0.0, |block| {
+            block.area.x = WIDTH - PADDING - block.area.w;
+            block.area.x
+        });
+        self.add_line(label, 15.5, color, (x, y + 4.0), end - x - 16.0);
+        Area {
+            x: PADDING - 10.0,
+            y,
+            w: WIDTH - PADDING * 2.0 + 20.0,
+            h: 30.0,
+        }
+    }
+
+    fn lay_out_chats(&mut self, title: &str, chats: &[Old], mut y: f32) -> f32 {
+        let title = vec![(title.to_owned(), Look::Normal)];
+        y = self.add_text(title, 14.0, 400, self.colors.dim, y, WIDTH) + 4.0;
+        let hidden = chats.len().saturating_sub(MOST_CHATS_SEEN);
+        self.chats_scroll = self.chats_scroll.clamp(0.0, hidden as f32);
+        let first = self.chats_scroll.round() as usize;
+        for old in chats.iter().skip(first).take(MOST_CHATS_SEEN) {
+            let label = (old.asked.as_str(), self.colors.text, PADDING);
+            let area = self.add_row(label, (&old.when, self.colors.dim), y);
+            self.chats.push((area, old.chat.clone()));
+            y += CHAT_ROW;
+        }
+        y
+    }
+
+    fn lay_out_quiet_buttons(&mut self, buttons: &[Button], y: f32) -> f32 {
+        let s = self.scale;
+        let mut x = PADDING + 2.0;
+        for button in buttons {
+            let words = vec![(button.label.clone(), Look::Normal)];
+            let label = self.writer.lay_out(&words, 14.0 * s, 400, WIDTH * s);
+            let area = Area {
+                x,
+                y,
+                w: size_of(&label).0 / s + 38.0,
+                h: 28.0,
+            };
+            x += area.w + 2.0;
+            self.quiet_buttons.push((area, label, button.press.clone()));
+        }
+        y + 28.0
+    }
+
+    /// Gives where the last row of them begins.
+    fn lay_out_pills(
+        &mut self,
+        choices: &[Choice],
+        (left, mut y): (f32, f32),
+        press: impl Fn(usize) -> Press,
+    ) -> f32 {
+        let (mut x, right) = (left, WIDTH - PADDING - SETTING_SIDE);
+        for (number, choice) in choices.iter().enumerate() {
+            let pill = self.add_pill(choice, (x, y), press(number));
+            if x > left && x + pill.area.w > right {
+                (x, y) = (left, y + PILL + 6.0);
+                (pill.area.x, pill.area.y) = (x, y);
+            }
+            x += pill.area.w + 6.0;
+        }
+        y
+    }
+
     fn lay_out_setting(&mut self, at: usize, setting: &Setting, top: f32) -> f32 {
         let (left, right) = (PADDING + SETTING_SIDE, WIDTH - PADDING - SETTING_SIDE);
-        let mut y = top + 11.0;
+        let mut y = top + 12.0;
         match setting {
             Setting::Words { label, value } => {
-                let change = self.add_pill("Change", (0.0, top + 7.0), Press::Set(at, 0));
-                change.area.x = right + 6.0 - change.area.w;
-                let end = change.area.x;
-                self.add_line(label, 16.0, self.colors.dim, (left, y), 200.0);
-                let after = self.blocks.last().map_or(left, |b| b.area.x + b.area.w);
+                y = self.add_setting_text(label, "", top + 13.0, 200.0) + 14.0;
+                let after = self.blocks.last().map_or(left, |b| b.area.x + b.area.w) + 20.0;
                 self.add_line(
                     value,
                     16.0,
-                    self.colors.text,
-                    (after + 8.0, y),
-                    end - after - 20.0,
+                    self.colors.dim,
+                    (after, top + 13.0),
+                    right - after,
                 );
-                y = top + 46.0;
+                if let Some(block) = self.blocks.last_mut() {
+                    block.area.x = right - block.area.w;
+                }
+                self.setters.push(Setter {
+                    area: Area {
+                        x: PADDING,
+                        y: top,
+                        w: WIDTH - PADDING * 2.0,
+                        h: y - top,
+                    },
+                    press: Press::Set(at, 0),
+                    look: SetterLook::Row,
+                });
             }
             Setting::Choice {
                 label,
                 about,
                 choices,
             } => {
-                y = self.add_setting_text(label, about, y, right - left) + 9.0;
-                let mut x = left;
-                for (number, choice) in choices.iter().enumerate() {
-                    let pill = self.add_pill(&choice.label, (x, y), Press::Set(at, number));
-                    if x > left && x + pill.area.w > right {
-                        (x, y) = (left, y + PILL + 6.0);
-                        (pill.area.x, pill.area.y) = (x, y);
+                let press = |number| Press::Set(at, number);
+                let first = self.setters.len();
+                self.lay_out_pills(choices, (left, top + 9.0), press);
+                let pills = &self.setters[first..];
+                let width = pills.last().map_or(0.0, |pill| pill.area.x + pill.area.w) - left;
+                let is_one_row = pills.iter().all(|pill| pill.area.y == top + 9.0);
+                let words = vec![(label.clone(), Look::Normal)];
+                let s = self.scale;
+                let label_width = size_of(&self.writer.lay_out(&words, 16.0 * s, 600, 9e3)).0 / s;
+                if about.is_empty() && is_one_row && label_width + width + 20.0 < right - left {
+                    for pill in &mut self.setters[first..] {
+                        pill.area.x += right - left - width;
                     }
-                    if let SetterLook::Pill { lit, off, .. } = &mut pill.look {
-                        (*lit, *off) = (choice.lit, choice.off);
-                    }
-                    x += pill.area.w + 6.0;
+                    return self.add_setting_text(label, "", top + 13.0, right - left) + 14.0;
                 }
-                y += PILL + 13.0;
+                self.setters.truncate(first);
+                y = self.add_setting_text(label, about, y, right - left) + 9.0;
+                y = self.lay_out_pills(choices, (left, y), press) + PILL + 14.0;
             }
             Setting::Switch { label, about, on } => {
-                y = self.add_setting_text(label, about, y, right - left - 62.0) + 12.0;
+                y = self.add_setting_text(label, about, y, right - left - 62.0) + 13.0;
                 let whole = Area {
                     x: PADDING,
                     y: top,
@@ -761,12 +957,6 @@ impl Card {
                 });
             }
         }
-        self.settings.push(Area {
-            x: PADDING,
-            y: top,
-            w: WIDTH - PADDING * 2.0,
-            h: y - top,
-        });
         y
     }
 
@@ -786,8 +976,8 @@ impl Card {
         y
     }
 
-    fn add_pill(&mut self, label: &str, (x, y): (f32, f32), press: Press) -> &mut Setter {
-        let pieces = vec![(label.to_owned(), Look::Normal)];
+    fn add_pill(&mut self, choice: &Choice, (x, y): (f32, f32), press: Press) -> &mut Setter {
+        let pieces = vec![(choice.label.clone(), Look::Normal)];
         let s = self.scale;
         let label = self.writer.lay_out(&pieces, 14.5 * s, 600, WIDTH * s);
         self.setters.push(Setter {
@@ -800,8 +990,8 @@ impl Card {
             press,
             look: SetterLook::Pill {
                 label,
-                lit: false,
-                off: false,
+                lit: choice.lit,
+                off: choice.off,
             },
         });
         self.setters.last_mut().expect("one was just added")
@@ -809,8 +999,16 @@ impl Card {
 
     fn draw_settings(&mut self, canvas: &mut PixmapMut) {
         let s = self.scale;
-        for area in &self.settings {
-            fill_round(canvas, *area, 12.0, self.colors.option, s);
+        if let Some(area) = self.settings {
+            fill_round(canvas, area, 12.0, self.colors.option, s);
+            for y in &self.setting_lines {
+                let line = Area {
+                    y: *y,
+                    h: 1.0,
+                    ..area
+                };
+                fill_round(canvas, line, 0.0, self.colors.button, s);
+            }
         }
         for setter in &mut self.setters {
             let area = setter.area;
@@ -818,6 +1016,10 @@ impl Card {
                 .mouse
                 .is_some_and(|mouse| setter_area(setter).holds(mouse));
             match &mut setter.look {
+                SetterLook::Row if hovered => {
+                    fill_round(canvas, area, 12.0, self.colors.button, s);
+                }
+                SetterLook::Row => {}
                 SetterLook::Pill { label, lit, off } => {
                     let (fill, ink) = match (*lit, *off) {
                         (true, _) => (self.colors.lit, self.colors.on_lit),
@@ -875,7 +1077,8 @@ impl Card {
     }
 
     /// The field to type in, below what goes along with the question.
-    fn lay_out_field(&mut self, attached: &[String], mut y: f32, beside_controls: f32) -> f32 {
+    fn lay_out_field(&mut self, content: &Content, mut y: f32) -> f32 {
+        let attached = &content.attached;
         let (s, inner) = (self.scale, WIDTH - PADDING * 2.0);
         for (at, label) in attached.iter().enumerate() {
             let area = Area {
@@ -902,38 +1105,44 @@ impl Card {
             ));
             y += if at + 1 == attached.len() { 44.0 } else { 40.0 };
         }
-        let alone = y < PADDING;
-        let across = if alone { beside_controls - 4.0 } else { inner };
+        self.field_inset = match content.hears {
+            Some(_) => BUBBLE_SIDE + BARS as f32 * BAR_STEP + 10.0,
+            None => BUBBLE_SIDE,
+        };
+        let button_room = match content.field_button {
+            Some(_) => 48.0,
+            None => BUBBLE_SIDE,
+        };
+        let across = inner - self.field_inset - button_room;
         let fonts = &mut self.writer.fonts;
         let tall = self.input.with_buffer_mut(|buffer| {
             buffer.set_metrics(Metrics::new(16.0 * s, (23.0 * s).round()));
             buffer.set_wrap(Wrap::WordOrGlyph);
-            buffer.set_size(Some((across - 28.0) * s), None);
+            buffer.set_size(Some(across * s), None);
             buffer.shape_until_scroll(fonts, false);
             (size_of(buffer).1 / s).clamp(23.0, TALLEST_INPUT)
         });
-        let (width, height) = ((across - 28.0) * s, tall * s);
+        let (width, height) = (across * s, tall * s);
         self.input
             .with_buffer_mut(|buffer| buffer.set_size(Some(width), Some(height + 1.0)));
         self.input.shape_as_needed(fonts, false);
         let area = Area {
             x: PADDING,
             y,
-            w: across,
+            w: inner,
             h: tall + 22.0,
         };
-        if alone {
-            self.move_controls(area.y + (area.h - self.close.h) / 2.0);
-        }
+        self.field_button = content.field_button.clone().map(|press| {
+            let button = Area {
+                x: area.x + area.w - 39.5,
+                y: area.y + area.h - 39.5,
+                w: 34.0,
+                h: 34.0,
+            };
+            (button, press)
+        });
         self.field = Some(area);
         y + area.h + GAP
-    }
-
-    fn move_controls(&mut self, y: f32) {
-        self.close.y = y;
-        for control in [&mut self.fold, &mut self.terminal].into_iter().flatten() {
-            control.y = y;
-        }
     }
 
     fn lay_out_detail(&mut self, lines: &[Line], width: f32) {
@@ -1027,7 +1236,7 @@ impl Card {
             .flatten()
             .next();
         let Some(full) = last.map(Said::bottom) else {
-            self.scroll_to_top();
+            (self.scroll, self.has_scrolled) = (0.0, false);
             return y;
         };
         let area = Area {
@@ -1058,6 +1267,10 @@ impl Card {
         }
         let s = self.scale;
         let widest = WIDTH - PADDING * 2.0;
+        let (pieces, addresses) = match from {
+            From::Ai => read_links(words),
+            _ => (Pieces::new(), vec![]),
+        };
         let (pieces, room, color, fill) = match from {
             From::User => (
                 vec![(shorten(words, LONGEST_QUESTION), Look::Normal)],
@@ -1065,12 +1278,7 @@ impl Card {
                 self.colors.text,
                 self.colors.own_bubble,
             ),
-            From::Ai => (
-                read_marks(words),
-                widest,
-                self.colors.text,
-                self.colors.bubble,
-            ),
+            From::Ai => (pieces, widest, self.colors.text, self.colors.bubble),
             From::Assistant => (
                 vec![(words.to_owned(), Look::Normal)],
                 widest,
@@ -1089,10 +1297,23 @@ impl Card {
         let (w, h) = ((w / s).ceil() + BUBBLE_SIDE * 2.0, h / s + BUBBLE_TOP * 2.0);
         let x = if from == From::User { widest - w } else { 0.0 };
         Some(Said {
-            buffer,
             bubble: Area { x, y: top, w, h },
             color,
             fill,
+            links: if addresses.is_empty() {
+                vec![]
+            } else {
+                let place = |[x, y, w, h]: [f32; 4]| Area {
+                    x: x / s,
+                    y: y / s,
+                    w: w / s,
+                    h: h / s,
+                };
+                let links = links_in(&buffer).into_iter();
+                links.map(|(at, link)| (at, place(link))).collect()
+            },
+            addresses,
+            buffer,
         })
     }
 
@@ -1215,12 +1436,32 @@ impl Card {
                 s,
             );
         }
+        for (area, _) in &self.chats {
+            if self.mouse.is_some_and(|mouse| area.holds(mouse)) {
+                fill_round(canvas, *area, 10.0, self.colors.button, s);
+            }
+        }
+        if let (Some((first, _)), Some((last, _))) = (self.chats.first(), self.chats.last()) {
+            let seen = Area {
+                h: last.y + last.h - first.y,
+                ..*first
+            };
+            draw_scroll_bar(
+                canvas,
+                seen,
+                WIDTH - 11.0,
+                self.chats_scroll.round() * CHAT_ROW,
+                seen.h + self.content.chats.len().saturating_sub(MOST_CHATS_SEEN) as f32 * CHAT_ROW,
+                s,
+                self.colors,
+            );
+        }
         for (area, away) in &self.attached {
             fill_round(canvas, *area, 10.0, self.colors.code_box, s);
             if self.mouse.is_some_and(|mouse| away.holds(mouse)) {
                 fill_round(canvas, *away, 15.0, self.colors.button, s);
             }
-            draw_icon(canvas, *away, Icon::Cross, s, self.colors);
+            draw_icon(canvas, *away, Icon::Cross, 1.0, self.colors.dim, s);
         }
         for (area, option) in &self.options {
             let hovered = self.mouse.is_some_and(|mouse| area.holds(mouse));
@@ -1261,6 +1502,7 @@ impl Card {
                 );
             }
         }
+        self.draw_pick_hints(canvas);
         self.draw_settings(canvas);
         for block in &mut self.blocks {
             let window = window(block.area, s, 0.0);
@@ -1318,17 +1560,96 @@ impl Card {
                 );
             }
         }
-        let controls = [
-            (Some(self.close), Icon::Cross),
-            (self.fold, Icon::Dash),
-            (self.terminal, Icon::Terminal),
-        ];
-        for (area, icon) in controls {
-            if let Some(area) = area {
-                draw_control(canvas, area, icon, hovered(&area), s, self.colors);
+        for (area, label, press) in &mut self.quiet_buttons {
+            let is_hovered = hovered(area);
+            if is_hovered {
+                fill_round(canvas, *area, 9.0, self.colors.button, s);
             }
+            let icon = match press {
+                Press::Copy => Icon::Copy,
+                Press::AskToUndo => Icon::Undo,
+                _ => Icon::Terminal,
+            };
+            let place = Area { w: 30.0, ..*area };
+            draw_icon(canvas, place, icon, 0.8, self.colors.dim, s);
+            let after = Area {
+                x: area.x + 27.0,
+                y: area.y + 4.0,
+                ..*area
+            };
+            let ink = if is_hovered {
+                self.colors.text
+            } else {
+                self.colors.dim
+            };
+            write(canvas, &mut self.writer, label, &window(after, s, 0.0), ink);
+        }
+        for (area, icon, _) in &self.controls {
+            draw_control(canvas, *area, *icon, hovered(area), s, self.colors);
+        }
+        if let Some((area, label, color)) = &mut self.mode {
+            let inside = Area {
+                x: area.x + 1.0,
+                y: area.y + 1.0,
+                w: area.w - 2.0,
+                h: area.h - 2.0,
+            };
+            let paper = if hovered(area) {
+                self.colors.button
+            } else {
+                self.colors.field
+            };
+            fill_round(canvas, *area, 12.5, color.as_rgba(), s);
+            fill_round(canvas, inside, 11.5, paper, s);
+            let words = Area {
+                x: area.x + 11.0,
+                y: area.y + 3.0,
+                ..*area
+            };
+            write(
+                canvas,
+                &mut self.writer,
+                label,
+                &window(words, s, 0.0),
+                *color,
+            );
         }
         self.draw_field(canvas);
+    }
+
+    fn draw_pick_hints(&mut self, canvas: &mut PixmapMut) {
+        let Some([click, enter]) = &mut self.pick_hints else {
+            return;
+        };
+        let s = self.scale;
+        for (area, option) in &self.options {
+            let is_hovered = self.mouse.is_some_and(|mouse| area.holds(mouse));
+            let hint = match (is_hovered, option.lit && self.has_keyboard) {
+                (true, _) => &mut *click,
+                (_, true) => &mut *enter,
+                _ => continue,
+            };
+            let (width, height) = size_of(hint);
+            let place = Area {
+                x: area.x + area.w - 16.0 - width / s,
+                y: area.y + 10.5,
+                w: width / s,
+                h: height / s,
+            };
+            let reaches_it = |block: &Block| {
+                let on_row = block.area.y < place.y + place.h && block.area.y + 20.0 > place.y;
+                on_row && block.area.x + block.area.w > place.x - 12.0
+            };
+            if !self.blocks.iter().any(reaches_it) {
+                write(
+                    canvas,
+                    &mut self.writer,
+                    hint,
+                    &window(place, s, 0.0),
+                    self.colors.dim,
+                );
+            }
+        }
     }
 
     fn draw_talk(&mut self, canvas: &mut PixmapMut) {
@@ -1371,6 +1692,18 @@ impl Card {
                 &window,
                 said.color,
             );
+            let line = (1.3 * s).round().max(1.0);
+            for (_, link) in &said.links {
+                paint(
+                    canvas,
+                    &window,
+                    (link.x * s) as i32,
+                    ((link.y + link.h - 3.5) * s) as i32,
+                    (link.w * s) as u32,
+                    line as u32,
+                    self.colors.caret,
+                );
+            }
         }
         draw_scroll_bar(
             canvas,
@@ -1387,11 +1720,16 @@ impl Card {
         let (Some(area), s) = (self.field, self.scale) else {
             return;
         };
-        fill_round(canvas, area, 12.0, self.colors.field, s);
+        if self.content.hears.is_some() {
+            self.draw_open_microphone(canvas, area);
+        } else {
+            fill_round(canvas, area, 12.0, self.colors.field, s);
+        }
+        self.draw_field_button(canvas);
         let inside = Area {
-            x: area.x + 14.0,
+            x: area.x + self.field_inset,
             y: area.y + 11.0,
-            w: area.w - 28.0,
+            w: area.w - self.field_inset - 14.0,
             h: area.h - 20.0,
         };
         let window = window(inside, s, 0.0);
@@ -1402,6 +1740,7 @@ impl Card {
                 .iter()
                 .any(|button| button.press == Press::No);
             let hint = match (asking, self.content.answer.is_empty()) {
+                _ if self.content.hears.is_some() => self.content.hears.unwrap_or_default(),
                 _ if !self.content.hint.is_empty() => self.content.hint,
                 _ if self.content.wants_yes => "Type yes or no, or tell me what to do instead",
                 _ if !self.content.options.is_empty() => "Or type your own answer",
@@ -1420,7 +1759,11 @@ impl Card {
                 &mut self.writer,
                 &mut buffer,
                 &window,
-                self.colors.dim,
+                if self.content.hears.is_some() {
+                    self.colors.text
+                } else {
+                    self.colors.dim
+                },
             );
         }
         let caret = if self.has_keyboard && !self.terminal_has_keys {
@@ -1445,6 +1788,56 @@ impl Card {
                 paint(canvas, &window, x, y, w, h, color);
             },
         );
+    }
+
+    /// The field in the user's colour, with bars that follow their voice.
+    fn draw_open_microphone(&self, canvas: &mut PixmapMut, area: Area) {
+        let (s, voice) = (self.scale, self.colors.voice.as_rgba());
+        let inside = Area {
+            x: area.x + 1.5,
+            y: area.y + 1.5,
+            w: area.w - 3.0,
+            h: area.h - 3.0,
+        };
+        fill_round(canvas, area, 12.0, voice, s);
+        fill_round(canvas, inside, 10.5, self.colors.voice_field, s);
+        for (at, size) in self.loudness.iter().enumerate() {
+            let height = 4.0 + size * (TALLEST_BAR - 4.0);
+            let bar = Area {
+                x: area.x + BUBBLE_SIDE + at as f32 * BAR_STEP,
+                y: area.y + 22.5 - height / 2.0,
+                w: 3.0,
+                h: height,
+            };
+            fill_round(canvas, bar, 1.5, voice, s);
+        }
+    }
+
+    fn draw_field_button(&self, canvas: &mut PixmapMut) {
+        let (Some((area, press)), s) = (&self.field_button, self.scale) else {
+            return;
+        };
+        let is_hovered = self.mouse.is_some_and(|mouse| area.holds(mouse));
+        if *press == Press::Talk {
+            if is_hovered {
+                fill_round(canvas, *area, 10.0, self.colors.button, s);
+            }
+            return draw_icon(canvas, *area, Icon::Microphone, 1.0, self.colors.dim, s);
+        }
+        let (fill, ink) = match (self.content.hears.is_some(), is_hovered) {
+            (true, false) => (self.colors.voice.as_rgba(), self.colors.on_voice),
+            (true, true) => (self.colors.voice_hover, self.colors.on_voice),
+            (false, false) => (self.colors.button, self.colors.text),
+            (false, true) => (self.colors.button_hover, self.colors.text),
+        };
+        fill_round(canvas, *area, 10.0, fill, s);
+        let square = Area {
+            x: area.x + 11.5,
+            y: area.y + 11.5,
+            w: 11.0,
+            h: 11.0,
+        };
+        fill_round(canvas, square, 2.5, ink.as_rgba(), s);
     }
 
     pub fn mouse_moved(&mut self, to: Option<(f32, f32)>) -> bool {
@@ -1480,29 +1873,62 @@ impl Card {
             .jobs
             .iter()
             .map(|job| job.0)
+            .chain(self.chats.iter().map(|chat| chat.0))
+            .chain(self.links_seen().map(|link| link.0))
             .chain(self.attached.iter().map(|one| one.1));
         let choices = self
             .buttons
             .iter()
             .map(|b| b.0)
+            .chain(self.quiet_buttons.iter().map(|b| b.0))
             .chain(self.options.iter().map(|o| o.0));
         rows.chain(choices)
             .chain(self.setters.iter().filter(|s| !s.is_off()).map(setter_area))
-            .chain([self.close])
-            .chain(self.fold)
-            .chain(self.terminal)
+            .chain(self.controls.iter().map(|control| control.0))
+            .chain(self.mode.iter().map(|mode| mode.0))
+            .chain(self.field_button.iter().map(|button| button.0))
+    }
+
+    /// The links in the part of the talk that is on the card.
+    fn links_seen(&self) -> impl Iterator<Item = (Area, &str)> {
+        let current = self.answer.iter();
+        let said = self.past.said.iter().chain(current);
+        let (talk, _) = self.talk.unwrap_or_default();
+        said.flat_map(move |said| {
+            said.links.iter().filter_map(move |(at, link)| {
+                let top = talk.y + said.bubble.y + BUBBLE_TOP + link.y - self.scroll;
+                let (from, to) = (top.max(talk.y), (top + link.h).min(talk.y + talk.h));
+                let place = Area {
+                    x: talk.x + said.bubble.x + BUBBLE_SIDE + link.x,
+                    y: from,
+                    w: link.w,
+                    h: to - from,
+                };
+                (place.h > 0.0).then_some((place, said.addresses[*at].as_str()))
+            })
+        })
     }
 
     pub fn mouse_down(&mut self) -> Option<Press> {
         let mouse = self.mouse?;
-        if self.close.holds(mouse) {
-            return Some(Press::Close);
+        let controls = self.controls.iter().map(|(area, _, press)| (area, press));
+        let quiet = self
+            .quiet_buttons
+            .iter()
+            .map(|(area, _, press)| (area, press));
+        let field_button = self.field_button.iter().map(|(area, press)| (area, press));
+        let mut small = controls.chain(quiet).chain(field_button);
+        if let Some((_, press)) = small.find(|(area, _)| area.holds(mouse)) {
+            return Some(press.clone());
         }
-        if self.fold.is_some_and(|fold| fold.holds(mouse)) {
-            return Some(Press::Fold);
+        if self.mode.as_ref().is_some_and(|mode| mode.0.holds(mouse)) {
+            return Some(Press::Safety);
         }
-        if self.terminal.is_some_and(|area| area.holds(mouse)) {
-            return Some(Press::ShowTerminal);
+        if let Some((_, address)) = self.links_seen().find(|(area, _)| area.holds(mouse)) {
+            return Some(Press::Link(address.to_owned()));
+        }
+        if let Some((_, chat)) = self.chats.iter().find(|(area, _)| area.holds(mouse)) {
+            return Some(Press::Chat(chat.clone()));
         }
         if let Some(area) = self.field.filter(|area| area.holds(mouse)) {
             let (x, y) = self.in_field(area, mouse.0, mouse.1);
@@ -1539,7 +1965,7 @@ impl Card {
 
     fn in_field(&self, area: Area, x: f32, y: f32) -> (i32, i32) {
         (
-            ((x - area.x - 14.0) * self.scale) as i32,
+            ((x - area.x - self.field_inset) * self.scale) as i32,
             ((y - area.y - 11.0) * self.scale) as i32,
         )
     }
@@ -1547,6 +1973,8 @@ impl Card {
     pub fn scrolled(&mut self, by: f32) {
         if self.has_more_detail() {
             self.detail.scroll_by(by);
+        } else if self.content.chats.len() > MOST_CHATS_SEEN {
+            self.chats_scroll += by / CHAT_ROW;
         } else if let Some((area, full)) = &self.talk {
             self.has_scrolled = true;
             self.scroll = (self.scroll + by).clamp(0.0, (full - area.h).max(0.0));
@@ -1604,7 +2032,7 @@ impl Setter {
 fn setter_area(setter: &Setter) -> Area {
     match setter.look {
         SetterLook::Switch { whole, .. } => whole,
-        SetterLook::Pill { .. } => setter.area,
+        SetterLook::Pill { .. } | SetterLook::Row => setter.area,
     }
 }
 
@@ -1808,9 +2236,15 @@ pub enum Icon {
     Cross,
     Dash,
     Terminal,
+    History,
+    Plus,
+    Settings,
+    Copy,
+    Undo,
+    Microphone,
 }
 
-/// One of the small round buttons at the top right.
+/// One of the small round buttons at the top.
 pub fn draw_control(
     canvas: &mut PixmapMut,
     area: Area,
@@ -1822,44 +2256,104 @@ pub fn draw_control(
     if is_hovered {
         fill_round(canvas, area, 15.0, colors.button, scale);
     }
-    draw_icon(canvas, area, icon, scale, colors);
+    let color = match icon {
+        Icon::Terminal => colors.caret,
+        _ => colors.dim,
+    };
+    draw_icon(canvas, area, icon, 1.0, color, scale);
 }
 
-fn draw_icon(canvas: &mut PixmapMut, area: Area, icon: Icon, scale: f32, colors: &Colors) {
-    let (x, y) = (area.x + area.w / 2.0, area.y + area.h / 2.0);
+/// Part of a circle, in degrees: 0 is right, 90 is down.
+fn arc(path: &mut PathBuilder, (x, y): (f32, f32), radius: f32, from: f32, to: f32) {
+    let steps = ((to - from).abs() / 30.0).ceil();
+    let step = (to - from).to_radians() / steps;
+    let at = |angle: f32, radius: f32| (x + angle.cos() * radius, y + angle.sin() * radius);
+    let start = at(from.to_radians(), radius);
+    path.move_to(start.0, start.1);
+    for number in 0..steps as u32 {
+        let angle = from.to_radians() + step * number as f32;
+        let bend = at(angle + step / 2.0, radius / (step / 2.0).cos());
+        let end = at(angle + step, radius);
+        path.quad_to(bend.0, bend.1, end.0, end.1);
+    }
+}
+
+fn draw_icon(canvas: &mut PixmapMut, area: Area, icon: Icon, size: f32, color: Color, scale: f32) {
+    let mut path = PathBuilder::new();
     let lines: &[&[(f32, f32)]] = match icon {
         Icon::Cross => &[&[(-5.0, -5.0), (5.0, 5.0)], &[(-5.0, 5.0), (5.0, -5.0)]],
         Icon::Dash => &[&[(-5.5, 0.0), (5.5, 0.0)]],
+        Icon::Plus => &[&[(-6.0, 0.0), (6.0, 0.0)], &[(0.0, -6.0), (0.0, 6.0)]],
         Icon::Terminal => &[
             &[(-7.0, -5.0), (-2.0, 0.0), (-7.0, 5.0)],
             &[(0.5, 5.5), (7.0, 5.5)],
         ],
+        Icon::History => {
+            arc(&mut path, (0.0, 0.0), 6.9, 180.0, -140.0);
+            &[
+                &[(-7.0, -7.2), (-7.0, -3.3), (-3.1, -3.3)],
+                &[(0.0, -3.8), (0.0, 0.3), (3.0, 1.8)],
+            ]
+        }
+        Icon::Settings => {
+            arc(&mut path, (3.0, -3.6), 2.1, 0.0, 360.0);
+            arc(&mut path, (-3.0, 3.6), 2.1, 0.0, 360.0);
+            &[
+                &[(-7.0, -3.6), (0.9, -3.6)],
+                &[(5.1, -3.6), (7.0, -3.6)],
+                &[(-7.0, 3.6), (-5.1, 3.6)],
+                &[(-0.9, 3.6), (7.0, 3.6)],
+            ]
+        }
+        Icon::Copy => &[
+            &[
+                (-2.5, -2.5),
+                (6.5, -2.5),
+                (6.5, 6.5),
+                (-2.5, 6.5),
+                (-2.5, -2.5),
+            ],
+            &[
+                (-4.5, 2.5),
+                (-6.5, 2.5),
+                (-6.5, -6.5),
+                (2.5, -6.5),
+                (2.5, -4.5),
+            ],
+        ],
+        Icon::Undo => {
+            arc(&mut path, (0.0, 2.6), 6.4, -145.0, 20.0);
+            &[&[(-6.6, -5.6), (-6.6, -0.9), (-1.9, -0.9)]]
+        }
+        Icon::Microphone => {
+            arc(&mut path, (0.0, -4.6), 2.7, 180.0, 360.0);
+            arc(&mut path, (0.0, -0.2), 2.7, 0.0, 180.0);
+            arc(&mut path, (0.0, -0.2), 5.6, 0.0, 180.0);
+            &[
+                &[(2.7, -4.6), (2.7, -0.2)],
+                &[(-2.7, -4.6), (-2.7, -0.2)],
+                &[(0.0, 5.4), (0.0, 7.8)],
+            ]
+        }
     };
-    let color = match icon {
-        Icon::Terminal => colors.lit,
-        _ => colors.dim.as_rgba(),
-    };
-    let mut path = PathBuilder::new();
     for line in lines {
-        path.move_to(x + line[0].0, y + line[0].1);
+        path.move_to(line[0].0, line[0].1);
         for (across, down) in &line[1..] {
-            path.line_to(x + across, y + down);
+            path.line_to(*across, *down);
         }
     }
     if let Some(path) = path.finish() {
         let stroke = Stroke {
-            width: 1.8,
+            width: 1.7 / size,
             line_cap: LineCap::Round,
             line_join: LineJoin::Round,
             ..Stroke::default()
         };
-        canvas.stroke_path(
-            &path,
-            &paint_of(color),
-            &stroke,
-            Transform::from_scale(scale, scale),
-            None,
-        );
+        let middle = (area.x + area.w / 2.0, area.y + area.h / 2.0);
+        let place = Transform::from_scale(scale, scale)
+            .pre_translate(middle.0, middle.1)
+            .pre_scale(size, size);
+        canvas.stroke_path(&path, &paint_of(color.as_rgba()), &stroke, place, None);
     }
 }
 
@@ -2003,8 +2497,97 @@ mod tests {
         let area = card.buttons[0].0;
         card.mouse_moved(Some((area.x + 4.0, area.y + 4.0)));
         assert_eq!(card.mouse_down(), Some(Press::Yes));
-        card.mouse_moved(Some((WIDTH - 27.0, 27.0)));
+        card.mouse_moved(Some((WIDTH - 35.0, 27.0)));
         assert_eq!(card.mouse_down(), Some(Press::Close));
+    }
+
+    fn middle(area: Area) -> (f32, f32) {
+        (area.x + area.w / 2.0, area.y + area.h / 2.0)
+    }
+
+    #[test]
+    fn every_icon_does_its_own_thing() {
+        let mut card = card_with(Content {
+            has_tools: true,
+            can_start_new: true,
+            can_fold: true,
+            has_minimized_terminal: true,
+            mode: Some(Mode::AlwaysYes),
+            field_button: Some(Press::Talk),
+            quiet_buttons: vec![Button::new("Copy", Press::Copy)],
+            asked: "Hi".into(),
+            answer: "Hello".into(),
+            typing: true,
+            ..Content::default()
+        });
+        let mut places: Vec<(Area, Press)> = card
+            .controls
+            .iter()
+            .map(|(area, _, press)| (*area, press.clone()))
+            .collect();
+        assert_eq!(places.len(), 6);
+        places.push((card.mode.as_ref().unwrap().0, Press::Safety));
+        places.push(card.field_button.clone().unwrap());
+        places.push((card.quiet_buttons[0].0, Press::Copy));
+        for (area, press) in places {
+            card.mouse_moved(Some(middle(area)));
+            assert!(card.over_button());
+            assert_eq!(card.mouse_down(), Some(press));
+        }
+    }
+
+    #[test]
+    fn only_the_seen_part_of_a_link_opens() {
+        let mut card = card_with(Content {
+            answer: format!("[First](https://a.b) {}", "and more words ".repeat(300)),
+            ..Content::default()
+        });
+        let place = card.links_seen().next().unwrap().0;
+        card.mouse_moved(Some(middle(place)));
+        assert!(card.over_button());
+        assert_eq!(card.mouse_down(), Some(Press::Link("https://a.b".into())));
+        card.scrolled(300.0);
+        assert_eq!(card.links_seen().count(), 0);
+        assert_eq!(card.mouse_down(), None);
+    }
+
+    #[test]
+    fn old_chats_are_scrolled_by_rows() {
+        let old = |n: usize| Old {
+            chat: n.to_string(),
+            asked: format!("Question {n}"),
+            when: "Yesterday".into(),
+        };
+        let mut card = card_with(Content {
+            chats_title: "Earlier chats",
+            chats: Rc::new((0..20).map(old).collect()),
+            ..Content::default()
+        });
+        let height = card.height;
+        let mut first_after = |by: f32| {
+            card.scrolled(by);
+            card.lay_out(1.0);
+            assert_eq!(card.height, height);
+            card.mouse_moved(Some(middle(card.chats[0].0)));
+            card.mouse_down()
+        };
+        assert_eq!(first_after(0.0), Some(Press::Chat("0".into())));
+        assert_eq!(first_after(CHAT_ROW * 2.0), Some(Press::Chat("2".into())));
+        assert_eq!(first_after(9e3), Some(Press::Chat("12".into())));
+    }
+
+    #[test]
+    fn the_bars_follow_the_voice_and_rest_in_silence() {
+        let mut card = Card::new();
+        assert!(!card.heard(0.0), "nothing to draw again");
+        assert!(card.heard(1000.0));
+        let size = card.loudness[BARS - 1];
+        assert!(size > 0.3 && size < 1.0);
+        assert!(card.heard(9e9) && card.loudness[BARS - 1] == 1.0);
+        for _ in 0..BARS {
+            card.heard(0.0);
+        }
+        assert!(!card.heard(QUIETEST / 2.0));
     }
 
     fn long_command() -> Vec<Line> {
@@ -2054,40 +2637,6 @@ mod tests {
     }
 
     #[test]
-    fn clicking_the_dash_folds_it() {
-        let mut card = card_with(Content {
-            asked: "Hello".into(),
-            can_fold: true,
-            ..Content::default()
-        });
-        let fold = card.fold.unwrap();
-        card.mouse_moved(Some((fold.x + 15.0, fold.y + 15.0)));
-        assert_eq!(card.mouse_down(), Some(Press::Fold));
-    }
-
-    #[test]
-    fn clicking_the_blue_icon_brings_the_terminal_back() {
-        let content = Content {
-            can_fold: true,
-            has_minimized_terminal: true,
-            buttons: vec![Button::new("New chat", Press::NewChat)],
-            typing: true,
-            ..Content::default()
-        };
-        let mut card = card_with(content.clone());
-        let icon = card.terminal.unwrap();
-        assert!(icon.x + icon.w <= card.fold.unwrap().x);
-        assert_eq!(icon.y, card.close.y);
-        card.mouse_moved(Some((icon.x + 15.0, icon.y + 15.0)));
-        assert_eq!(card.mouse_down(), Some(Press::ShowTerminal));
-        let without = card_with(Content {
-            has_minimized_terminal: false,
-            ..content
-        });
-        assert!(without.terminal.is_none());
-    }
-
-    #[test]
     fn clicking_a_choice_picks_it() {
         let option = |label: &str| Opt {
             label: label.into(),
@@ -2109,8 +2658,8 @@ mod tests {
     #[test]
     fn draws_the_settings() {
         use crate::ai::Ai;
-        use crate::settings_screen::{Now, tests::screen};
-        let shown = |installed: &[Ai], backs_up: bool| {
+        use crate::settings_screen::{Now, Page, tests::screen};
+        let shown = |page: Page, installed: &[Ai], backs_up: bool| {
             let settings = crate::settings::Settings {
                 owner: "Sam".into(),
                 backs_up,
@@ -2124,34 +2673,41 @@ mod tests {
                 listens: false,
                 hearing: Hearing::Missing { left: 948_012_281 },
             };
-            screen(installed, backs_up).content(&now, "")
+            screen(page, installed, backs_up).content(&now, "")
         };
         let scale = 2.0;
         let wide = (WIDTH * scale) as u32;
-        let mut sheet = Pixmap::new(wide * 2 + 120, 2100).unwrap();
+        let mut sheet = Pixmap::new(wide * 2 + 120, 2700).unwrap();
         sheet.fill(tiny_skia::Color::from_rgba8(135, 145, 166, 255));
-        for (at, content) in [shown(&Ai::ALL, true), shown(&[Ai::Claude], false)]
-            .into_iter()
-            .enumerate()
-        {
-            let mut card = card_with(content);
-            card.use_colors([&DARK, &LIGHT][at]);
-            let height = card.lay_out(scale);
-            let mut one = Pixmap::new(wide, (height as f32 * scale) as u32).unwrap();
-            card.draw(&mut one.as_mut());
-            let x = 40 + at as i32 * (wide as i32 + 40);
-            let (paint, straight) = (PixmapPaint::default(), Transform::identity());
-            sheet
-                .as_mut()
-                .draw_pixmap(x, 40, one.as_ref(), &paint, straight, None);
-            let antigravity = card.setters[3].area;
-            card.mouse_moved(Some((antigravity.x + 5.0, antigravity.y + 5.0)));
-            let pressed = (at == 0).then_some(Press::Set(2, 1));
-            assert_eq!(
-                card.mouse_down(),
-                pressed,
-                "only an installed AI can be picked"
-            );
+        let looks: [(&'static Colors, &[Ai], bool); 2] =
+            [(&DARK, &Ai::ALL, true), (&LIGHT, &[Ai::Claude], false)];
+        for (at, (colors, installed, backs_up)) in looks.into_iter().enumerate() {
+            let mut y = 40;
+            for page in Page::ALL {
+                let mut card = card_with(shown(page, installed, backs_up));
+                card.use_colors(colors);
+                let height = card.lay_out(scale);
+                assert!(height < 560, "it has to fit on a small screen");
+                let mut one = Pixmap::new(wide, (height as f32 * scale) as u32).unwrap();
+                card.draw(&mut one.as_mut());
+                let x = 40 + at as i32 * (wide as i32 + 40);
+                let (paint, straight) = (PixmapPaint::default(), Transform::identity());
+                sheet
+                    .as_mut()
+                    .draw_pixmap(x, y, one.as_ref(), &paint, straight, None);
+                y += one.height() as i32 + 40;
+                if page == Page::General {
+                    let is_antigravity = |setter: &&Setter| setter.press == Press::Set(2, 1);
+                    let antigravity = card.setters.iter().find(is_antigravity).unwrap().area;
+                    card.mouse_moved(Some(middle(antigravity)));
+                    let pressed = (at == 0).then_some(Press::Set(2, 1));
+                    assert_eq!(
+                        card.mouse_down(),
+                        pressed,
+                        "only an installed AI can be picked"
+                    );
+                }
+            }
         }
         if let Ok(path) = std::env::var("SETTINGS_SHEET") {
             sheet.save_png(path).unwrap();
@@ -2177,7 +2733,15 @@ mod tests {
             main: true,
             ..Button::new(label, Press::Confirm)
         };
+        let old = |asked: &str, when: &str| Old {
+            chat: String::new(),
+            asked: asked.into(),
+            when: when.into(),
+        };
         let empty = Content {
+            has_tools: true,
+            can_start_new: true,
+            field_button: Some(Press::Talk),
             typing: true,
             ..Content::default()
         };
@@ -2188,34 +2752,45 @@ mod tests {
             sign,
         };
         let cards = [
-            Content { buttons: vec![Button::new("Open in terminal", Press::OpenTerminal)], ..empty.clone() },
             Content {
-                headline: "Listening".into(),
-                note: "I answer when you stop talking.".into(),
-                ..Content::default()
+                can_start_new: false,
+                mode: Some(Mode::AlwaysYes),
+                chats_title: "Recent",
+                chats: Rc::new(vec![
+                    old("Find me a cheap flight to Delhi in March, and compare the three best ones", "10:12"),
+                    old("Clean up my downloads", "Yesterday"),
+                    old("What is a good name for a cat?", "12 March"),
+                ]),
+                ..empty.clone()
+            },
+            Content {
+                can_start_new: false,
+                hears: Some("Listening. I answer when you stop"),
+                field_button: Some(Press::Stop),
+                ..empty.clone()
             },
             Content {
                 asked: "Find me a cheap flight to Delhi in March".into(),
                 status: "Looking it up on the web".into(),
-                buttons: vec![Button::new("Stop", Press::Stop), Button::new("Ask something else", Press::NewChat)],
+                field_button: Some(Press::Stop),
                 ..empty.clone()
             },
             Content {
                 asked: "Should my game cost money or show ads?".into(),
-                answer: "Charge once. It fits a **game for kids** better.\n\n- Ads in kids' games come with strict rules\n- Parents tend to trust a single price\n- See `pricing.md` for more".into(),
-                buttons: vec![Button::new("New chat", Press::NewChat), Button::new("Open in terminal", Press::OpenTerminal)],
+                answer: "Charge once. It fits a **game for kids** better.\n\n- Ads in kids' games come with strict rules\n- Parents tend to trust a single price\n- See [what others charge](https://a.b) for more".into(),
+                quiet_buttons: vec![Button::new("Copy", Press::Copy), Button::new("Undo", Press::AskToUndo), Button::new("Open in terminal", Press::OpenTerminal)],
                 ..empty.clone()
             },
             Content {
                 asked: "Clean up my downloads".into(),
-                headline: "Move old files to the bin. Okay?".into(),
+                headline: "Move old files to the bin?".into(),
                 detail: long_command(),
                 buttons: vec![Button { key: "read it all first", off: true, ..Button::new("Yes", Press::Yes) }, no()],
                 ..empty.clone()
             },
             Content {
                 asked: "Make my terminal font bigger".into(),
-                headline: "Change wezterm.lua. Okay?".into(),
+                headline: "Change wezterm.lua?".into(),
                 detail: [Line::new("~/.config/wezterm/wezterm.lua", Shade::Dim)]
                     .into_iter()
                     .chain(compare("a\nconfig.font_size = 11", "a\nconfig.font_size = 13"))
@@ -2240,7 +2815,7 @@ mod tests {
                     option("DaVinci Resolve", "More powerful, needs a good graphics card", Mark::Number(2), true),
                     option("Shotcut", "", Mark::Number(3), false),
                 ],
-                buttons: vec![enter("Choose")],
+                picks_at_once: true,
                 ..empty.clone()
             },
             Content {
@@ -2264,7 +2839,8 @@ mod tests {
                     option("Mountains", "Cold, quiet, good walks", Mark::Number(1), false),
                     option("Lake", "Warmer, busier", Mark::Number(2), false),
                 ],
-                buttons: vec![Button::new("Back", Press::Back), Button { off: true, main: false, ..enter("Next") }],
+                picks_at_once: true,
+                buttons: vec![Button::new("Back", Press::Back)],
                 ..empty.clone()
             },
             Content {
@@ -2284,7 +2860,7 @@ mod tests {
                 ]),
                 asked: "Which is harder to climb?".into(),
                 answer: "K2. It is steeper, and the weather is worse.".into(),
-                buttons: vec![Button::new("New chat", Press::NewChat), Button::new("Open in terminal", Press::OpenTerminal)],
+                quiet_buttons: vec![Button::new("Copy", Press::Copy), Button::new("Undo", Press::AskToUndo), Button::new("Open in terminal", Press::OpenTerminal)],
                 ..empty.clone()
             },
             Content {
@@ -2305,20 +2881,35 @@ mod tests {
                 note: "Commands ran as well. I kept only the files they named, so something else may stay changed.".into(),
                 buttons: vec![Button { main: true, ..Button::new("Undo", Press::Undo) }, Button::new("Cancel", Press::KeepChanges)],
                 wants_yes: true,
-                ..empty
-            },
-            Content {
-                has_minimized_terminal: true,
-                buttons: vec![Button::new("New chat", Press::NewChat)],
                 typing: true,
                 ..Content::default()
             },
             Content {
-                can_fold: true,
-                headline: "Listening".into(),
-                note: "I answer when you stop talking.".into(),
-                buttons: vec![Button::new("Stop listening", Press::StopListening)],
-                ..Content::default()
+                has_minimized_terminal: true,
+                mode: Some(Mode::Away),
+                ..empty.clone()
+            },
+            Content {
+                asked: "Hey Bendy, what does my day look like?".into(),
+                answer: "Your day is quite full. Lunch is with Robin at one, at [Café Soma](https://a.b). Shall I move any of them to Thursday?".into(),
+                hears: Some("Listening. Say “bye” to end"),
+                field_button: Some(Press::Stop),
+                ..empty.clone()
+            },
+            Content {
+                asked: "Please delete my old notes.".into(),
+                headline: "Delete the old notes?".into(),
+                detail: plain_lines("rm ~/old-notes.txt"),
+                buttons: vec![yes(), no()],
+                hears: Some("Say yes or no"),
+                field_button: Some(Press::Stop),
+                ..empty.clone()
+            },
+            Content {
+                chats_title: "Earlier chats",
+                chats: Rc::new((0..20).map(|n| old(&format!("Old question number {n}"), "Monday")).collect()),
+                typing: false,
+                ..empty
             },
         ];
         let steps = [
@@ -2354,7 +2945,7 @@ mod tests {
             .chain(downloads.iter().map(Hearing::content));
         let scale = 1.5;
         let width = (WIDTH * scale) as u32 + 24;
-        let mut sheet = Pixmap::new(width * 3 + 24, 5600).unwrap();
+        let mut sheet = Pixmap::new(width * 3 + 24, 4700).unwrap();
         sheet.fill(tiny_skia::Color::from_rgba8(135, 145, 166, 255));
         let mut bottoms = [24; 3];
         for (i, content) in cards.enumerate() {
@@ -2370,7 +2961,13 @@ mod tests {
             if i == 2 {
                 card.insert("what about a free trial?");
             }
+            for at in 0..BARS {
+                card.heard(200.0 * (1.0 + (at as f32 * 1.3).sin()) * at as f32);
+            }
             let height = card.lay_out(scale);
+            if card.content.picks_at_once {
+                card.mouse_moved(Some(middle(card.options[0].0)));
+            }
             let mut one =
                 Pixmap::new((WIDTH * scale) as u32, (height as f32 * scale) as u32).unwrap();
             card.draw(&mut one.as_mut());

@@ -339,6 +339,15 @@ impl KeyboardHandler for App {
     }
 }
 
+pub fn open_link(link: String) {
+    std::thread::spawn(move || {
+        Command::new("xdg-open")
+            .arg(link)
+            .stdout(Stdio::null())
+            .status()
+    });
+}
+
 fn is_enter(key: Keysym) -> bool {
     matches!(key, Keysym::Return | Keysym::KP_Enter)
 }
@@ -370,6 +379,9 @@ impl App {
         }
         self.card_changed = true;
         if event.keysym == Keysym::Escape && self.undoing.take().is_some() {
+            return;
+        }
+        if self.shows_old_chats && self.key_for_old_chats(event) {
             return;
         }
         if self.key_for_settings(event) || self.key_for_welcome(event) {
@@ -466,6 +478,22 @@ impl App {
             Keysym::n if self.modifiers.ctrl => {}
             _ if self.is_changing_a_name() => return false,
             _ => {}
+        }
+        true
+    }
+
+    /// Whoever types wants to go on with the chat in the box.
+    fn key_for_old_chats(&mut self, event: &KeyEvent) -> bool {
+        match event.keysym {
+            Keysym::Up => self.card.scrolled(-40.0),
+            Keysym::Down => self.card.scrolled(40.0),
+            Keysym::Page_Up => self.card.scrolled(-200.0),
+            Keysym::Page_Down => self.card.scrolled(200.0),
+            Keysym::Escape => self.shows_old_chats = false,
+            _ => {
+                self.shows_old_chats &= event.utf8.is_none();
+                return false;
+            }
         }
         true
     }
@@ -600,12 +628,7 @@ impl App {
             } => {
                 self.mouse_is_down_in_terminal = false;
                 if let Some(link) = terminal.mouse_up(at, held) {
-                    std::thread::spawn(move || {
-                        Command::new("xdg-open")
-                            .arg(link)
-                            .stdout(Stdio::null())
-                            .status()
-                    });
+                    open_link(link);
                 }
             }
             PointerEventKind::Axis { vertical, .. } => {

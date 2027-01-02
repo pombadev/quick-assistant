@@ -449,7 +449,9 @@ impl Listener {
 
     fn hear_piece(&mut self, piece: &[i16]) {
         if let Some(talk) = &mut self.talk {
-            match talk.hear(piece) {
+            let outcome = talk.hear(piece);
+            let _ = self.events.send(Event::Loudness(talk.latest_loudness));
+            match outcome {
                 _ if talk.is_over_him && talk.is_checked_as.is_none() => {
                     if talk.heard >= CHECKS_WORDS_AFTER {
                         self.check_who_talks();
@@ -803,6 +805,8 @@ struct Talk {
     patience: f32,
     /// How loud each moment of speech was.
     loud: Vec<f32>,
+    /// Of the speech in the last piece of sound, or 0 without any.
+    latest_loudness: f32,
     /// The name that was called.
     woken_by: Option<String>,
     /// The number of the check that is still running, on whether it was called at all.
@@ -828,6 +832,7 @@ impl Talk {
             quiet: 0.0,
             patience: PATIENCE,
             loud: vec![],
+            latest_loudness: 0.0,
             woken_by: None,
             is_checked_as: None,
             is_over_him: false,
@@ -859,6 +864,7 @@ impl Talk {
 
     fn hear(&mut self, piece: &[i16]) -> Outcome {
         self.sound.extend(piece);
+        self.latest_loudness = 0.0;
         let frames = piece.as_chunks::<FRAME>().0.iter();
         for (score, frame) in speech_in(&mut self.speech, piece).zip(frames) {
             self.heard += FRAME_SECONDS;
@@ -869,6 +875,7 @@ impl Talk {
                 self.spoken += FRAME_SECONDS;
                 self.quiet = 0.0;
                 self.loud.push(loud);
+                self.latest_loudness = self.latest_loudness.max(loud);
             }
         }
         let has_spoken = self.spoken >= LEAST_SPEECH;

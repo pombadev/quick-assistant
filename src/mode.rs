@@ -32,7 +32,7 @@ impl Mode {
             Self::AskMe => "Ask me",
             Self::AlwaysYes => "Always yes",
             Self::AlwaysNo => "Always no",
-            Self::Away => "AFK",
+            Self::Away => "Away",
         }
     }
 
@@ -55,7 +55,7 @@ impl Mode {
             "ask" | "ask me" | "ask me first" | "im back" => Some(Self::AskMe),
             "always yes" => Some(Self::AlwaysYes),
             "always no" => Some(Self::AlwaysNo),
-            "afk" | "im afk" | "im away" => Some(Self::Away),
+            "away" | "afk" | "im afk" | "im away" => Some(Self::Away),
             _ => None,
         }
     }
@@ -129,6 +129,7 @@ mod tests {
     fn only_the_exact_words_change_the_mode() {
         assert_eq!(Mode::from_words("Always yes."), Some(Mode::AlwaysYes));
         assert_eq!(Mode::from_words("I'm AFK"), Some(Mode::Away));
+        assert_eq!(Mode::from_words(Mode::Away.name()), Some(Mode::Away));
         assert_eq!(Mode::from_words("yes always use the first one"), None);
         assert_eq!(Mode::from_words("yes"), None);
     }
