@@ -1,19 +1,19 @@
 #!/usr/bin/env node
 // Builds Bendy and installs it for the current user. Safe to run again.
-"use strict";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import { homedir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
-const { spawnSync } = require("node:child_process");
-const { createHash } = require("node:crypto");
-const fs = require("node:fs");
-const { homedir } = require("node:os");
-const path = require("node:path");
-
-process.chdir(__dirname);
-
+const repo = path.dirname(fileURLToPath(import.meta.url));
+const downloads = path.resolve(repo, "target/downloads");
+const assets = path.resolve(repo, "assets");
 const home = homedir();
-const config = process.env.XDG_CONFIG_HOME || path.join(home, ".config");
-const data = process.env.XDG_DATA_HOME || path.join(home, ".local/share");
-const program = path.join(home, ".local/bin/bendy");
+const config = process.env.XDG_CONFIG_HOME || path.resolve(home, ".config");
+const data = process.env.XDG_DATA_HOME || path.resolve(home, ".local/share");
+const program = path.resolve(home, ".local/bin/bendy");
 
 function stop(why) {
   console.error(why);
@@ -22,7 +22,7 @@ function stop(why) {
 
 function isInstalled(command) {
   return (process.env.PATH ?? "").split(path.delimiter).some((folder) => {
-    const file = path.join(folder, command);
+    const file = path.resolve(folder, command);
     try {
       fs.accessSync(file, fs.constants.X_OK);
       return fs.statSync(file).isFile();
@@ -33,7 +33,7 @@ function isInstalled(command) {
 }
 
 function succeeds(command, ...args) {
-  const { status, error } = spawnSync(command, args, { stdio: "inherit" });
+  const { status, error } = spawnSync(command, args, { cwd: repo, stdio: "inherit" });
   if (error) console.error(`${command}: ${error.message}`);
   return status === 0;
 }
@@ -52,7 +52,7 @@ function install(content, target, mode = 0o644) {
 }
 
 function withHome(file) {
-  return fs.readFileSync(file, "utf8").replaceAll("@HOME@", () => home);
+  return fs.readFileSync(path.resolve(assets, file), "utf8").replaceAll("@HOME@", () => home);
 }
 
 function isRight(file, checksum) {
@@ -64,11 +64,11 @@ function isRight(file, checksum) {
 // What a broken connection left behind is continued the next time.
 function download(what, address, checksum) {
   const name = path.posix.basename(address);
-  const file = path.join("target/downloads", name);
+  const file = path.resolve(downloads, name);
   const part = `${file}.part`;
   if (isRight(file, checksum)) return;
   console.log(`Getting ${what}.`);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.mkdirSync(downloads, { recursive: true });
   if (!succeeds("curl", "-fL", "--progress-bar", "-C", "-", "-o", part, address)) {
     stop("The download broke off.");
   }
@@ -80,12 +80,12 @@ function download(what, address, checksum) {
 }
 
 function addShortcuts() {
-  const settings = path.join(config, "niri/config.kdl");
+  const settings = path.resolve(config, "niri/config.kdl");
   if (!fs.existsSync(settings)) {
     console.log("No niri settings found. Set the shortcuts yourself, see README.md.");
     return;
   }
-  install(withHome("assets/bendy.kdl"), path.join(config, "niri/bendy.kdl"));
+  install(withHome("bendy.kdl"), path.resolve(config, "niri/bendy.kdl"));
   const include = 'include "bendy.kdl"';
   if (fs.readFileSync(settings, "utf8").split("\n").includes(include)) return;
   fs.copyFileSync(settings, `${settings}.before-bendy`);
@@ -112,22 +112,23 @@ download(
 );
 
 run("cargo", "build", "--release");
-install(fs.readFileSync("target/release/bendy"), program, 0o755);
+install(fs.readFileSync(path.resolve(repo, "target/release/bendy")), program, 0o755);
 install(
-  fs.readFileSync("assets/icon.png"),
-  path.join(data, "icons/hicolor/256x256/apps/bendy.png"),
+  fs.readFileSync(path.resolve(assets, "icon.png")),
+  path.resolve(data, "icons/hicolor/256x256/apps/bendy.png"),
 );
-const wake = path.join(data, "bendy/wake");
-for (const name of fs.readdirSync("assets/wake")) {
-  install(fs.readFileSync(path.join("assets/wake", name)), path.join(wake, name));
+const wakeFiles = path.resolve(assets, "wake");
+const wake = path.resolve(data, "bendy/wake");
+for (const name of fs.readdirSync(wakeFiles)) {
+  install(fs.readFileSync(path.resolve(wakeFiles, name)), path.resolve(wake, name));
 }
 // Earlier versions listened for "Hey Jarvis" with this.
-fs.rmSync(path.join(wake, "hey_jarvis.onnx"), { force: true });
+fs.rmSync(path.resolve(wake, "hey_jarvis.onnx"), { force: true });
 install(
-  fs.readFileSync("assets/bendy.service"),
-  path.join(config, "systemd/user/bendy.service"),
+  fs.readFileSync(path.resolve(assets, "bendy.service")),
+  path.resolve(config, "systemd/user/bendy.service"),
 );
-install(withHome("assets/bendy.desktop"), path.join(data, "applications/bendy.desktop"));
+install(withHome("bendy.desktop"), path.resolve(data, "applications/bendy.desktop"));
 addShortcuts();
 
 run("systemctl", "--user", "daemon-reload");
