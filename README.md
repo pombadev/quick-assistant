@@ -53,7 +53,7 @@ permission.
 | Super+S, tapped | talk; it answers when you stop talking, or when you tap again |
 | Super+Shift+A | ask about the text you have selected, in any app |
 
-The niri shortcuts need niri 25.11 or newer. On other desktops, set your own shortcuts to run
+The niri shortcuts need niri 26.12 or newer: 26.04 refuses the one for talking, and with it the whole settings file. After updating niri, log out and in again, because the old version runs until then. On other desktops, set your own shortcuts to run
 `quick-assistant type`, `quick-assistant talk` (key down), `quick-assistant talk-end` (key up) and
 `quick-assistant selected`.
 `quick-assistant help` lists everything else it can do.
