@@ -5,6 +5,7 @@ mod attach;
 mod bus;
 mod card;
 mod changes;
+mod changing;
 mod chats;
 mod claude;
 mod colors;
@@ -12,6 +13,7 @@ mod conversation;
 mod daylight;
 mod download;
 mod drop;
+mod due;
 mod ears;
 mod flight;
 mod hearing;
@@ -36,6 +38,7 @@ mod terminal;
 mod text;
 mod tray;
 mod undo;
+mod undoing;
 mod voice;
 mod wayland;
 mod welcome;
@@ -59,11 +62,11 @@ use mode::{Decision, Mode};
 use mouse::MouseWatch;
 use panel::{Panel, Screen, Spot, Touch};
 use place::{Moved, ScreenArea};
-use plans::{Due, Kind, Plans};
+use plans::{Kind, Plans};
 use remote::Order;
 use robot::{Bubble, Mood, Robot};
 use settings::Settings;
-use settings_screen::{Change, Now, Page, SettingsScreen};
+use settings_screen::{Now, Page, SettingsScreen};
 use smithay_client_toolkit::{
     output::OutputState,
     reexports::{
@@ -117,10 +120,6 @@ const MOST_RECENT: usize = 3;
 /// How long the button says that it copied the answer.
 const COPIED_FOR: Duration = Duration::from_secs(2);
 const MOST_DROPPED: usize = 20;
-/// A job that nobody is watching ends after this.
-const LONGEST_PLANNED: Duration = Duration::from_secs(15 * 60);
-/// At login the network needs a moment, and a job that was missed would start before it is there.
-const SETTLING_IN: Duration = Duration::from_secs(30);
 /// How long he cheers about an answer.
 const HAPPY_FOR: Duration = Duration::from_secs(4);
 
@@ -1704,123 +1703,6 @@ impl App {
         self.bring(number);
     }
 
-    // ---- reminders, and jobs at a set time
-
-    fn plan(&mut self, kind: Kind, text: &str, reply: &mpsc::Sender<String>) {
-        let done = self.plans.add(kind, text, &ZonedDateTime::now());
-        let _ = reply.send(done.unwrap_or_else(|problem| problem));
-    }
-
-    fn do_what_is_due(&mut self) {
-        if !self.plans.has_due(Timestamp::now()) {
-            return;
-        }
-        let now = ZonedDateTime::now();
-        let mut reminders = vec![];
-        loop {
-            let running = self.every_job().filter(|job| job.is_busy()).count();
-            let jobs_may_start = running < MOST_AT_ONCE && self.started.elapsed() > SETTLING_IN;
-            let Some(due) = self.plans.take_due(&now, jobs_may_start) else {
-                break;
-            };
-            self.jobs_started += 1;
-            // What came last time and was never looked at is old news.
-            self.parked.retain(|job| {
-                let is_same = job.planned.as_ref().map(|plan| plan.plan) == Some(due.number);
-                !is_same || job.is_busy() || !job.unseen
-            });
-            if due.kind == Kind::Reminder {
-                self.park(Job::reminder(self.jobs_started, &due));
-                reminders.push(format!("Reminder: {}", due.words));
-            } else {
-                self.start_planned(&due, &now);
-            }
-        }
-        if reminders.is_empty() {
-            return;
-        }
-        self.card_changed = true;
-        // The user set these themselves, so they come up even while away.
-        if !self.is_in_use() {
-            self.show_news();
-        }
-        self.speak(&reminders.join("\n"));
-    }
-
-    /// Runs beside whatever is in the box.
-    fn start_planned(&mut self, due: &Due, now: &ZonedDateTime) {
-        let mut job = Job::planned(self.jobs_started, due);
-        let needs_chrome = matches!(&due.kind, Kind::Job(access) if access.chrome);
-        let ai = if needs_chrome {
-            Ai::Claude
-        } else {
-            self.settings.ai
-        };
-        let message = format!(
-            "[The user set this up earlier, for {}. It is now {}. Nobody is there to answer questions. \
-            Do it and give the result, without saying how you were started.]\n\n{}",
-            due.repeat.as_ref().unwrap_or(&due.time),
-            now.strftime("%A %Y-%m-%d %H:%M"),
-            due.words
-        );
-        let number = job.number;
-        match self.new_ai(ai, None, true) {
-            Ok(ai) => {
-                job.ai = Some(ai);
-                job.turns = 1;
-                job.start_working("Thinking");
-                job.tell_ai(|ai| ai.say(&message));
-                job.sent = message;
-                self.park(job);
-            }
-            Err(problem) => {
-                job.give_up(problem);
-                self.park(job);
-                self.finished(number);
-            }
-        }
-        self.card_changed = true;
-    }
-
-    fn end_what_takes_too_long(&mut self) {
-        let takes_too_long = |job: &&mut Job| {
-            let planned = job.planned.as_ref().filter(|_| job.is_busy());
-            planned.is_some_and(|plan| plan.since.elapsed() > LONGEST_PLANNED)
-        };
-        let Some(job) = self.every_job().find(takes_too_long) else {
-            return;
-        };
-        let minutes = LONGEST_PLANNED.as_secs() / 60;
-        job.give_up(format!(
-            "This was not done after {minutes} minutes, so I stopped it."
-        ));
-        let number = job.number;
-        self.finished(number);
-    }
-
-    /// The user closed the note about what is done.
-    fn news_was_seen(&mut self) {
-        for job in self.every_job() {
-            job.waits_for_user &= job.is_reminder();
-        }
-        self.forget_reminders(MOST_LISTED);
-    }
-
-    /// The latest ones, because a note does not show more.
-    fn forget_reminders(&mut self, most: usize) {
-        let shown = self.finished_unseen().into_iter().take(most);
-        let seen: Vec<(u64, u64)> = shown
-            .filter_map(|job| {
-                let plan = job.planned.as_ref().filter(|plan| plan.is_reminder)?;
-                Some((job.number, plan.plan))
-            })
-            .collect();
-        for (number, plan) in seen {
-            self.parked.retain(|job| job.number != number);
-            self.plans.was_seen(plan);
-        }
-    }
-
     // ---- things that go along with a question
 
     fn selected(&mut self, text: Option<Attached>) {
@@ -1861,87 +1743,6 @@ impl App {
                 self.job.attached.push(file);
             }
         }
-    }
-
-    // ---- undo
-
-    fn ask_to_undo(&mut self) {
-        self.shown_since = Instant::now();
-        self.card.forget_detail();
-        if self.job.undo.has_changes() {
-            self.undoing = Some(self.job.undo.plan());
-        } else {
-            self.job.problem = Some("There is nothing I can undo.".into());
-        }
-    }
-
-    /// Large files take a while, so this goes on in the background.
-    fn do_undo(&mut self) {
-        self.undoing = None;
-        if !self.job.undo.has_changes() {
-            return;
-        }
-        let mut undo = std::mem::take(&mut self.job.undo);
-        self.job.is_undoing = true;
-        let (number, events) = (self.job.number, self.events.clone());
-        std::thread::spawn(move || {
-            let failed = undo.swap();
-            let _ = events.send(Event::Undone(number, Box::new((undo, failed))));
-        });
-    }
-
-    fn undone(&mut self, number: u64, (undo, failed): (Undo, Vec<String>)) {
-        let is_open = self.open;
-        let is_in_box = self.job.number == number;
-        let Some(job) = self.every_job().find(|job| job.number == number) else {
-            return;
-        };
-        let (said, for_ai) = if undo.are_undone() {
-            (
-                "Done. It is back to how it was.",
-                "The user undid the file changes of your last request.",
-            )
-        } else {
-            (
-                "Done. The changes are made again.",
-                "The user undid your file changes, then made them again.",
-            )
-        };
-        job.problem = Some(match failed.as_slice() {
-            [] => said.to_owned(),
-            names => format!(
-                "I could not do this for {}. The rest is done.",
-                names.join(", ")
-            ),
-        });
-        job.was_undone = Some(for_ai);
-        job.is_undoing = false;
-        job.undo = undo;
-        if !is_open {
-            job.delete_backup();
-        }
-        if is_in_box && let Some(words) = self.held_words.take() {
-            self.submit(&words);
-        }
-    }
-
-    /// Words that answer the undo question, or ask for it. False if they mean something else.
-    fn is_about_undo(&mut self, words: &str) -> bool {
-        match (self.undoing.is_some(), voice::yes_or_no(words)) {
-            (true, Some(true)) => self.do_undo(),
-            (true, Some(false)) => self.undoing = None,
-            (true, None) => {
-                self.undoing = None;
-                return false;
-            }
-            (false, _)
-                if undo::is_asked_for(words) && self.job.is_idle() && self.terminal.is_none() =>
-            {
-                self.ask_to_undo()
-            }
-            _ => return false,
-        }
-        true
     }
 
     fn start_new_chat(&mut self) {
@@ -2712,167 +2513,6 @@ impl App {
         }
     }
 
-    // ---- the settings
-
-    fn open_settings(&mut self, page: Page) {
-        let box_was_open = self.is_in_use();
-        let folds_again = self.folded || self.folds_again;
-        if let Some(screen) = self.settings_screen.as_mut().filter(|_| box_was_open) {
-            if !screen.is_naming() {
-                screen.turn_to(page);
-            }
-            return;
-        }
-        // A note that something is done stays for later.
-        self.notice = false;
-        self.end_conversation();
-        self.send_keys_to_terminal(false);
-        self.stop_hearing();
-        self.show(true);
-        self.folds_again = folds_again;
-        let draft = self.leave_screens().unwrap_or_else(|| self.card.typed());
-        self.leave_cards();
-        self.settings_screen = Some(SettingsScreen::new(page, draft, box_was_open));
-        self.fill_settings_field();
-    }
-
-    fn fill_settings_field(&mut self) {
-        self.card.clear_input();
-        let screen = self.settings_screen.as_ref();
-        if let Some(words) = screen.and_then(|screen| screen.field(&self.settings)) {
-            self.card.insert(words);
-            self.card.select_all();
-        }
-        self.card.scroll_to_top();
-        self.card_changed = true;
-    }
-
-    fn leave_settings(&mut self) -> Option<String> {
-        let screen = self.settings_screen.take()?;
-        self.put_back_draft(&screen.draft);
-        Some(screen.draft)
-    }
-
-    /// Saves the name in the field or, without one, closes the settings.
-    pub fn go_on_in_settings(&mut self) {
-        let typed = self.card.typed();
-        let Some(screen) = &mut self.settings_screen else {
-            return;
-        };
-        if screen.is_naming() {
-            let change = screen.end_naming(Some(&typed), &self.settings);
-            self.change_setting(change);
-            return self.fill_settings_field();
-        }
-        let stays = screen.box_was_open || self.job.asking().is_some();
-        self.leave_settings();
-        if stays {
-            self.job.unseen = false;
-        } else if self.finished_unseen().is_empty() {
-            self.put_away();
-        } else {
-            self.shown_since = Instant::now();
-            self.notice = true;
-        }
-    }
-
-    pub fn go_back_in_settings(&mut self) {
-        match &mut self.settings_screen {
-            Some(screen) if screen.is_naming() => {
-                screen.end_naming(None, &self.settings);
-                self.fill_settings_field();
-            }
-            _ => self.go_on_in_settings(),
-        }
-    }
-
-    fn set(&mut self, line: usize, choice: usize) {
-        let Some(screen) = &mut self.settings_screen else {
-            return;
-        };
-        let change = screen.set(line, choice);
-        if screen.is_naming() {
-            self.fill_settings_field();
-        }
-        self.change_setting(change);
-    }
-
-    fn change_setting(&mut self, change: Option<Change>) {
-        let Some(change) = change else { return };
-        self.is_set_up = true;
-        let done = match change {
-            Change::Names { assistant, owner } => {
-                (self.settings.assistant, self.settings.owner) = (assistant, owner);
-                self.tell_ai_the_names();
-                // It listens for the new name from now on, if it can.
-                match self.always_listens {
-                    true => self.listen_always(true),
-                    false => Ok(()),
-                }
-            }
-            Change::Ai(ai) => {
-                self.use_ai(ai);
-                Ok(())
-            }
-            Change::Mode(mode) => {
-                self.use_mode(mode);
-                Ok(())
-            }
-            Change::Talks(wanted) => {
-                match wanted {
-                    true => self.start_download(),
-                    false => self.stop_download(),
-                }
-                Ok(())
-            }
-            Change::Listens(wanted) => self.listen_always(wanted),
-            Change::Aloud(aloud) => {
-                self.settings.aloud = aloud;
-                self.hush();
-                Ok(())
-            }
-            Change::Voice(voice) => {
-                self.settings.voice = voice;
-                self.hush();
-                self.say(&format!(
-                    "Hi, I'm {}. This is how I sound.",
-                    self.settings.assistant
-                ));
-                Ok(())
-            }
-            Change::BacksUp(wanted) => {
-                self.settings.backs_up = wanted;
-                Ok(())
-            }
-            Change::Theme(theme) => {
-                self.settings.theme = theme;
-                self.use_colors();
-                Ok(())
-            }
-        };
-        self.settings.save();
-        if let Some(screen) = &mut self.settings_screen {
-            screen.problem = done.err();
-        }
-        self.card_changed = true;
-    }
-
-    fn use_colors(&mut self) {
-        self.card
-            .use_colors(self.settings.theme.colors(self.desktop_is_light));
-        self.card_changed = true;
-    }
-
-    pub fn has_settings_open(&self) -> bool {
-        self.settings_screen.is_some()
-    }
-
-    /// The settings have a field only while a name is being changed.
-    pub fn is_changing_a_name(&self) -> bool {
-        let screen = self.settings_screen.as_ref();
-        screen.is_some_and(SettingsScreen::is_naming)
-    }
-
     pub fn welcome(&mut self) -> Option<&mut Welcome> {
         self.welcome.as_mut()
     }
@@ -3463,34 +3103,6 @@ impl App {
             } else {
                 String::new()
             },
-            ..Content::default()
-        }
-    }
-
-    fn undo_content(&self, plan: &[Line]) -> Content {
-        let missed = "Commands ran as well. I kept only the files they named, so something else may stay changed.";
-        let (headline, yes) = if self.job.undo.are_undone() {
-            ("Make these changes again?", "Redo")
-        } else {
-            ("Undo these changes?", "Undo")
-        };
-        Content {
-            headline: headline.into(),
-            detail: plan.to_vec(),
-            note: if self.job.undo.may_miss_some() {
-                missed.into()
-            } else {
-                String::new()
-            },
-            buttons: vec![
-                Button {
-                    main: true,
-                    ..Button::new(yes, Press::Undo)
-                },
-                Button::new("Cancel", Press::KeepChanges),
-            ],
-            typing: true,
-            wants_yes: true,
             ..Content::default()
         }
     }
