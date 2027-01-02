@@ -55,7 +55,7 @@ Antigravity's habits that `acp.rs` and its instructions work around: it changes 
 
 **Voice.** `ears.rs` listens for the name with sherpa-onnx, then `voxtype` turns the last seconds into text and `name.rs` checks for "hey" or "okay" plus the name. Answers are text only.
 
-**Drawing.** Text goes through cosmic-text (`text.rs`), everything else through tiny-skia. In `robot.rs` a `Mood` has a `Pose`, a list of numbers for the mouth, the arms and so on, and every number swings to its new value like a weight on a spring. `Robot::next_picture` says how soon he must be drawn again: seldom while he only breathes. The box is his speech bubble: its tail is drawn in his window, so that it follows his mouth.
+**Drawing.** Text goes through cosmic-text (`text.rs`), everything else through tiny-skia. In `robot.rs` a `Mood` has a `Pose`, a list of numbers for the mouth, the arms and so on, and every number swings to its new value like a weight on a spring. `Robot::next_picture` says how soon he must be drawn again: seldom while he only breathes. A timer in `App::next_check` waits for that, and no picture is sent when it would look the same (`Robot::looks_the_same`), so whatever a picture depends on belongs in `Seen`. His parts are kept as finished pictures (`layer.rs`) at quarter-pixel steps, and `Panel::show_part` sends only the part of the window he covers. A new place or touch area of a window counts only from the next commit: `Panel::pass_on_news` makes sure there is one. The box is his speech bubble: its tail is drawn in his window, so that it follows his mouth.
 
 ## Decisions to keep
 

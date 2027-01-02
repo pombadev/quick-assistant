@@ -13,6 +13,7 @@ mod drop;
 mod ears;
 mod flight;
 mod job;
+mod layer;
 mod look;
 mod mode;
 mod mouse;
@@ -457,6 +458,7 @@ impl App {
             self.robot_panel
                 .is_some()
                 .then_some(Duration::from_millis(100)),
+            self.robot_is_due_in(),
             self.terminal
                 .as_ref()
                 .filter(|terminal| terminal.has_words_to_pass_on())
@@ -493,6 +495,9 @@ impl App {
             }
         }
         self.refresh_card();
+        if self.robot_is_due_in().is_some() {
+            self.draw_robot();
+        }
     }
 
     fn rules(&self) -> Rules {
@@ -3126,21 +3131,31 @@ impl App {
         };
         let since = self.robot_drawn.elapsed();
         if since < self.robot.next_picture() && !hidden && panel.has_shown_something() {
-            if !panel.waiting_for_frame {
-                panel.ask_for_frame(&self.qh);
-            }
-            return;
+            return panel.pass_on_news();
         }
         self.robot_drawn = Instant::now();
         self.robot.mouse = way_to_mouse;
         self.robot.step(since.as_secs_f32().min(0.07));
         let robot = &mut self.robot;
-        panel.show(&self.qh, |canvas, scale| {
-            if !hidden {
-                robot.draw(canvas, scale * ROBOT_SCALE);
-            }
-        });
+        if hidden {
+            robot.forget_picture();
+            panel.show(&self.qh, |_, _| {});
+        } else if panel.has_shown_something() && robot.looks_the_same(panel.scale * ROBOT_SCALE) {
+            panel.pass_on_news();
+        } else {
+            panel.show_part(&self.qh, |canvas, scale| {
+                robot.draw(canvas, scale * ROBOT_SCALE)
+            });
+        }
         self.old_robot_panel = None;
+    }
+
+    /// How long until he must be drawn again. None while the desktop has not shown the last picture yet.
+    fn robot_is_due_in(&self) -> Option<Duration> {
+        let panel = self.robot_panel.as_ref()?;
+        let can_be_drawn = panel.configured && !panel.waiting_for_frame && self.look.is_none();
+        let wait = self.robot.next_picture();
+        can_be_drawn.then(|| wait.saturating_sub(self.robot_drawn.elapsed()))
     }
 
     pub fn scale_changed(&mut self, surface: &WlSurface, scale: f32) {

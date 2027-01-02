@@ -1,4 +1,5 @@
 //! Bendy, the steel robot next to the box, and the tail that makes the box his speech bubble.
+use crate::layer::{Area, Layer, steadied};
 use std::collections::HashMap;
 use std::f32::consts::PI;
 use std::sync::LazyLock;
@@ -45,10 +46,12 @@ const LIMB: f32 = 17.0;
 const PULL: f32 = 130.0;
 const DRAG: f32 = 15.5;
 const LONGEST_STEP: f32 = 1.0 / 180.0;
+/// Closer than this to its goal, a spring stops, because nobody can see it swing.
+const AT_REST: f32 = 0.003;
 const HOPS_LAST: f32 = 1.8;
 
 /// Time from one picture to the next. Breathing is so slow that more pictures would look the same.
-const MOVING: Duration = Duration::from_millis(14);
+const MOVING: Duration = Duration::from_millis(13);
 const SHAKING: Duration = Duration::from_millis(30);
 const CALM: Duration = Duration::from_millis(47);
 
@@ -78,7 +81,7 @@ pub struct Bubble {
     pub line_width: f32,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Mouth {
     middle: f32,
     half: f32,
@@ -90,7 +93,7 @@ struct Mouth {
     lower_teeth: f32,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Arm {
     /// The four points of one curve.
     bend: [[f32; 2]; 4],
@@ -100,7 +103,7 @@ struct Arm {
     fingers: [[f32; 3]; 3],
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Pose {
     tint: [f32; 3],
     mouth: Mouth,
@@ -252,6 +255,7 @@ impl Mood {
 trait Springy: Sized {
     fn swing(&mut self, goal: &Self, speed: &mut Self, dt: f32);
     fn largest(&self) -> f32;
+    fn farthest(&self, other: &Self) -> f32;
 }
 
 impl Springy for f32 {
@@ -262,6 +266,10 @@ impl Springy for f32 {
 
     fn largest(&self) -> f32 {
         self.abs()
+    }
+
+    fn farthest(&self, other: &Self) -> f32 {
+        (self - other).abs()
     }
 }
 
@@ -275,6 +283,13 @@ impl<T: Springy, const N: usize> Springy for [T; N] {
     fn largest(&self) -> f32 {
         self.iter().map(T::largest).fold(0.0, f32::max)
     }
+
+    fn farthest(&self, other: &Self) -> f32 {
+        let pairs = self.iter().zip(other);
+        pairs
+            .map(|(one, other)| one.farthest(other))
+            .fold(0.0, f32::max)
+    }
 }
 
 macro_rules! springy {
@@ -286,6 +301,10 @@ macro_rules! springy {
 
             fn largest(&self) -> f32 {
                 [$(self.$field.largest()),+].into_iter().fold(0.0, f32::max)
+            }
+
+            fn farthest(&self, other: &Self) -> f32 {
+                [$(self.$field.farthest(&other.$field)),+].into_iter().fold(0.0, f32::max)
             }
         }
     };
@@ -318,6 +337,57 @@ const STILL: Pose = {
     }
 };
 
+/// Everything that one picture of him depends on, in steps too small to see.
+#[derive(Clone, PartialEq)]
+struct Seen {
+    scale: f32,
+    facing_right: bool,
+    ground: Transform,
+    legs: Transform,
+    trunk: Transform,
+    /// Like the trunk, but not folded up.
+    hands: Transform,
+    head: Transform,
+    sway: f32,
+    pose: Pose,
+    eyes: Eyes,
+    is_up: bool,
+    is_in_hole: bool,
+    hole: f32,
+    body_size: f32,
+    bubble: Option<Bubble>,
+    tail: f32,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Eyes {
+    tint: Color,
+    look: Spot,
+    open: f32,
+    pupils: f32,
+}
+
+/// The parts of him that are kept as finished pictures. Breathing and swaying bring back the same few of each.
+struct Layers {
+    legs: Layer<f32>,
+    trunk: Layer<(Arm, Arm)>,
+    head: Layer<(Color, Mouth)>,
+    eyes: Layer<Eyes>,
+    hands: Layer<(Arm, Arm)>,
+}
+
+impl Layers {
+    fn new() -> Self {
+        Self {
+            legs: Layer::new(12),
+            trunk: Layer::new(6),
+            head: Layer::new(5),
+            eyes: Layer::new(5),
+            hands: Layer::new(6),
+        }
+    }
+}
+
 pub struct Robot {
     pub mood: Mood,
     pub pointing: bool,
@@ -346,6 +416,8 @@ pub struct Robot {
     tail: f32,
     /// He changed his place, his size or his eyes at the last step.
     is_moving: bool,
+    shown: Option<Seen>,
+    layers: Layers,
 }
 
 impl Robot {
@@ -369,6 +441,8 @@ impl Robot {
             watching: 0.0,
             tail: 0.0,
             is_moving: true,
+            shown: None,
+            layers: Layers::new(),
         }
     }
 
@@ -493,6 +567,9 @@ impl Robot {
         for _ in 0..steps as u32 {
             self.pose.swing(&goal, &mut self.speed, dt / steps);
         }
+        if self.speed.largest() < AT_REST * 10.0 && self.pose.farthest(&goal) < AT_REST {
+            (self.pose, self.speed) = (goal, STILL);
+        }
         self.happy_for = (self.mood == Mood::Done && !self.pointing)
             .then(|| self.happy_for.map_or(0.0, |since| since + dt));
 
@@ -523,208 +600,28 @@ impl Robot {
         (self.time * 2.4).sin() * 2.0
     }
 
-    /// Draws on an empty canvas.
-    pub fn draw(&mut self, canvas: &mut PixmapMut, scale: f32) {
+    fn seen(&self, scale: f32) -> Seen {
+        let in_steps =
+            |x: f32, per_pixel: f32| (x * scale * per_pixel).round() / (scale * per_pixel);
         let side = if self.facing_right { -1.0 } else { 1.0 };
-        let size = (canvas.width() as f32, canvas.height() as f32);
-        let ground = Transform::from_row(
-            side * scale,
-            0.0,
-            0.0,
-            scale,
-            HOLE.0 * scale,
-            HOLE.1 * scale,
-        );
-        let mut pen = Pen {
-            canvas,
-            place: ground,
-            mode: BlendMode::SourceOver,
-        };
-        let (sink, is_open) = (self.sink(), self.hole > 0.01);
-        let is_in_hole = sink > 1.0;
+        let middle = (HOLE.0 * scale, HOLE.1 * scale);
+        let ground = Transform::from_row(side * scale, 0.0, 0.0, scale, middle.0, middle.1);
+        let sink = self.sink();
         let shaking = if self.dipping() {
-            (self.time * 34.0).sin() * 1.2
+            in_steps((self.time * 34.0).sin() * 1.2, 1.0)
         } else {
             0.0
         };
         let shoulders = SHOULDERS + sink + self.hop();
+        let body_size = self.body_size();
         let body = ground.pre_translate(shaking, shoulders);
-        let neck = (HEAD.0 + shaking, shoulders + HEAD.1 + self.breath());
+        let standing = body
+            .pre_translate(0.0, HEAD.1 * (1.0 - body_size))
+            .pre_scale(body_size, body_size);
+        let stretched = 1.0 + in_steps(self.breath(), 1.0) * 0.003;
         let head = ground
-            .pre_translate(neck.0, neck.1)
+            .pre_translate(HEAD.0 + shaking, shoulders + HEAD.1 + self.breath())
             .pre_concat(Transform::from_rotate_at(self.pose.lean, 0.0, NECK));
-
-        if self.rise > 0.0 {
-            let size = self.body_size();
-            if size > TOO_SMALL_TO_SEE {
-                pen.place = body
-                    .pre_translate(0.0, HEAD.1 * (1.0 - size))
-                    .pre_scale(size, size * (1.0 + self.breath() * 0.003));
-                self.draw_body(&mut pen);
-            }
-            pen.place = head;
-            self.draw_head(&mut pen);
-        }
-        pen.place = ground;
-        if is_in_hole {
-            pen.mode = BlendMode::DestinationOut;
-            let below = (size.1 / scale, size.0 / scale);
-            pen.fill(&around_hole(self.hole, below.1, below.0), WHITE);
-        }
-
-        // From here on everything goes behind him, the nearest first.
-        pen.mode = BlendMode::DestinationOver;
-        let rim = mixed(self.tint(), WHITE, 0.25);
-        let hole = (HOLE_RADIUS.0 * self.hole, HOLE_RADIUS.1 * self.hole);
-        if is_open {
-            pen.oval((0.0, 0.0), hole, DEPTHS);
-            pen.oval((0.0, 0.0), (hole.0 + 5.0, hole.1 + 4.0), rim);
-        }
-        let on_ground = (1.0 - self.hole) * self.body_size();
-        if on_ground > 0.0 && self.rise > 0.0 {
-            pen.oval(
-                (4.0, 2.0),
-                (70.0 * on_ground, 9.0 * on_ground),
-                faded(INK, 0.22),
-            );
-        }
-        let mouth = {
-            let mut lips = [tiny_skia::Point::from_xy(-62.0, 34.0)];
-            Transform::from_translate(neck.0, neck.1)
-                .pre_concat(Transform::from_rotate_at(self.pose.lean, 0.0, NECK))
-                .map_points(&mut lips);
-            (lips[0].x, lips[0].y)
-        };
-        self.draw_tail(&mut pen, side, mouth);
-
-        pen.mode = BlendMode::SourceOver;
-        if is_open && is_in_hole {
-            let front = arc(hole.0 + 2.5, hole.1 + 2.0);
-            pen.line(&front, rim, 5.0);
-            if self.rise > 0.0 && self.body_size() >= 1.0 {
-                pen.place = body;
-                for arm in [&self.pose.left, &self.pose.right] {
-                    // Hands that reach over the edge are in front of it.
-                    if arm.hand[1] + shoulders < 14.0 {
-                        draw_hand(&mut pen, arm);
-                    }
-                }
-            }
-        }
-    }
-
-    fn tint(&self) -> Color {
-        let [r, g, b] = self.pose.tint.map(|ink| ink.round() as u8);
-        [r, g, b, 255]
-    }
-
-    /// Grows out of the side of the box and ends near his mouth.
-    fn draw_tail(&self, pen: &mut Pen, side: f32, mouth: Spot) {
-        let Some(bubble) = self.bubble.filter(|_| self.tail > 0.0) else {
-            return;
-        };
-        let edge = side * (bubble.edge - HOLE.0);
-        let (top, bottom) = (bubble.top - HOLE.1, bubble.bottom - HOLE.1);
-        let room = ((bottom - top) / 2.0 - ROOM_FOR_CORNER).max(0.0);
-        let half = TAIL_ROOT.min(room);
-        let middle = (top + bottom) / 2.0;
-        let root = middle + (mouth.1 - 8.0 - middle).clamp(half - room, room - half);
-        if half < 4.0 || mouth.0 <= edge {
-            return;
-        }
-        let out = 1.0 - (1.0 - self.tail).powi(3);
-        let far = (mouth.0 - edge).hypot(mouth.1 - root);
-        let tip = toward((edge, root), mouth, out * (LONGEST_TAIL / far).min(1.0));
-        let along = |from: Spot, across: f32, down: f32| {
-            (
-                from.0 + (tip.0 - from.0) * across,
-                from.1 + (tip.1 - from.1) * down,
-            )
-        };
-        let (above, below) = ((edge, root - half), (edge, root + half));
-        let (first, last) = (along(above, 0.2, 0.25), along(below, 0.25, 0.0));
-        let sides = |p: &mut PathBuilder| {
-            p.quad_to(first.0, first.1, tip.0, tip.1);
-            p.quad_to(last.0, last.1 + half * 0.2, below.0, below.1);
-        };
-        let inside = edge - bubble.line_width * 2.0;
-        let line = drawn(|p| {
-            p.move_to(above.0 - bubble.line_width / 2.0, above.1);
-            p.line_to(above.0, above.1);
-            sides(p);
-            p.line_to(below.0 - bubble.line_width / 2.0, below.1);
-        });
-        let filled = drawn(|p| {
-            p.move_to(inside, above.1);
-            p.line_to(above.0, above.1);
-            sides(p);
-            p.line_to(inside, below.1);
-            p.close();
-        });
-        pen.line(&line, bubble.line, bubble.line_width);
-        pen.fill(&filled, bubble.fill);
-    }
-
-    fn draw_body(&self, pen: &mut Pen) {
-        let sway = (self.time * 1.2).sin() * 3.0;
-        let (left, right) = (&self.pose.left, &self.pose.right);
-        for (leg, foot) in [
-            (
-                [
-                    [22.0, 88.0],
-                    [28.0 + sway, 112.0],
-                    [44.0 - sway, 128.0],
-                    [34.0, 156.0],
-                ],
-                (34.0, 156.0),
-            ),
-            (
-                [
-                    [-20.0, 88.0],
-                    [-28.0 + sway, 116.0],
-                    [-4.0 - sway, 134.0],
-                    [-16.0, 162.0],
-                ],
-                (-16.0, 162.0),
-            ),
-        ] {
-            draw_limb(pen, &leg);
-            let standing = pen.place;
-            pen.place = standing.pre_translate(foot.0, foot.1);
-            pen.part("foot", METAL);
-            pen.fill(&PARTS["foot shade"], SHADE);
-            pen.place = standing;
-        }
-        draw_limb(pen, &right.bend);
-        draw_hand(pen, right);
-        pen.ringed((46.0, 2.0), (12.0, 14.0), SHADE, LINE);
-        pen.fill(&PARTS["body"], METAL);
-        pen.fill(&PARTS["body shade"], SHADE);
-        pen.line(&PARTS["body shine"], SHINE, 6.0);
-        pen.line(&PARTS["body"], INK, LINE);
-        pen.line(&PARTS["body seam"], INK, 3.0);
-        pen.part("collar", SHADE);
-        draw_limb(pen, &left.bend);
-        draw_hand(pen, left);
-        pen.ringed((-38.0, 2.0), (14.0, 15.0), METAL, LINE);
-    }
-
-    fn draw_head(&self, pen: &mut Pen) {
-        let tint = self.tint();
-        pen.oval((27.0, -90.0), (20.0, 20.0), faded(tint, 0.22));
-        pen.line(&PARTS["antenna"], INK, 11.0);
-        pen.line(&PARTS["antenna"], SHADE, 4.5);
-        pen.fill(&PARTS["antenna tip"], tint);
-        pen.line(&PARTS["antenna tip"], INK, 3.5);
-        pen.fill(&PARTS["head"], METAL);
-        pen.fill(&PARTS["head shade"], SHADE);
-        pen.line(&PARTS["head"], INK, LINE);
-        pen.line(&PARTS["head seam"], INK, 3.0);
-        pen.fill(&PARTS["strap"], SHADE);
-        pen.line(&PARTS["strap"], INK, 3.0);
-        pen.part("goggles", METAL);
-        pen.fill(&PARTS["glass"], GOGGLES);
-        pen.line(&PARTS["glass"], INK, 3.0);
 
         let ahead = if self.pointing {
             (-7.0, 2.0)
@@ -736,20 +633,317 @@ impl Robot {
         if self.dipping() {
             look = (look.0 * 0.8, look.1 * 0.8 + 1.6);
         }
-        let open = 1.0 - blink(self.time) * 0.92;
-        let white = mixed(mixed(tint, TEETH, 0.45), TEETH, 0.84);
-        let head = pen.place;
-        for (x, width) in [(9.0, 1.0), (-32.0, 0.9)] {
-            pen.place = head.pre_translate(x, -12.0).pre_scale(width, open);
-            pen.oval((0.0, 0.0), (23.0, 16.5), faded(tint, 0.3));
-            pen.oval((0.0, 0.0), (18.0, 18.0), white);
-            let pupil = 18.0 * self.pose.pupils;
-            pen.oval(look, (pupil, pupil), INK);
-            pen.oval((look.0 - 2.3, look.1 - 2.7), (2.0, 2.0), WHITE);
-            pen.line(&PARTS["eye"], INK, 3.5);
+        Seen {
+            scale,
+            facing_right: self.facing_right,
+            ground,
+            legs: steadied(standing),
+            trunk: steadied(standing.pre_scale(1.0, stretched)),
+            hands: steadied(body),
+            head: steadied(head),
+            sway: in_steps((self.time * 1.2).sin() * 3.0, 2.0),
+            pose: self.pose,
+            eyes: Eyes {
+                tint: self.tint(),
+                look: (in_steps(look.0, 4.0), in_steps(look.1, 4.0)),
+                open: 1.0 - blink(self.time) * 0.92,
+                pupils: self.pose.pupils,
+            },
+            is_up: self.rise > 0.0,
+            is_in_hole: sink > 1.0,
+            hole: self.hole,
+            body_size,
+            bubble: self.bubble,
+            tail: self.tail,
         }
-        pen.place = head.pre_translate(-3.0, 32.0).pre_scale(0.98, 0.98);
-        draw_mouth(pen, &self.pose.mouth);
+    }
+
+    /// Whether a new picture would be the same as the last one.
+    pub fn looks_the_same(&self, scale: f32) -> bool {
+        self.shown.as_ref() == Some(&self.seen(scale))
+    }
+
+    /// For when his last picture is no longer on screen.
+    pub fn forget_picture(&mut self) {
+        self.shown = None;
+    }
+
+    /// Draws on an empty canvas and says which part of it is no longer empty.
+    pub fn draw(&mut self, canvas: &mut PixmapMut, scale: f32) -> Area {
+        let seen = self.seen(scale);
+        let area = self.layers.draw(canvas, &seen);
+        self.shown = Some(seen);
+        area
+    }
+
+    fn tint(&self) -> Color {
+        let [r, g, b] = self.pose.tint.map(|ink| ink.round() as u8);
+        [r, g, b, 255]
+    }
+}
+
+/// A box that an arm stays within: left, top, right and bottom.
+fn around_arms(arms: [&Arm; 2]) -> (f32, f32, f32, f32) {
+    const HAND: f32 = 46.0;
+    let room = LIMB / 2.0 + LINE;
+    let bends = arms
+        .iter()
+        .flat_map(|arm| arm.bend.map(|spot| (spot, room)));
+    let hands = arms.iter().map(|arm| ([arm.hand[0], arm.hand[1]], HAND));
+    bends.chain(hands).fold(
+        (f32::MAX, f32::MAX, f32::MIN, f32::MIN),
+        |(left, top, right, bottom), ([x, y], room)| {
+            (
+                left.min(x - room),
+                top.min(y - room),
+                right.max(x + room),
+                bottom.max(y + room),
+            )
+        },
+    )
+}
+
+impl Layers {
+    fn draw(&mut self, canvas: &mut PixmapMut, seen: &Seen) -> Area {
+        let (scale, ground, pose) = (seen.scale, seen.ground, &seen.pose);
+        let size = (canvas.width() as f32, canvas.height() as f32);
+        let arms = (pose.left, pose.right);
+        let mut area = Area::default();
+
+        if seen.is_up {
+            if seen.body_size > TOO_SMALL_TO_SEE {
+                let legs = (-64.0, 72.0, 72.0, 190.0);
+                let drawn = self
+                    .legs
+                    .draw(canvas, seen.legs, seen.sway, legs, |canvas, place| {
+                        draw_legs(&mut Pen::new(canvas, place), seen.sway);
+                    });
+                area = area.with(drawn);
+                let (left, top, right, bottom) = around_arms([&pose.left, &pose.right]);
+                let trunk = (
+                    left.min(-58.0),
+                    top.min(-42.0),
+                    right.max(64.0),
+                    bottom.max(102.0),
+                );
+                let drawn = self
+                    .trunk
+                    .draw(canvas, seen.trunk, arms, trunk, |canvas, place| {
+                        draw_trunk(&mut Pen::new(canvas, place), &pose.left, &pose.right);
+                    });
+                area = area.with(drawn);
+            }
+            let (tint, head) = (seen.eyes.tint, (-76.0, -114.0, 62.0, 68.0));
+            let drawn = self.head.draw(
+                canvas,
+                seen.head,
+                (tint, pose.mouth),
+                head,
+                |canvas, place| {
+                    draw_head(&mut Pen::new(canvas, place), tint, &pose.mouth);
+                },
+            );
+            area = area.with(drawn);
+            let around = (-58.0, -36.0, 36.0, 12.0);
+            self.eyes
+                .draw(canvas, seen.head, seen.eyes, around, |canvas, place| {
+                    draw_eyes(&mut Pen::new(canvas, place), &seen.eyes);
+                });
+        }
+
+        let mut pen = Pen::new(canvas, ground);
+        if seen.is_in_hole {
+            pen.mode = BlendMode::DestinationOut;
+            let below = (size.1 / scale, size.0 / scale);
+            pen.fill(&around_hole(seen.hole, below.1, below.0), WHITE);
+        }
+
+        // From here on everything goes behind him, the nearest first.
+        pen.mode = BlendMode::DestinationOver;
+        let is_open = seen.hole > 0.01;
+        let rim = mixed(seen.eyes.tint, WHITE, 0.25);
+        let hole = (HOLE_RADIUS.0 * seen.hole, HOLE_RADIUS.1 * seen.hole);
+        if is_open {
+            pen.oval((0.0, 0.0), hole, DEPTHS);
+            pen.oval((0.0, 0.0), (hole.0 + 5.0, hole.1 + 4.0), rim);
+            let (w, h) = (hole.0 + 7.0, hole.1 + 7.0);
+            area = area.with(Area::of((-w, -h, w, h), ground));
+        }
+        let on_ground = (1.0 - seen.hole) * seen.body_size;
+        if on_ground > 0.0 && seen.is_up {
+            let (w, h) = (70.0 * on_ground, 9.0 * on_ground);
+            pen.oval((4.0, 2.0), (w, h), faded(INK, 0.22));
+            area = area.with(Area::of((3.0 - w, 1.0 - h, 5.0 + w, 3.0 + h), ground));
+        }
+        if let Some(tail) = draw_tail(&mut pen, seen) {
+            area = area.with(Area::of(tail, ground));
+        }
+
+        pen.mode = BlendMode::SourceOver;
+        if is_open && seen.is_in_hole {
+            let front = arc(hole.0 + 2.5, hole.1 + 2.0);
+            pen.line(&front, rim, 5.0);
+            if seen.is_up && seen.body_size >= 1.0 {
+                let depth = (seen.hands.ty - ground.ty) / scale;
+                // Hands that reach over the edge are in front of it.
+                let reach_over = |arm: &Arm| arm.hand[1] + depth < 14.0;
+                let around = around_arms([&pose.left, &pose.right]);
+                if reach_over(&pose.left) && reach_over(&pose.right) {
+                    self.hands
+                        .draw(canvas, seen.hands, arms, around, |canvas, place| {
+                            let mut pen = Pen::new(canvas, place);
+                            draw_hand(&mut pen, &pose.left);
+                            draw_hand(&mut pen, &pose.right);
+                        });
+                } else {
+                    let mut pen = Pen::new(canvas, seen.hands);
+                    for arm in [&pose.left, &pose.right]
+                        .into_iter()
+                        .filter(|arm| reach_over(arm))
+                    {
+                        draw_hand(&mut pen, arm);
+                    }
+                }
+            }
+        }
+        area.inside(size.0 as i32, size.1 as i32)
+    }
+}
+
+/// Grows out of the side of the box and ends near his mouth.
+/// Returns the box it stays within.
+fn draw_tail(pen: &mut Pen, seen: &Seen) -> Option<(f32, f32, f32, f32)> {
+    let bubble = seen.bubble.filter(|_| seen.tail > 0.0)?;
+    let side = if seen.facing_right { -1.0 } else { 1.0 };
+    let mut mouth = tiny_skia::Point::from_xy(-62.0, 34.0);
+    seen.head.map_point(&mut mouth);
+    seen.ground.invert()?.map_point(&mut mouth);
+    let mouth = (mouth.x, mouth.y);
+    let edge = side * (bubble.edge - HOLE.0);
+    let (top, bottom) = (bubble.top - HOLE.1, bubble.bottom - HOLE.1);
+    let room = ((bottom - top) / 2.0 - ROOM_FOR_CORNER).max(0.0);
+    let half = TAIL_ROOT.min(room);
+    let middle = (top + bottom) / 2.0;
+    let root = middle + (mouth.1 - 8.0 - middle).clamp(half - room, room - half);
+    if half < 4.0 || mouth.0 <= edge {
+        return None;
+    }
+    let out = 1.0 - (1.0 - seen.tail).powi(3);
+    let far = (mouth.0 - edge).hypot(mouth.1 - root);
+    let tip = toward((edge, root), mouth, out * (LONGEST_TAIL / far).min(1.0));
+    let along = |from: Spot, across: f32, down: f32| {
+        (
+            from.0 + (tip.0 - from.0) * across,
+            from.1 + (tip.1 - from.1) * down,
+        )
+    };
+    let (above, below) = ((edge, root - half), (edge, root + half));
+    let (first, last) = (along(above, 0.2, 0.25), along(below, 0.25, 0.0));
+    let sides = |p: &mut PathBuilder| {
+        p.quad_to(first.0, first.1, tip.0, tip.1);
+        p.quad_to(last.0, last.1 + half * 0.2, below.0, below.1);
+    };
+    let inside = edge - bubble.line_width * 2.0;
+    let line = drawn(|p| {
+        p.move_to(above.0 - bubble.line_width / 2.0, above.1);
+        p.line_to(above.0, above.1);
+        sides(p);
+        p.line_to(below.0 - bubble.line_width / 2.0, below.1);
+    });
+    let filled = drawn(|p| {
+        p.move_to(inside, above.1);
+        p.line_to(above.0, above.1);
+        sides(p);
+        p.line_to(inside, below.1);
+        p.close();
+    });
+    pen.line(&line, bubble.line, bubble.line_width);
+    pen.fill(&filled, bubble.fill);
+    let room = bubble.line_width + 1.0;
+    Some((
+        inside - room,
+        tip.1.min(root - half) - room,
+        tip.0 + room,
+        tip.1.max(root + half * 1.2) + room,
+    ))
+}
+
+fn draw_legs(pen: &mut Pen, sway: f32) {
+    for (leg, foot) in [
+        (
+            [
+                [22.0, 88.0],
+                [28.0 + sway, 112.0],
+                [44.0 - sway, 128.0],
+                [34.0, 156.0],
+            ],
+            (34.0, 156.0),
+        ),
+        (
+            [
+                [-20.0, 88.0],
+                [-28.0 + sway, 116.0],
+                [-4.0 - sway, 134.0],
+                [-16.0, 162.0],
+            ],
+            (-16.0, 162.0),
+        ),
+    ] {
+        draw_limb(pen, &leg);
+        let standing = pen.place;
+        pen.place = standing.pre_translate(foot.0, foot.1);
+        pen.part("foot", METAL);
+        pen.fill(&PARTS["foot shade"], SHADE);
+        pen.place = standing;
+    }
+}
+
+fn draw_trunk(pen: &mut Pen, left: &Arm, right: &Arm) {
+    draw_limb(pen, &right.bend);
+    draw_hand(pen, right);
+    pen.ringed((46.0, 2.0), (12.0, 14.0), SHADE, LINE);
+    pen.fill(&PARTS["body"], METAL);
+    pen.fill(&PARTS["body shade"], SHADE);
+    pen.line(&PARTS["body shine"], SHINE, 6.0);
+    pen.line(&PARTS["body"], INK, LINE);
+    pen.line(&PARTS["body seam"], INK, 3.0);
+    pen.part("collar", SHADE);
+    draw_limb(pen, &left.bend);
+    draw_hand(pen, left);
+    pen.ringed((-38.0, 2.0), (14.0, 15.0), METAL, LINE);
+}
+
+fn draw_head(pen: &mut Pen, tint: Color, mouth: &Mouth) {
+    pen.oval((27.0, -90.0), (20.0, 20.0), faded(tint, 0.22));
+    pen.line(&PARTS["antenna"], INK, 11.0);
+    pen.line(&PARTS["antenna"], SHADE, 4.5);
+    pen.fill(&PARTS["antenna tip"], tint);
+    pen.line(&PARTS["antenna tip"], INK, 3.5);
+    pen.fill(&PARTS["head"], METAL);
+    pen.fill(&PARTS["head shade"], SHADE);
+    pen.line(&PARTS["head"], INK, LINE);
+    pen.line(&PARTS["head seam"], INK, 3.0);
+    pen.fill(&PARTS["strap"], SHADE);
+    pen.line(&PARTS["strap"], INK, 3.0);
+    pen.part("goggles", METAL);
+    pen.fill(&PARTS["glass"], GOGGLES);
+    pen.line(&PARTS["glass"], INK, 3.0);
+    pen.place = pen.place.pre_translate(-3.0, 32.0).pre_scale(0.98, 0.98);
+    draw_mouth(pen, mouth);
+}
+
+fn draw_eyes(pen: &mut Pen, eyes: &Eyes) {
+    let Eyes { tint, look, .. } = *eyes;
+    let white = mixed(mixed(tint, TEETH, 0.45), TEETH, 0.84);
+    let head = pen.place;
+    for (x, width) in [(9.0, 1.0), (-32.0, 0.9)] {
+        pen.place = head.pre_translate(x, -12.0).pre_scale(width, eyes.open);
+        pen.oval((0.0, 0.0), (23.0, 16.5), faded(tint, 0.3));
+        pen.oval((0.0, 0.0), (18.0, 18.0), white);
+        let pupil = 18.0 * eyes.pupils;
+        pen.oval(look, (pupil, pupil), INK);
+        pen.oval((look.0 - 2.3, look.1 - 2.7), (2.0, 2.0), WHITE);
+        pen.line(&PARTS["eye"], INK, 3.5);
     }
 }
 
@@ -974,7 +1168,15 @@ struct Pen<'a, 'b> {
     mode: BlendMode,
 }
 
-impl Pen<'_, '_> {
+impl<'a, 'b> Pen<'a, 'b> {
+    fn new(canvas: &'a mut PixmapMut<'b>, place: Transform) -> Self {
+        Self {
+            canvas,
+            place,
+            mode: BlendMode::SourceOver,
+        }
+    }
+
     fn paint(&self, [r, g, b, a]: Color) -> Paint<'static> {
         let mut paint = Paint {
             blend_mode: self.mode,
@@ -1279,6 +1481,80 @@ mod tests {
             run(&mut robot, 2.0);
             assert!(robot.watching < 0.05, "it looks at what it points at");
         }
+    }
+
+    /// Goes through everything he does, and compares each picture with one that uses no kept parts.
+    #[test]
+    fn kept_parts_look_like_freshly_drawn_ones() {
+        let moods = [
+            (Mood::Ready, false, false),
+            (Mood::Listening, false, false),
+            (Mood::Working, false, false),
+            (Mood::Asking, false, false),
+            (Mood::Done, false, false),
+            (Mood::Failed, false, false),
+            (Mood::Ready, true, false),
+            (Mood::Ready, false, true),
+            (Mood::Working, false, true),
+            (Mood::Working, false, false),
+        ];
+        for (facing_right, scale) in [(false, 0.8), (true, 1.0), (false, 1.6)] {
+            let (w, h) = ((WIDTH * scale) as u32, (HEIGHT * scale) as u32);
+            let mut robot = Robot::new();
+            robot.facing_right = facing_right;
+            robot.bubble = Some(Bubble {
+                edge: if facing_right { 290.0 } else { 40.0 },
+                top: 150.0,
+                bottom: 380.0,
+                fill: INK,
+                line: WHITE,
+                line_width: 1.25,
+            });
+            for (at, (mood, pointing, head_only)) in moods.into_iter().enumerate() {
+                (robot.mood, robot.pointing, robot.head_only) = (mood, pointing, head_only);
+                robot.mouse = Some((at as f32 / 5.0 - 1.0, 0.3));
+                for picture in 0..40 {
+                    robot.step(0.05);
+                    let mut one = Pixmap::new(w, h).unwrap();
+                    let area = robot.draw(&mut one.as_mut(), scale);
+                    assert!(robot.looks_the_same(scale));
+                    let mut fresh = Pixmap::new(w, h).unwrap();
+                    let mut layers = Layers::new();
+                    layers.draw(&mut fresh.as_mut(), &robot.seen(scale));
+                    let what = format!("{mood:?}, pointing {pointing}, picture {picture}");
+                    assert!(one == fresh, "{what}: an old part was used");
+                    let cut_off = [
+                        layers.legs.is_cut_off(),
+                        layers.trunk.is_cut_off(),
+                        layers.head.is_cut_off(),
+                        layers.eyes.is_cut_off(),
+                        layers.hands.is_cut_off(),
+                    ];
+                    assert_eq!(cut_off, [false; 5], "{what}: a part is cut off");
+                    area.rows(one.data_mut(), w as i32)
+                        .for_each(|row| row.fill(0));
+                    let is_empty = one.data().iter().all(|byte| *byte == 0);
+                    assert!(is_empty, "{what}: he is drawn outside of {area:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn needs_few_new_pictures_while_he_only_breathes() {
+        let mut robot = Robot::new();
+        run(&mut robot, 4.0);
+        let mut picture = Pixmap::new(WIDTH as u32, HEIGHT as u32).unwrap();
+        let mut needed = 0;
+        for _ in 0..200 {
+            robot.step(CALM.as_secs_f32());
+            if !robot.looks_the_same(0.8) {
+                robot.draw(&mut picture.as_mut(), 0.8);
+                needed += 1;
+            }
+        }
+        println!("{needed} of 200 pictures were needed");
+        assert!((60..190).contains(&needed), "{needed} of 200");
     }
 
     #[test]

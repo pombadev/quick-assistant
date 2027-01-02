@@ -1,4 +1,5 @@
 use crate::App;
+use crate::layer::Area;
 use smithay_client_toolkit::{
     compositor::{CompositorState, FrameCallbackData, Region},
     dispatch2::Dispatch2,
@@ -29,7 +30,7 @@ use smithay_client_toolkit::{
     },
 };
 use std::cell::Cell;
-use tiny_skia::{Color, PixmapMut};
+use tiny_skia::PixmapMut;
 
 /// Marks Wayland objects that never have anything to tell us.
 pub struct Quiet;
@@ -126,7 +127,12 @@ pub struct Panel {
     viewport: Option<WpViewport>,
     fraction: Option<WpFractionalScaleV1>,
     pool: SlotPool,
-    buffers: Vec<Buffer>,
+    /// Each with the part of it that is drawn on.
+    buffers: Vec<(Buffer, Area)>,
+    /// The part of the window that is drawn on now.
+    shown: Area,
+    /// Something was asked of the desktop that counts only from the next commit.
+    has_news: Cell<bool>,
     size: (u32, u32),
     /// Counted from the left and the bottom, or from the top if it hangs from there.
     corner: Cell<(f32, f32, bool)>,
@@ -173,6 +179,8 @@ impl Panel {
             fraction,
             pool,
             buffers: vec![],
+            shown: Area::default(),
+            has_news: Cell::new(false),
             size,
             corner: Cell::default(),
             scale: 1.0,
@@ -183,11 +191,12 @@ impl Panel {
         };
         panel.place(size, spot);
         panel.touch(screen, touch);
-        panel.layer.commit();
+        panel.commit();
         Some(panel)
     }
 
     pub fn touch(&self, screen: &Screen, touch: &Touch) {
+        self.has_news.set(true);
         let surface = self.layer.wl_surface();
         if let Touch::Everywhere = touch {
             return surface.set_input_region(None);
@@ -202,6 +211,7 @@ impl Panel {
     }
 
     fn place(&self, size: (u32, u32), spot: &Spot) {
+        self.has_news.set(true);
         let (top, right, bottom, left) = spot.margin;
         self.layer.set_size(size.0, size.1);
         self.layer.set_anchor(spot.anchor);
@@ -217,7 +227,7 @@ impl Panel {
 
     pub fn drag_to(&self, spot: &Spot) {
         self.move_to(spot);
-        self.layer.commit();
+        self.commit();
     }
 
     /// Its top left corner on a screen of this size.
@@ -247,7 +257,7 @@ impl Panel {
     pub fn share_keyboard(&self) {
         self.layer
             .set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
-        self.layer.commit();
+        self.commit();
     }
 
     /// Lets clicks through and gives the keyboard back.
@@ -259,7 +269,7 @@ impl Panel {
     pub fn refuse_keyboard(&self) {
         self.layer
             .set_keyboard_interactivity(KeyboardInteractivity::None);
-        self.layer.commit();
+        self.commit();
     }
 
     pub fn is(&self, surface: &WlSurface) -> bool {
@@ -270,15 +280,43 @@ impl Panel {
         &self.layer == layer
     }
 
+    fn commit(&self) {
+        self.layer.commit();
+        self.has_news.set(false);
+    }
+
+    /// Passes on a new place or touch area when there is no new picture to go with it.
+    pub fn pass_on_news(&self) {
+        if self.has_news.get() {
+            self.commit();
+        }
+    }
+
     pub fn show(&mut self, qh: &QueueHandle<App>, draw: impl FnOnce(&mut PixmapMut, f32)) {
+        self.show_part(qh, |canvas, scale| {
+            draw(canvas, scale);
+            Area::whole(canvas.width() as i32, canvas.height() as i32)
+        });
+    }
+
+    /// `draw` gets an empty canvas and says which part of it is no longer empty. Only that is sent.
+    pub fn show_part(
+        &mut self,
+        qh: &QueueHandle<App>,
+        draw: impl FnOnce(&mut PixmapMut, f32) -> Area,
+    ) {
         let width = (self.size.0 as f32 * self.scale).round() as i32;
         let height = (self.size.1 as f32 * self.scale).round() as i32;
-        self.buffers
-            .retain(|b| b.height() == height && b.stride() == width * 4);
+        let whole = Area::whole(width, height);
+        let fits = |b: &Buffer| b.height() == height && b.stride() == width * 4;
+        if !self.buffers.iter().all(|(buffer, _)| fits(buffer)) {
+            self.buffers.retain(|(buffer, _)| fits(buffer));
+            self.shown = whole;
+        }
         let free = self
             .buffers
             .iter()
-            .position(|b| b.canvas(&mut self.pool).is_some());
+            .position(|(buffer, _)| buffer.canvas(&mut self.pool).is_some());
         let at = match free {
             Some(at) => at,
             None => {
@@ -288,26 +326,38 @@ impl Panel {
                 else {
                     return;
                 };
-                self.buffers.push(buffer);
+                self.buffers.push((buffer, whole));
                 self.buffers.len() - 1
             }
         };
-        let Some(bytes) = self.buffers[at].canvas(&mut self.pool) else {
+        let (buffer, drawn_on) = &mut self.buffers[at];
+        let Some(bytes) = buffer.canvas(&mut self.pool) else {
             return;
         };
-        if let Some(mut canvas) = PixmapMut::from_bytes(bytes, width as u32, height as u32) {
-            canvas.fill(Color::TRANSPARENT);
-            draw(&mut canvas, self.scale);
+        drawn_on.rows(bytes, width).for_each(|row| row.fill(0));
+        let Some(mut canvas) = PixmapMut::from_bytes(bytes, width as u32, height as u32) else {
+            return;
+        };
+        let area = draw(&mut canvas, self.scale).inside(width, height);
+        for row in area.rows(bytes, width) {
+            for pixel in row.as_chunks_mut::<4>().0 {
+                pixel.swap(0, 2);
+            }
         }
-        for pixel in bytes.as_chunks_mut::<4>().0 {
-            pixel.swap(0, 2);
-        }
+        *drawn_on = area;
         let surface = self.layer.wl_surface();
         if let Some(viewport) = &self.viewport {
             viewport.set_destination(self.size.0 as i32, self.size.1 as i32);
         }
-        surface.damage_buffer(0, 0, width, height);
-        if self.buffers[at].attach_to(surface).is_ok() {
+        let changed = self.shown.with(area).inside(width, height);
+        surface.damage_buffer(
+            changed.left,
+            changed.top,
+            changed.right - changed.left,
+            changed.bottom - changed.top,
+        );
+        if buffer.attach_to(surface).is_ok() {
+            self.shown = area;
             self.ask_for_frame(qh);
         }
     }
@@ -316,11 +366,11 @@ impl Panel {
         !self.buffers.is_empty()
     }
 
-    pub fn ask_for_frame(&mut self, qh: &QueueHandle<App>) {
+    fn ask_for_frame(&mut self, qh: &QueueHandle<App>) {
         let surface = self.layer.wl_surface();
         surface.frame(qh, FrameCallbackData(surface.clone()));
         self.waiting_for_frame = true;
-        self.layer.commit();
+        self.commit();
     }
 }
 
