@@ -1,11 +1,11 @@
 #!/usr/bin/env zsh
-# Builds Quick Assistant and installs it for the current user. Safe to run again.
+# Builds Bendy and installs it for the current user. Safe to run again.
 set -eu
 cd ${0:A:h}
 
 config=${XDG_CONFIG_HOME:-$HOME/.config}
 data=${XDG_DATA_HOME:-$HOME/.local/share}
-program=$HOME/.local/bin/quick-assistant
+program=$HOME/.local/bin/bendy
 
 for needed in cargo claude curl; do
   (( $+commands[$needed] )) || { print -u2 "Install $needed first, see README.md."; exit 1 }
@@ -33,21 +33,21 @@ fetch "the part that listens for a name" \
   26b2dcc7d07885bf3d0662c656bd6f8bdd24f83dad024fead68b1571aba052ed || exit 1
 
 cargo build --release
-install -Dm755 target/release/quick-assistant $program
-install -Dm644 assets/icon.png $data/icons/hicolor/256x256/apps/quick-assistant.png
-wake=$data/quick-assistant/wake
+install -Dm755 target/release/bendy $program
+install -Dm644 assets/icon.png $data/icons/hicolor/256x256/apps/bendy.png
+wake=$data/bendy/wake
 install -Dm644 -t $wake assets/wake/*
 # Earlier versions listened for "Hey Jarvis" with this.
 rm -f $wake/hey_jarvis.onnx
-install -Dm644 assets/quick-assistant.service $config/systemd/user/quick-assistant.service
+install -Dm644 assets/bendy.service $config/systemd/user/bendy.service
 mkdir -p $data/applications
-sed "s#@HOME@#$HOME#" assets/quick-assistant.desktop > $data/applications/quick-assistant.desktop
+sed "s#@HOME@#$HOME#" assets/bendy.desktop > $data/applications/bendy.desktop
 
-include='include "quick-assistant.kdl"'
+include='include "bendy.kdl"'
 if [[ -f $config/niri/config.kdl ]]; then
-  sed "s#@HOME@#$HOME#" assets/quick-assistant.kdl > $config/niri/quick-assistant.kdl
+  sed "s#@HOME@#$HOME#" assets/bendy.kdl > $config/niri/bendy.kdl
   if ! grep -qxF $include $config/niri/config.kdl; then
-    cp $config/niri/config.kdl $config/niri/config.kdl.before-quick-assistant
+    cp $config/niri/config.kdl $config/niri/config.kdl.before-bendy
     print "\n$include" >> $config/niri/config.kdl
     print "Added the shortcuts to $config/niri/config.kdl. The old file is next to it."
   fi
@@ -56,6 +56,6 @@ else
 fi
 
 systemctl --user daemon-reload
-systemctl --user enable quick-assistant.service
-systemctl --user restart quick-assistant.service
-print "Quick Assistant is running. Open it with: $program type"
+systemctl --user enable bendy.service
+systemctl --user restart bendy.service
+print "Bendy is running. Open it with: $program type"

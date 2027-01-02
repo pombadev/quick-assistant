@@ -81,7 +81,7 @@ fn read_access<'a>(mut words: &'a [&'a str]) -> Option<(Access, &'a [&'a str])> 
 
 pub fn folder() -> PathBuf {
     let base = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
-    base.join("quick-assistant")
+    base.join("bendy")
 }
 
 fn address() -> PathBuf {
@@ -89,8 +89,7 @@ fn address() -> PathBuf {
 }
 
 pub fn send(words: &[&str]) -> Result<String, String> {
-    let not_running =
-        "The assistant is not running. Start it with: systemctl --user start quick-assistant";
+    let not_running = "The assistant is not running. Start it with: systemctl --user start bendy";
     let mut stream = UnixStream::connect(address()).map_err(|_| not_running.to_owned())?;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
     stream

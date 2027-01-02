@@ -64,7 +64,7 @@ const FILTER_RETRY: Duration = Duration::from_millis(200);
 const FILTER_TRIES: u32 = 15;
 
 /// What the speakers play is taken out of what the microphone hears, by PipeWire's own filter.
-const FILTERED: &str = "quick-assistant-ears";
+const FILTERED: &str = "bendy-ears";
 const FILTER: &str = r#"
 context.spa-libs = {
     audio.convert.* = audioconvert/libspa-audioconvert
@@ -82,8 +82,8 @@ context.modules = [
           audio.channels = 1
           audio.position = [ MONO ]
           source.props = {
-              node.name = quick-assistant-ears
-              node.description = "Quick Assistant hears"
+              node.name = bendy-ears
+              node.description = "Bendy hears"
               priority.session = 1
           }
       }

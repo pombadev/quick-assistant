@@ -3,16 +3,14 @@
 use std::path::PathBuf;
 
 const LIMIT: usize = 2000;
-const TITLE: &str = "# What Quick Assistant knows about you\n\nEdit or delete anything here. It is read at the start of every chat.\n\n";
+const TITLE: &str = "# What Bendy knows about you\n\nEdit or delete anything here. It is read at the start of every chat.\n\n";
 
 pub fn file() -> PathBuf {
     let config = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute());
     let usual = || PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config");
-    config
-        .unwrap_or_else(usual)
-        .join("quick-assistant/about-you.md")
+    config.unwrap_or_else(usual).join("bendy/about-you.md")
 }
 
 fn read() -> String {

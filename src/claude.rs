@@ -17,11 +17,11 @@ const CHROME_UPLOAD_PICTURE: &str = "mcp__claude-in-chrome__upload_image";
 const NEVER_ASKS_FOR: [&str; 18] = [
     "WebSearch",
     "WebFetch",
-    "Bash(quick-assistant look)",
-    "Bash(quick-assistant point:*)",
-    "Bash(quick-assistant chats:*)",
-    "Bash(quick-assistant remind:*)",
-    "Bash(quick-assistant plans)",
+    "Bash(bendy look)",
+    "Bash(bendy point:*)",
+    "Bash(bendy chats:*)",
+    "Bash(bendy remind:*)",
+    "Bash(bendy plans)",
     "Bash(niri msg --json windows)",
     "Bash(niri msg --json focused-window)",
     "Bash(niri msg --json outputs)",
@@ -40,8 +40,8 @@ With --chrome it may read any page in your Chrome, but not click or type.";
 
 /// Those of them that would disturb somebody who is doing something else.
 const DISTURBS: [&str; 3] = [
-    "Bash(quick-assistant look)",
-    "Bash(quick-assistant point:*)",
+    "Bash(bendy look)",
+    "Bash(bendy point:*)",
     "Bash(niri msg action focus-window:*)",
 ];
 
@@ -338,15 +338,11 @@ pub fn doing(tool: &str, input: &Value) -> String {
     match tool {
         "WebSearch" => "Searching the web".into(),
         "WebFetch" => "Reading a web page".into(),
-        "Bash" if command.starts_with("quick-assistant look") => "Looking at your screen".into(),
-        "Bash" if command.starts_with("quick-assistant point") => "Showing you where".into(),
-        "Bash" if command.starts_with("quick-assistant chats") => {
-            "Looking through old chats".into()
-        }
-        "Bash" if command.starts_with("quick-assistant remind") => "Setting a reminder".into(),
-        "Bash" if command.starts_with("quick-assistant plans") => {
-            "Looking at what is planned".into()
-        }
+        "Bash" if command.starts_with("bendy look") => "Looking at your screen".into(),
+        "Bash" if command.starts_with("bendy point") => "Showing you where".into(),
+        "Bash" if command.starts_with("bendy chats") => "Looking through old chats".into(),
+        "Bash" if command.starts_with("bendy remind") => "Setting a reminder".into(),
+        "Bash" if command.starts_with("bendy plans") => "Looking at what is planned".into(),
         "Bash" => input["description"]
             .as_str()
             .unwrap_or("Running a command")
@@ -384,7 +380,7 @@ pub fn question(id: &str, tool: &str, input: &Value) -> Question {
             let title = input["description"].as_str().unwrap_or("Run this command");
             question.title = format!("{}. Okay?", title.trim_end_matches('.'));
             let command = text(&input["command"]);
-            if command.starts_with("quick-assistant plan ") {
+            if command.starts_with("bendy plan ") {
                 question.note = ABOUT_JOBS.into();
             }
             question.detail = plain_lines(&command);
@@ -526,8 +522,7 @@ mod tests {
         assert_eq!(edit.title, "Change wez.lua. Okay?");
         assert_eq!(shown(&edit), ["- size = 11", "+ size = 13"]);
 
-        let file =
-            std::env::temp_dir().join(format!("quick-assistant-change-{}", std::process::id()));
+        let file = std::env::temp_dir().join(format!("bendy-change-{}", std::process::id()));
         let path = file.to_str().unwrap();
         let new = ask("Write", json!({"file_path": path, "content": "one\n"}));
         assert!(new.title.starts_with("Create ") && shown(&new) == ["+ one"]);
@@ -547,21 +542,21 @@ mod tests {
     #[test]
     fn only_harmless_commands_go_without_asking() {
         for fine in [
-            "quick-assistant look",
-            "quick-assistant point 5 7",
-            "quick-assistant chats 'tax form'",
-            "quick-assistant remind in 5 minutes tea",
-            "quick-assistant plans",
+            "bendy look",
+            "bendy point 5 7",
+            "bendy chats 'tax form'",
+            "bendy remind in 5 minutes tea",
+            "bendy plans",
             "pacman -Ss obs",
         ] {
             assert!(never_asks_for(fine, false), "{fine}");
         }
         for not_fine in [
-            "quick-assistant look now",
-            "quick-assistant pointer",
-            "quick-assistant remember x",
-            "quick-assistant plan every day 08:00 x",
-            "quick-assistant cancel tea",
+            "bendy look now",
+            "bendy pointer",
+            "bendy remember x",
+            "bendy plan every day 08:00 x",
+            "bendy cancel tea",
             "pacman -S obs",
             "pacman -Ss obs; rm x",
             "pacman -Ss obs\nrm x",
@@ -576,8 +571,8 @@ mod tests {
     #[test]
     fn a_job_that_runs_by_itself_leaves_the_screen_alone() {
         let alone = |command: &str| never_asks_for(command, true);
-        assert!(alone("quick-assistant remind 17:00 tea") && alone("playerctl play"));
-        assert!(!alone("quick-assistant look") && !alone("quick-assistant point 5 7"));
+        assert!(alone("bendy remind 17:00 tea") && alone("playerctl play"));
+        assert!(!alone("bendy look") && !alone("bendy point 5 7"));
         assert!(!alone("niri msg action focus-window --id 3"));
         let missing = |rule: &&str| !NEVER_ASKS_FOR.contains(rule);
         assert!(!DISTURBS.iter().any(missing), "they must be spelled alike");

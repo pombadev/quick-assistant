@@ -168,8 +168,7 @@ mod tests {
     use super::*;
 
     fn folder(name: &str) -> std::path::PathBuf {
-        let folder =
-            std::env::temp_dir().join(format!("quick-assistant-{name}-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("bendy-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         folder
     }

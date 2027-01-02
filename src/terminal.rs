@@ -1417,8 +1417,7 @@ mod tests {
 
     #[test]
     fn tells_a_chat_stopped_with_esc_from_one_that_was_cut_off() {
-        let file =
-            std::env::temp_dir().join(format!("quick-assistant-stopped-{}", std::process::id()));
+        let file = std::env::temp_dir().join(format!("bendy-stopped-{}", std::process::id()));
         let talk = Talk {
             record: file.clone(),
             ..Talk::default()

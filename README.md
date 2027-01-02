@@ -1,6 +1,6 @@
 <img src="assets/icon.png" width="96" alt="Bendy, the robot">
 
-# Quick Assistant
+# Bendy
 
 A small floating robot that puts Claude on your Linux desktop. Call it up by typing or by voice to
 install something, look something up, ask about what is on your screen, or control Chrome and other apps.
@@ -34,8 +34,8 @@ On Arch, all but Antigravity:
 
 ## Install
 
-    git clone https://github.com/pombadev/quick-assistant
-    cd quick-assistant
+    git clone https://github.com/pombadev/bendy
+    cd bendy
     ./setup
 
 This downloads a ready-built library for listening (25 MB), checks it, builds the program, puts
@@ -59,16 +59,16 @@ meanwhile. If the download breaks off, it goes on from there. Afterwards this ta
 | Super+Shift+A | ask about the text you have selected, in any app |
 
 The niri shortcuts need niri 26.12 or newer: 26.04 refuses the one for talking, and with it the whole settings file. After updating niri, log out and in again, because the old version runs until then. On other desktops, set your own shortcuts to run
-`quick-assistant type`, `quick-assistant talk` (key down), `quick-assistant talk-end` (key up) and
-`quick-assistant selected`.
-`quick-assistant help` lists everything else it can do.
+`bendy type`, `bendy talk` (key down), `bendy talk-end` (key up) and
+`bendy selected`.
+`bendy help` lists everything else it can do.
 
-**Settings:** right-click the robot in the top bar and choose **Settings**, or run `quick-assistant settings`. There you
+**Settings:** right-click the robot in the top bar and choose **Settings**, or run `bendy settings`. There you
 change the names, who answers, when it asks for permission, always listening, what happens when you ask with Super+S, its voice, and backups. Every change counts at once. The box can be dark, light, or the same as your desktop.
 
 It asks before it does anything that needs your permission. To change that, open the settings, or type or say
 `always yes`, `always no`, `afk` or `ask me`. Your choice stays after a restart. The settings and
-`quick-assistant mode` show which one is on.
+`bendy mode` show which one is on.
 
 **Calling it by its name.** With "Always listen" on, saying "Hey Assistant" or "Okay Assistant" opens the box
 and starts a conversation: you can go on talking without a pause, it speaks the answer, and then it listens again, so you
@@ -119,8 +119,8 @@ better. The same 32 computer-made American voices called each of these names:
 
 Your own voice may give other results, so try a name a few times before you settle on it.
 
-Turn "Always listen" on or off in the settings, or with `quick-assistant wake on` and
-`quick-assistant wake off`. While it is on, the microphone is open all the time. When it notices something like its name, the last two seconds
+Turn "Always listen" on or off in the settings, or with `bendy wake on` and
+`bendy wake off`. While it is on, the microphone is open all the time. When it notices something like its name, the last two seconds
 are turned into text on this computer to check for "hey" or "okay". Only what you say after that is sent to
 Claude, everything else is thrown away. Anyone near the microphone can use it, and it can sometimes wake by mistake.
 
@@ -145,7 +145,7 @@ them, not even "Always yes":
 - It is stopped after 15 minutes. If the computer was off, a repeating job is made up for only within 12 hours.
 
 Ask "what is planned?" to see everything, and "cancel the one about the calendar" to take one off. The commands are
-`quick-assistant plans` and `quick-assistant cancel`. Times of the day on days of the week work; every hour or every month does not.
+`bendy plans` and `bendy cancel`. Times of the day on days of the week work; every hour or every month does not.
 
 **Files:** drag files or folders from a file manager onto the robot or the box, then ask about them. Dropping
 something lets Claude read it without asking again. Changing it still needs your yes.
@@ -183,10 +183,10 @@ It is reached through the [Agent Client Protocol](https://agentclientprotocol.co
 
 ## Where things are kept
 
-- Chats: `~/.local/state/quick-assistant`
-- Copies for undo: `~/.local/state/quick-assistant/undo`, deleted when you move on
-- Names, mode, AI, backups, colors, what happens when you ask with Super+S, and its voice: `~/.config/quick-assistant/settings.json`
-- What it needs to hear and to speak: `~/.local/share/quick-assistant`
-- What it knows about you: `~/.config/quick-assistant/about-you.md`
+- Chats: `~/.local/state/bendy`
+- Copies for undo: `~/.local/state/bendy/undo`, deleted when you move on
+- Names, mode, AI, backups, colors, what happens when you ask with Super+S, and its voice: `~/.config/bendy/settings.json`
+- What it needs to hear and to speak: `~/.local/share/bendy`
+- What it knows about you: `~/.config/bendy/about-you.md`
 
-If it does not start, look at `journalctl --user -u quick-assistant`.
+If it does not start, look at `journalctl --user -u bendy`.

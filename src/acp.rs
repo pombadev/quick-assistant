@@ -300,10 +300,7 @@ impl Line {
         let forms = ElicitationCapabilities::new().form(ElicitationFormCapabilities::new());
         let hello = InitializeRequest::new(ProtocolVersion::V1)
             .client_capabilities(ClientCapabilities::new().elicitation(forms))
-            .client_info(Implementation::new(
-                "quick-assistant",
-                env!("CARGO_PKG_VERSION"),
-            ));
+            .client_info(Implementation::new("bendy", env!("CARGO_PKG_VERSION")));
         connection.send_request(hello).block_task().await?;
 
         let extra = json!({"antigravity": {"systemPrompt": {"append": start.instructions}}});
@@ -782,7 +779,7 @@ mod tests {
 
     #[test]
     fn a_file_change_is_shown_and_kept_like_claudes() {
-        let file = std::env::temp_dir().join(format!("quick-assistant-acp-{}", std::process::id()));
+        let file = std::env::temp_dir().join(format!("bendy-acp-{}", std::process::id()));
         std::fs::write(&file, "aa\nbb\naa\n").unwrap();
         let change = |old: Option<&str>| {
             let part = json!({"type": "diff", "path": file, "oldText": old, "newText": "cc"});

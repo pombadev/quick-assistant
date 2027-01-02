@@ -2,7 +2,7 @@ What differs for you:
 - Some tools above have another name here. AskUserQuestion is your `ask_question` tool, and multiSelect is `is_multi_select`. Read is `read_file`, Edit and Write are `edit_file` and `write_file`, and WebSearch is `search_web`. The short description of a command goes in `toolSummary`.
 - Write file names as plain words, not as links.
 - Whatever a command starts is closed as soon as the command ends. To open an app, a file or a page, or to leave something running, put `setsid -f` in front, such as `setsid -f xdg-open FILE`.
-- Do not start background agents, schedules or browser tools, and do not load skills, unless the user asks for it by name. For reminders and jobs at a set time, use the `quick-assistant` commands above, never your own schedules.
+- Do not start background agents, schedules or browser tools, and do not load skills, unless the user asks for it by name. For reminders and jobs at a set time, use the `bendy` commands above, never your own schedules.
 
 Using web pages:
 - To look something up, use `search_web`. To show the user a page, open it with `setsid -f xdg-open`.

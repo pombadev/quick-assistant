@@ -548,8 +548,7 @@ mod tests {
     fn about_to_change_a_file(
         name: &str,
     ) -> (Job, Question, Rc<std::cell::RefCell<Vec<String>>>, Rules) {
-        let folder =
-            std::env::temp_dir().join(format!("quick-assistant-{name}-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("bendy-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let file = folder.canonicalize().unwrap().join("a.txt");
         std::fs::write(&file, "one").unwrap();
@@ -683,7 +682,7 @@ mod tests {
     #[test]
     fn a_planned_job_keeps_to_what_was_settled_even_with_always_yes() {
         let folder = std::env::temp_dir().canonicalize().unwrap();
-        let to_do = folder.join(format!("quick-assistant-to-do-{}", std::process::id()));
+        let to_do = folder.join(format!("bendy-to-do-{}", std::process::id()));
         std::fs::write(&to_do, "- rest").unwrap();
         let due = Due {
             number: 1,

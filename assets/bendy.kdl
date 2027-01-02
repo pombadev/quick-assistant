@@ -1,0 +1,10 @@
+// Bendy: tap Super+A to type, hold or tap Super+S to talk,
+// tap Super+Shift+A to ask about selected text.
+binds {
+    Mod+A repeat=false { spawn "@HOME@/.local/bin/bendy" "type"; }
+    Mod+Shift+A repeat=false { spawn "@HOME@/.local/bin/bendy" "selected"; }
+    Mod+S repeat=false {
+        press { spawn "@HOME@/.local/bin/bendy" "talk"; }
+        release { spawn "@HOME@/.local/bin/bendy" "talk-end"; }
+    }
+}

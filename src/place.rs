@@ -205,8 +205,7 @@ mod tests {
 
     #[test]
     fn remembers_where_it_was_put() {
-        let folder =
-            std::env::temp_dir().join(format!("quick-assistant-place-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("bendy-place-{}", std::process::id()));
         assert_eq!(Moved::remembered(&folder), Moved::default());
         let moved = Moved {
             right: -120.0,

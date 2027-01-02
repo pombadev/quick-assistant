@@ -540,10 +540,8 @@ mod tests {
 
     impl Folder {
         fn new(name: &str) -> Self {
-            let folder = std::env::temp_dir().join(format!(
-                "quick-assistant-plans-{name}-{}",
-                std::process::id()
-            ));
+            let folder =
+                std::env::temp_dir().join(format!("bendy-plans-{name}-{}", std::process::id()));
             std::fs::create_dir_all(&folder).unwrap();
             Self(folder)
         }

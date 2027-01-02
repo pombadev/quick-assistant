@@ -1,10 +1,10 @@
 [Unit]
-Description=Quick Assistant, a robot on the desktop
+Description=Bendy, a robot on the desktop
 PartOf=graphical-session.target
 After=graphical-session.target
 
 [Service]
-ExecStart=%h/.local/bin/quick-assistant start
+ExecStart=%h/.local/bin/bendy start
 Restart=on-failure
 RestartSec=2
 # Apps opened by the assistant stay open when it restarts.

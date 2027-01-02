@@ -2,9 +2,9 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-Quick Assistant is a floating robot for Wayland desktops that puts an AI (Claude, or Google's Antigravity) in a small box, called up by typing or by voice. It is one Rust program that draws everything itself: no GTK, Qt or Quickshell.
+Bendy is a floating robot for Wayland desktops that puts an AI (Claude, or Google's Antigravity) in a small box, called up by typing or by voice. It is one Rust program that draws everything itself: no GTK, Qt or Quickshell.
 
-The mascot is called Bendy, a steel robot of our own. He must not become a copy of a character from a film or series.
+The program has the name of its mascot, a steel robot of our own. People can call him something else in the settings. He must not become a copy of a character from a film or series.
 
 ## Commands
 
@@ -12,7 +12,7 @@ Run cargo from the repository folder. `.cargo/config.toml` points to `vendor/gho
 
 ```zsh
 ./setup                    # first build: downloads the sherpa-onnx library, builds, installs, restarts the service
-cargo build --release      # target/release/quick-assistant
+cargo build --release      # target/release/bendy
 cargo fmt                  # before every commit; standard settings, no rustfmt.toml
 cargo clippy --all-targets # 2 known warnings: result_large_err in main.rs and wayland.rs
 cargo test --release       # drawing-speed tests need an optimised build
@@ -31,7 +31,7 @@ CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_TARGE
 
 ## How it fits together
 
-**One program, two roles.** `quick-assistant start` is the long-running service. Any other command (`type`, `talk`, `look`, `mode` …) is an `Order` sent to it over a socket (`remote.rs`), also `remind`, `plan`, `plans` and `cancel`. `chats`, `remember` and `forget` work on the files directly. The AIs call these same commands as their tools for the screen, old chats and notes.
+**One program, two roles.** `bendy start` is the long-running service. Any other command (`type`, `talk`, `look`, `mode` …) is an `Order` sent to it over a socket (`remote.rs`), also `remind`, `plan`, `plans` and `cancel`. `chats`, `remember` and `forget` work on the files directly. The AIs call these same commands as their tools for the screen, old chats and notes.
 
 **One event loop.** `App` in `main.rs` holds all state and runs on one thread (calloop). Slow work runs on other threads and comes back as an `Event`, handled in `App::happened`. `wayland.rs` implements the desktop's callbacks for `App`; `panel.rs` is one on-screen surface, and card, robot and terminal each have their own.
 
@@ -61,7 +61,7 @@ Antigravity's habits that `acp.rs` and its instructions work around: it changes 
 
 **What he needs to hear and to speak** is downloaded by the program itself (`download.rs`), once the user agrees: at the first start, in the settings, or when they want to talk (`App::offer_download`). `Hearing` says how far it is, for all of these places. It gets the voices first and the model for hearing last, so `hearing::is_installed` means that everything was there. IBM's files are turned into telmo's smaller form and then deleted. Until then `App::always_listens` is only a wish.
 
-**Talking back and forth.** Calling him by his name always starts a conversation, whatever the setting says (`App::was_called`). With Super+S it takes the setting "Keep talking". The first spoken question starts a `Conversation` (`conversation.rs`): he reads the answer, then listens again by himself. It ends with its button, "bye" (`voice::ends_talk`), a minute of silence, or when the box goes. Only during a conversation, `ears.rs` runs a second `pipewire` with the webrtc echo filter and records from that (`quick-assistant-ears`), so that the microphone does not hear his own voice and the user can talk over him (`Interruption`). What is left of his voice still sounds like speech. So before he falls silent, the words are written down and compared with what he is saying (`voice::is_his`, by letters, because they come back garbled), and he goes on if they are his. Somebody suddenly much louder than what was left of him until then counts as the user all the same (`ears::A_JUMP`), because then only his words may be understood. His sentences are cut off the front of what the user said (`voice::without_his`). After six checks in a row that found only him, just the button interrupts him during that answer. During a conversation, voices much quieter than the user's are left out (`ears::IN_THE_BACKGROUND`). Messages that were spoken begin with "[Said aloud]", which `assets/instructions.md` explains to the AIs. During a conversation a spoken yes does not count for a final step such as buying: that needs a click or a typed yes.
+**Talking back and forth.** Calling him by his name always starts a conversation, whatever the setting says (`App::was_called`). With Super+S it takes the setting "Keep talking". The first spoken question starts a `Conversation` (`conversation.rs`): he reads the answer, then listens again by himself. It ends with its button, "bye" (`voice::ends_talk`), a minute of silence, or when the box goes. Only during a conversation, `ears.rs` runs a second `pipewire` with the webrtc echo filter and records from that (`bendy-ears`), so that the microphone does not hear his own voice and the user can talk over him (`Interruption`). What is left of his voice still sounds like speech. So before he falls silent, the words are written down and compared with what he is saying (`voice::is_his`, by letters, because they come back garbled), and he goes on if they are his. Somebody suddenly much louder than what was left of him until then counts as the user all the same (`ears::A_JUMP`), because then only his words may be understood. His sentences are cut off the front of what the user said (`voice::without_his`). After six checks in a row that found only him, just the button interrupts him during that answer. During a conversation, voices much quieter than the user's are left out (`ears::IN_THE_BACKGROUND`). Messages that were spoken begin with "[Said aloud]", which `assets/instructions.md` explains to the AIs. During a conversation a spoken yes does not count for a final step such as buying: that needs a click or a typed yes.
 
 **Drawing.** Text goes through cosmic-text (`text.rs`), everything else through tiny-skia. In `robot.rs` a `Mood` has a `Pose`, a list of numbers for the mouth, the arms and so on, and every number swings to its new value like a weight on a spring. `Robot::next_picture` says how soon he must be drawn again: seldom while he only breathes. A timer in `App::next_check` waits for that, and no picture is sent when it would look the same (`Robot::looks_the_same`), so whatever a picture depends on belongs in `Seen`. His parts are kept as finished pictures (`layer.rs`) at quarter-pixel steps, and `Panel::show_part` sends only the part of the window he covers. A new place or touch area of a window counts only from the next commit: `Panel::pass_on_news` makes sure there is one. The box is his speech bubble: its tail is drawn in his window, so that it follows his mouth.
 
@@ -76,4 +76,4 @@ Antigravity's habits that `acp.rs` and its instructions work around: it changes 
 
 ## Where it keeps things
 
-Chats, reminders, planned jobs and undo copies are in `~/.local/state/quick-assistant`, settings and notes about the user in `~/.config/quick-assistant`, the socket and screen pictures in `$XDG_RUNTIME_DIR/quick-assistant`. What he needs to hear and to speak is in `~/.local/share/quick-assistant`. The service is `quick-assistant.service` (systemd user unit).
+Chats, reminders, planned jobs and undo copies are in `~/.local/state/bendy`, settings and notes about the user in `~/.config/bendy`, the socket and screen pictures in `$XDG_RUNTIME_DIR/bendy`. What he needs to hear and to speak is in `~/.local/share/bendy`. The service is `bendy.service` (systemd user unit).

@@ -254,8 +254,7 @@ mod tests {
 
     #[test]
     fn reads_what_a_file_manager_hands_over() {
-        let folder =
-            std::env::temp_dir().join(format!("quick assistant drop {}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("bendy drop {}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let file = folder.join("naïve.txt");
         std::fs::write(&file, "x").unwrap();
@@ -276,7 +275,7 @@ mod tests {
         let base = std::env::temp_dir()
             .canonicalize()
             .unwrap()
-            .join(format!("quick-assistant-given-{}", std::process::id()));
+            .join(format!("bendy-given-{}", std::process::id()));
         let (given, secret) = (base.join("given"), base.join("secret.txt"));
         std::fs::create_dir_all(&given).unwrap();
         std::fs::write(&secret, "x").unwrap();

@@ -52,8 +52,8 @@ impl Packer {
     fn property(&mut self, name: &str) -> bool {
         let text = match name {
             "Category" => "ApplicationStatus",
-            "Id" => "quick-assistant",
-            "Title" => "Quick Assistant",
+            "Id" => "bendy",
+            "Title" => "Bendy",
             "Status" => "Active",
             "IconName" => "",
             "ItemIsMenu" => {
@@ -71,7 +71,7 @@ impl Packer {
                 self.align(8);
                 self.text("");
                 self.list(8, |_| {});
-                self.text("Quick Assistant");
+                self.text("Bendy");
                 self.text("Click to ask something");
                 return true;
             }

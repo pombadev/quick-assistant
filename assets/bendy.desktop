@@ -1,9 +1,9 @@
 [Desktop Entry]
 Type=Application
-Name=Quick Assistant
+Name=Bendy
 Comment=Ask Claude, or tell it what to do
-Exec=@HOME@/.local/bin/quick-assistant type
-Icon=quick-assistant
+Exec=@HOME@/.local/bin/bendy type
+Icon=bendy
 Terminal=false
 StartupNotify=false
 Categories=Utility;

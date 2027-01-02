@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::Once;
 
 /// Not a real folder: the files are part of this program.
-const FILES: &str = "/quick-assistant/espeak-ng-data";
+const FILES: &str = "/bendy/espeak-ng-data";
 
 /// In phonetic signs. The accent is "en-us" or "en-gb".
 pub fn of(words: &str, accent: &str) -> Result<String, String> {

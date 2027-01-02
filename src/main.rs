@@ -117,28 +117,28 @@ const SETTLING_IN: Duration = Duration::from_secs(30);
 /// How long he cheers about an answer.
 const HAPPY_FOR: Duration = Duration::from_secs(4);
 
-const HELP: &str = "quick-assistant start         run the assistant in the background
-quick-assistant type          open it to type (again to close it)
-quick-assistant selected      open it to ask about the text selected in any app
-quick-assistant talk          start listening (again to stop)
-quick-assistant talk-end      the keys were let go: after a hold, answer; after a tap, listen until it is quiet
-quick-assistant ask WORDS     ask something right away
-quick-assistant hide          put it away
-quick-assistant mode [MODE]   show or set the mode: ask, always yes, always no, afk
-quick-assistant settings      open the settings
-quick-assistant wake [on|off] show or set listening for its name all the time
-quick-assistant chats [WORDS] search what was said in earlier chats
-quick-assistant remember NOTE add a note about you, read at the start of every chat
-quick-assistant forget WORDS  remove the note with these words
-quick-assistant remind WHEN WORDS
-                              show a reminder. WHEN is: in 20 minutes, 17:00, tomorrow 09:00, every weekday 08:00 ...
-quick-assistant plan [--chrome] [--file PATH] WHEN WORDS
-                              do something by itself at that time. It may only look things up, and read
-                              pages in your Chrome or the named files if you say so here
-quick-assistant plans         list the reminders and planned jobs
-quick-assistant cancel WHICH  take one off the list, by its number or words
-quick-assistant look          save a picture of the screen it is on
-quick-assistant point X Y     point at a spot in that picture";
+const HELP: &str = "bendy start         run the assistant in the background
+bendy type          open it to type (again to close it)
+bendy selected      open it to ask about the text selected in any app
+bendy talk          start listening (again to stop)
+bendy talk-end      the keys were let go: after a hold, answer; after a tap, listen until it is quiet
+bendy ask WORDS     ask something right away
+bendy hide          put it away
+bendy mode [MODE]   show or set the mode: ask, always yes, always no, afk
+bendy settings      open the settings
+bendy wake [on|off] show or set listening for its name all the time
+bendy chats [WORDS] search what was said in earlier chats
+bendy remember NOTE add a note about you, read at the start of every chat
+bendy forget WORDS  remove the note with these words
+bendy remind WHEN WORDS
+                    show a reminder. WHEN is: in 20 minutes, 17:00, tomorrow 09:00, every weekday 08:00 ...
+bendy plan [--chrome] [--file PATH] WHEN WORDS
+                    do something by itself at that time. It may only look things up, and read
+                    pages in your Chrome or the named files if you say so here
+bendy plans         list the reminders and planned jobs
+bendy cancel WHICH  take one off the list, by its number or words
+bendy look          save a picture of the screen it is on
+bendy point X Y     point at a spot in that picture";
 
 pub enum Event {
     Ai(u64, Reply),
@@ -465,13 +465,13 @@ fn run() -> Result<(), String> {
 fn data_folder() -> PathBuf {
     let data = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
     let home = || PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share");
-    data.unwrap_or_else(home).join("quick-assistant")
+    data.unwrap_or_else(home).join("bendy")
 }
 
 fn chat_folder() -> PathBuf {
     let state = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from);
     let home = || PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/state");
-    state.unwrap_or_else(home).join("quick-assistant")
+    state.unwrap_or_else(home).join("bendy")
 }
 
 /// The way file managers write it: 1 GB is 1000 MB.
@@ -1197,7 +1197,7 @@ impl App {
 
     fn point_at(&mut self, x: f32, y: f32) -> String {
         let Some(picture) = self.picture.clone() else {
-            return "Take a picture first: quick-assistant look".into();
+            return "Take a picture first: bendy look".into();
         };
         if !(0.0..=picture.size.0 as f32).contains(&x)
             || !(0.0..=picture.size.1 as f32).contains(&y)

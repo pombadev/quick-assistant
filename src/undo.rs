@@ -754,7 +754,7 @@ impl Change {
             State::File(_, None) => return Err(Error::other("there is no copy")),
             State::File(_, Some(copy)) => {
                 let mut beside = path.as_os_str().to_owned();
-                beside.push(".quick-assistant");
+                beside.push(".bendy");
                 copy_file(copy, Path::new(&beside))?;
                 if matches!(now, State::Folder) {
                     make_room()?;
@@ -791,7 +791,7 @@ mod tests {
             let place = std::env::temp_dir()
                 .canonicalize()
                 .unwrap()
-                .join(format!("quick-assistant-{name}-{}", std::process::id()));
+                .join(format!("bendy-{name}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&place);
             fs::create_dir_all(place.join("chats")).unwrap();
             fs::create_dir_all(place.join("files")).unwrap();
@@ -1136,7 +1136,7 @@ mod tests {
     #[test]
     fn never_touches_folders_that_are_too_wide_or_not_ours() {
         let home = std::env::var("HOME").unwrap();
-        let base = PathBuf::from(&home).join(".local/state/quick-assistant");
+        let base = PathBuf::from(&home).join(".local/state/bendy");
         for path in [
             "/",
             "/etc/passwd",

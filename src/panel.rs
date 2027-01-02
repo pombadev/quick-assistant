@@ -163,13 +163,10 @@ impl Panel {
             .then_some(screen.scales.as_ref())
             .flatten()
             .map(|s| s.get_fractional_scale(&surface, qh, ScaleOf(surface.clone())));
-        let layer = screen.layers.create_layer_surface(
-            qh,
-            surface,
-            Layer::Overlay,
-            Some("quick-assistant"),
-            output,
-        );
+        let layer =
+            screen
+                .layers
+                .create_layer_surface(qh, surface, Layer::Overlay, Some("bendy"), output);
         layer.set_exclusive_zone(-1);
         layer.set_keyboard_interactivity(keyboard);
         let pool = SlotPool::new((size.0 * size.1 * 4) as usize, &screen.shm).ok()?;
