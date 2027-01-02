@@ -2195,7 +2195,7 @@ impl App {
             }
             Press::Job(number) => self.bring(number),
             Press::Detach(at) if at < self.job.attached.len() => drop(self.job.attached.remove(at)),
-            Press::Detach(_) => {}
+            Press::Detach(_) | Press::Set(..) => {}
             Press::Ready(words) => self.submit(words),
             Press::AskToUndo => self.ask_to_undo(),
             Press::Undo if self.shown_since.elapsed() > TOO_SOON_TO_CLICK => self.do_undo(),

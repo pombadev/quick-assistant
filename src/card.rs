@@ -19,6 +19,9 @@ const LONGEST_QUESTION: usize = 1000;
 const TALLEST_INPUT: f32 = 116.0;
 const TALLEST_DETAIL: f32 = 200.0;
 const DETAIL_LINE: f32 = 20.0;
+const SETTING_SIDE: f32 = 16.0;
+const PILL: f32 = 32.0;
+const KNOB: [u8; 4] = [23, 20, 29, 255];
 
 const BACKGROUND: [u8; 4] = [21, 19, 26, 246];
 pub const EDGE: Color = Color::rgba(226, 218, 240, 92);
@@ -69,6 +72,34 @@ pub enum Press {
     Fold,
     /// The next question at the first start.
     Next,
+    /// Uses this choice of this setting, both counted from the top.
+    Set(usize, usize),
+}
+
+/// One line of the settings screen.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Setting {
+    Words {
+        label: String,
+        value: String,
+    },
+    Choice {
+        label: String,
+        about: String,
+        choices: Vec<Choice>,
+    },
+    Switch {
+        label: String,
+        about: String,
+        on: bool,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Choice {
+    pub label: String,
+    pub lit: bool,
+    pub off: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -135,6 +166,7 @@ pub struct Content {
     pub detail: Vec<Line>,
     pub note: String,
     pub options: Vec<Opt>,
+    pub settings: Vec<Setting>,
     pub buttons: Vec<Button>,
     pub beside_buttons: String,
     /// At the right end of the buttons.
@@ -218,6 +250,18 @@ impl From {
     }
 }
 
+/// Something in the settings that can be clicked.
+struct Setter {
+    area: Area,
+    press: Press,
+    look: SetterLook,
+}
+
+enum SetterLook {
+    Pill { label: Buffer, lit: bool, off: bool },
+    Switch { whole: Area, on: bool },
+}
+
 struct Block {
     area: Area,
     buffer: Buffer,
@@ -246,6 +290,9 @@ pub struct Card {
     /// Each with the spot that leaves it out.
     attached: Vec<(Area, Area)>,
     options: Vec<(Area, Opt)>,
+    /// The boxes behind the settings, and what can be clicked in them.
+    settings: Vec<Area>,
+    setters: Vec<Setter>,
     buttons: Vec<(Area, Buffer, Option<Buffer>, Button)>,
     field: Option<Area>,
     close: Area,
@@ -281,6 +328,8 @@ impl Card {
             jobs: vec![],
             attached: vec![],
             options: vec![],
+            settings: vec![],
+            setters: vec![],
             buttons: vec![],
             field: None,
             close: Area::default(),
@@ -538,6 +587,15 @@ impl Card {
             y += GAP - 6.0;
         }
 
+        self.settings.clear();
+        self.setters.clear();
+        for (at, setting) in content.settings.iter().enumerate() {
+            y = self.lay_out_setting(at, setting, y) + 8.0;
+        }
+        if !self.settings.is_empty() {
+            y += GAP - 8.0;
+        }
+
         self.buttons.clear();
         if !content.buttons.is_empty() {
             let alone = y < PADDING;
@@ -600,6 +658,160 @@ impl Card {
         }
         self.height = y - GAP + PADDING - 4.0;
         self.height.ceil() as u32
+    }
+
+    fn lay_out_setting(&mut self, at: usize, setting: &Setting, top: f32) -> f32 {
+        let (left, right) = (PADDING + SETTING_SIDE, WIDTH - PADDING - SETTING_SIDE);
+        let mut y = top + 11.0;
+        match setting {
+            Setting::Words { label, value } => {
+                let change = self.add_pill("Change", (0.0, top + 7.0), Press::Set(at, 0));
+                change.area.x = right + 6.0 - change.area.w;
+                let end = change.area.x;
+                self.add_line(label, 16.0, DIM, (left, y), 200.0);
+                let after = self.blocks.last().map_or(left, |b| b.area.x + b.area.w);
+                self.add_line(value, 16.0, BRIGHT, (after + 8.0, y), end - after - 20.0);
+                y = top + 46.0;
+            }
+            Setting::Choice {
+                label,
+                about,
+                choices,
+            } => {
+                y = self.add_setting_text(label, about, y, right - left) + 9.0;
+                let mut x = left;
+                for (number, choice) in choices.iter().enumerate() {
+                    let pill = self.add_pill(&choice.label, (x, y), Press::Set(at, number));
+                    if let SetterLook::Pill { lit, off, .. } = &mut pill.look {
+                        (*lit, *off) = (choice.lit, choice.off);
+                    }
+                    x += pill.area.w + 6.0;
+                }
+                y += PILL + 13.0;
+            }
+            Setting::Switch { label, about, on } => {
+                y = self.add_setting_text(label, about, y, right - left - 62.0) + 12.0;
+                let whole = Area {
+                    x: PADDING,
+                    y: top,
+                    w: WIDTH - PADDING * 2.0,
+                    h: y - top,
+                };
+                self.setters.push(Setter {
+                    area: Area {
+                        x: right - 42.0,
+                        y: (top + y) / 2.0 - 12.0,
+                        w: 42.0,
+                        h: 24.0,
+                    },
+                    press: Press::Set(at, usize::from(!on)),
+                    look: SetterLook::Switch { whole, on: *on },
+                });
+            }
+        }
+        self.settings.push(Area {
+            x: PADDING,
+            y: top,
+            w: WIDTH - PADDING * 2.0,
+            h: y - top,
+        });
+        y
+    }
+
+    fn add_setting_text(&mut self, label: &str, about: &str, mut y: f32, width: f32) -> f32 {
+        for (text, size, weight, color) in [(label, 16.0, 600, BRIGHT), (about, 14.5, 400, DIM)] {
+            if !text.is_empty() {
+                let pieces = vec![(text.to_owned(), Look::Normal)];
+                y = self.add_text(pieces, size, weight, color, y, width);
+                if let Some(block) = self.blocks.last_mut() {
+                    block.area.x += SETTING_SIDE;
+                }
+            }
+        }
+        y
+    }
+
+    fn add_pill(&mut self, label: &str, (x, y): (f32, f32), press: Press) -> &mut Setter {
+        let pieces = vec![(label.to_owned(), Look::Normal)];
+        let s = self.scale;
+        let label = self.writer.lay_out(&pieces, 14.5 * s, 600, WIDTH * s);
+        self.setters.push(Setter {
+            area: Area {
+                x,
+                y,
+                w: size_of(&label).0 / s + 26.0,
+                h: PILL,
+            },
+            press,
+            look: SetterLook::Pill {
+                label,
+                lit: false,
+                off: false,
+            },
+        });
+        self.setters.last_mut().expect("one was just added")
+    }
+
+    fn draw_settings(&mut self, canvas: &mut PixmapMut) {
+        let s = self.scale;
+        for area in &self.settings {
+            fill_round(canvas, *area, 12.0, OPTION, s);
+        }
+        for setter in &mut self.setters {
+            let area = setter.area;
+            let hovered = self
+                .mouse
+                .is_some_and(|mouse| setter_area(setter).holds(mouse));
+            match &mut setter.look {
+                SetterLook::Pill { label, lit, off } => {
+                    let (fill, ink) = match (*lit, *off) {
+                        (true, _) => (LIGHT, DARK),
+                        (_, true) => (OPTION, OFF),
+                        _ if hovered => (BUTTON_HOVER, BRIGHT),
+                        _ => (BUTTON, BRIGHT),
+                    };
+                    if *off {
+                        fill_round(canvas, area, PILL / 2.0, BUTTON, s);
+                        let inside = Area {
+                            x: area.x + 1.0,
+                            y: area.y + 1.0,
+                            w: area.w - 2.0,
+                            h: area.h - 2.0,
+                        };
+                        fill_round(canvas, inside, PILL / 2.0 - 1.0, fill, s);
+                    } else {
+                        fill_round(canvas, area, PILL / 2.0, fill, s);
+                    }
+                    let inside = Area {
+                        x: area.x + 13.0,
+                        y: area.y + 5.5,
+                        ..area
+                    };
+                    write(
+                        canvas,
+                        &mut self.writer,
+                        label,
+                        &window(inside, s, 0.0),
+                        ink,
+                    );
+                }
+                SetterLook::Switch { on, .. } => {
+                    let fill = match (*on, hovered) {
+                        (true, _) => LIGHT,
+                        (false, true) => BUTTON_HOVER,
+                        (false, false) => QUIET_LINE,
+                    };
+                    fill_round(canvas, area, 12.0, fill, s);
+                    let knob = Area {
+                        x: area.x + if *on { 21.0 } else { 3.0 },
+                        y: area.y + 3.0,
+                        w: 18.0,
+                        h: 18.0,
+                    };
+                    fill_round(canvas, knob, 9.0, if *on { KNOB } else { MAIN_BUTTON }, s);
+                }
+            }
+        }
     }
 
     /// The field to type in, below what goes along with the question.
@@ -965,6 +1177,7 @@ impl Card {
                 );
             }
         }
+        self.draw_settings(canvas);
         for block in &mut self.blocks {
             let window = window(block.area, s, 0.0);
             write(
@@ -1174,7 +1387,10 @@ impl Card {
             .iter()
             .map(|b| b.0)
             .chain(self.options.iter().map(|o| o.0));
-        rows.chain(choices).chain([self.close]).chain(self.fold)
+        rows.chain(choices)
+            .chain(self.setters.iter().filter(|s| !s.is_off()).map(setter_area))
+            .chain([self.close])
+            .chain(self.fold)
     }
 
     pub fn mouse_down(&mut self) -> Option<Press> {
@@ -1199,6 +1415,10 @@ impl Card {
         }
         if let Some(choice) = self.options.iter().position(|(area, _)| area.holds(mouse)) {
             return Some(Press::Pick(choice));
+        }
+        let mut setters = self.setters.iter().filter(|setter| !setter.is_off());
+        if let Some(setter) = setters.find(|setter| setter_area(setter).holds(mouse)) {
+            return Some(setter.press.clone());
         }
         self.buttons
             .iter()
@@ -1268,6 +1488,20 @@ impl Card {
         }
         self.delete_selected();
         self.input.set_selection(Selection::None);
+    }
+}
+
+impl Setter {
+    fn is_off(&self) -> bool {
+        matches!(self.look, SetterLook::Pill { off: true, .. })
+    }
+}
+
+/// A switch can be clicked anywhere in its box.
+fn setter_area(setter: &Setter) -> Area {
+    match setter.look {
+        SetterLook::Switch { whole, .. } => whole,
+        SetterLook::Pill { .. } => setter.area,
     }
 }
 
@@ -1694,6 +1928,82 @@ mod tests {
         card.mouse_moved(Some((area.x + 200.0, area.y + 20.0)));
         assert!(card.over_button());
         assert_eq!(card.mouse_down(), Some(Press::Pick(1)));
+    }
+
+    /// `SETTINGS_SHEET=/some/file.png cargo test --release draws_the_settings` saves a picture to check by eye.
+    #[test]
+    fn draws_the_settings() {
+        let words = |label: &str, value: &str| Setting::Words {
+            label: label.into(),
+            value: value.into(),
+        };
+        let choice = |label: &str, lit, off| Choice {
+            label: label.into(),
+            lit,
+            off,
+        };
+        let screen = |has_agy: bool, backs_up: bool| {
+            Content {
+            headline: "Settings".into(),
+            settings: vec![
+                words("My name", "Assistant"),
+                words("Your name", "Sam"),
+                Setting::Choice {
+                    label: "Who answers new chats".into(),
+                    about: if has_agy { "" } else { "To use Antigravity, install its program agy" }.into(),
+                    choices: vec![choice("Claude", true, false), choice("Antigravity", false, !has_agy)],
+                },
+                Setting::Choice {
+                    label: "When I need your permission".into(),
+                    about: crate::mode::Mode::AskMe.about().into(),
+                    choices: crate::mode::Mode::ALL
+                        .map(|mode| choice(mode.name(), mode == crate::mode::Mode::AskMe, false))
+                        .into(),
+                },
+                Setting::Switch {
+                    label: "Always listen for \u{201c}Hey Assistant\u{201d}".into(),
+                    about: "The microphone stays open, but nothing leaves this computer until you say it".into(),
+                    on: false,
+                },
+                Setting::Switch {
+                    label: "Back up files before changing them".into(),
+                    about: "Copies stay on this computer".into(),
+                    on: backs_up,
+                },
+            ],
+            buttons: vec![Button { main: true, ..Button::new("Done", Press::Close) }],
+            ..Content::default()
+        }
+        };
+        let scale = 2.0;
+        let wide = (WIDTH * scale) as u32;
+        let mut sheet = Pixmap::new(wide * 2 + 120, 1350).unwrap();
+        sheet.fill(tiny_skia::Color::from_rgba8(135, 145, 166, 255));
+        for (at, content) in [screen(true, true), screen(false, false)]
+            .into_iter()
+            .enumerate()
+        {
+            let mut card = card_with(content);
+            let height = card.lay_out(scale);
+            let mut one = Pixmap::new(wide, (height as f32 * scale) as u32).unwrap();
+            card.draw(&mut one.as_mut());
+            let x = 40 + at as i32 * (wide as i32 + 40);
+            let (paint, straight) = (PixmapPaint::default(), Transform::identity());
+            sheet
+                .as_mut()
+                .draw_pixmap(x, 40, one.as_ref(), &paint, straight, None);
+            let antigravity = card.setters[3].area;
+            card.mouse_moved(Some((antigravity.x + 5.0, antigravity.y + 5.0)));
+            let pressed = (at == 0).then_some(Press::Set(2, 1));
+            assert_eq!(
+                card.mouse_down(),
+                pressed,
+                "only an installed AI can be picked"
+            );
+        }
+        if let Ok(path) = std::env::var("SETTINGS_SHEET") {
+            sheet.save_png(path).unwrap();
+        }
     }
 
     /// `CARD_SHEET=/some/file.png cargo test --release draws_every_card` saves a picture to check by eye.
