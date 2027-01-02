@@ -11,21 +11,29 @@ for needed in cargo claude curl; do
   (( $+commands[$needed] )) || { print -u2 "Install $needed first, see README.md."; exit 1 }
 done
 for tool use in \
-  voxtype "talking to it" pw-record "talking to it" espeak-ng "listening for its name" \
+  voxtype "talking to it" pw-record "talking to it" pw-play "reading answers aloud" espeak-ng "listening for its name and reading answers aloud" \
   wtype "typing in other apps"; do
   (( $+commands[$tool] )) || print "Without $tool, this will not work: $use."
 done
 
-library=sherpa-onnx-v2.0.4-linux-x64-static-lib.tar.bz2
-checksum=26b2dcc7d07885bf3d0662c656bd6f8bdd24f83dad024fead68b1571aba052ed
-is_right() { print "$checksum  target/downloads/$library" | sha256sum --check --status 2>/dev/null }
-if ! is_right; then
-  print "Getting the part that listens for a name."
+# Downloads a file into target/downloads, unless it is there already, and checks that it is the right one.
+# What a broken connection left behind is continued the next time.
+fetch() {
+  local what=$1 address=$2 checksum=$3 file=target/downloads/${2:t}
+  is_right() { print "$checksum  $1" | sha256sum --check --status 2>/dev/null }
+  is_right $file && return
+  print "Getting $what."
   mkdir -p target/downloads
-  curl -fL --progress-bar -o target/downloads/$library \
-    https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/$library
-  is_right || { print -u2 "The downloaded $library is not the expected file, so I stopped."; exit 1 }
-fi
+  curl -fL --progress-bar -C - -o $file.part $address || { print -u2 "The download broke off."; return 1 }
+  is_right $file.part || { rm $file.part; print -u2 "The downloaded ${file:t} is not the expected file."; return 1 }
+  mv $file.part $file
+}
+from=https://github.com/k2-fsa/sherpa-onnx/releases/download
+fetch "the part that listens for a name" $from/v2.0.4/sherpa-onnx-v2.0.4-linux-x64-static-lib.tar.bz2 \
+  26b2dcc7d07885bf3d0662c656bd6f8bdd24f83dad024fead68b1571aba052ed || exit 1
+spoken=vits-piper-en_GB-alba-medium
+fetch "the voice that reads answers aloud" $from/tts-models/$spoken.tar.bz2 \
+  fcd45962906933eec4431d3688f7d74aaac8713c87c6717f91fd3b23463aa1a1 && has_voice=yes || has_voice=no
 
 cargo build --release
 install -Dm755 target/release/quick-assistant $program
@@ -34,6 +42,15 @@ wake=$data/quick-assistant/wake
 install -Dm644 -t $wake assets/wake/*
 # Earlier versions listened for "Hey Jarvis" with this.
 rm -f $wake/hey_jarvis.onnx
+if [[ $has_voice == yes ]]; then
+  voice=$data/quick-assistant/voice
+  mkdir -p $voice
+  tar -xjf target/downloads/$spoken.tar.bz2 -C $voice --strip-components=1 \
+    $spoken/{en_GB-alba-medium.onnx,tokens.txt,MODEL_CARD}
+  mv $voice/en_GB-alba-medium.onnx $voice/voice.onnx
+else
+  print "Without the voice, it cannot read answers aloud. Run ./setup again to get it."
+fi
 install -Dm644 assets/quick-assistant.service $config/systemd/user/quick-assistant.service
 mkdir -p $data/applications
 sed "s#@HOME@#$HOME#" assets/quick-assistant.desktop > $data/applications/quick-assistant.desktop

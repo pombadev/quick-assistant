@@ -76,10 +76,7 @@ fn model_folder() -> PathBuf {
     return PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/wake");
     #[cfg(not(test))]
     {
-        let data = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
-        let home =
-            || PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share");
-        data.unwrap_or_else(home).join("quick-assistant/wake")
+        crate::data_folder().join("wake")
     }
 }
 

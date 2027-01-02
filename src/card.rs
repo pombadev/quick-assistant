@@ -2051,7 +2051,7 @@ mod tests {
         };
         let scale = 2.0;
         let wide = (WIDTH * scale) as u32;
-        let mut sheet = Pixmap::new(wide * 2 + 120, 1560).unwrap();
+        let mut sheet = Pixmap::new(wide * 2 + 120, 1800).unwrap();
         sheet.fill(tiny_skia::Color::from_rgba8(135, 145, 166, 255));
         for (at, content) in [shown(&Ai::ALL, true), shown(&[Ai::Claude], false)]
             .into_iter()

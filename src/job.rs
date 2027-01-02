@@ -68,6 +68,8 @@ pub struct Job {
     pub answer: String,
     pub problem: Option<String>,
     pub end: Option<End>,
+    /// The user said it instead of typing it, so the answer may be spoken too.
+    pub asked_aloud: bool,
     answer_restarts: bool,
     pub stopped: bool,
     pub rest_is_approved: bool,
@@ -104,6 +106,7 @@ impl Job {
             answer: String::new(),
             problem: None,
             end: None,
+            asked_aloud: false,
             answer_restarts: false,
             stopped: false,
             rest_is_approved: false,
@@ -163,6 +166,15 @@ impl Job {
         (self.asked, self.answer) = talk.pop().unwrap_or_default();
         talk.drain(..talk.len().saturating_sub(MOST_EARLIER));
         self.earlier = Rc::new(talk);
+    }
+
+    /// What to read aloud, now that this is done.
+    pub fn spoken_answer(&self) -> Option<&str> {
+        match self.end.filter(|_| self.asked_aloud)? {
+            End::Answered(_) => Some(&self.answer),
+            End::Failed => self.problem.as_deref(),
+            End::Stopped => None,
+        }
     }
 
     pub fn back_from_listening(&mut self) {
@@ -539,6 +551,21 @@ mod tests {
         assert_eq!(job.hear(Reply::Asks(choice("a")), &rules), Told::Nothing);
         job.back_from_listening();
         assert_eq!(job.next_question(&rules), Told::Asks);
+    }
+
+    #[test]
+    fn only_what_was_asked_aloud_is_answered_aloud() {
+        let finished = |asked_aloud: bool, stopped: bool, error: Option<&str>| {
+            let mut job = working();
+            (job.asked_aloud, job.stopped, job.answer) = (asked_aloud, stopped, "42".into());
+            let error = error.map(str::to_owned);
+            job.hear(Reply::Finished { error }, &asking_me());
+            job.spoken_answer().map(str::to_owned)
+        };
+        assert_eq!(finished(true, false, None).as_deref(), Some("42"));
+        assert_eq!(finished(true, false, Some("No.")).as_deref(), Some("No."));
+        assert_eq!(finished(true, true, None), None);
+        assert_eq!(finished(false, false, None), None);
     }
 
     #[test]

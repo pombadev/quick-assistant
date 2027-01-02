@@ -15,6 +15,8 @@ pub struct Settings {
     pub ai: Ai,
     /// Files are copied before an AI changes them, so that Undo can put them back.
     pub backs_up: bool,
+    /// Answers to what the user said aloud are spoken too.
+    pub speaks: bool,
     pub theme: Theme,
 }
 
@@ -26,6 +28,7 @@ impl Default for Settings {
             mode: Mode::default(),
             ai: Ai::default(),
             backs_up: true,
+            speaks: false,
             theme: Theme::default(),
         }
     }
@@ -56,6 +59,7 @@ impl Settings {
                 .and_then(Ai::from_name)
                 .unwrap_or_default(),
             backs_up: saved["backs_up"].as_bool().unwrap_or(true),
+            speaks: saved["speaks"].as_bool().unwrap_or(false),
             theme: word("theme")
                 .as_deref()
                 .and_then(Theme::from_name)
@@ -71,6 +75,7 @@ impl Settings {
             "mode": mode,
             "ai": ai,
             "backs_up": self.backs_up,
+            "speaks": self.speaks,
             "theme": self.theme.name(),
         });
         format!("{all:#}\n")
@@ -111,6 +116,7 @@ mod tests {
                 mode,
                 ai,
                 backs_up: mode != Mode::AskMe,
+                speaks: mode == Mode::AskMe,
                 theme,
             };
             assert_eq!(Settings::read(&settings.written()), Some(settings));

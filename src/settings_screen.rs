@@ -14,6 +14,7 @@ enum Line {
     Ai,
     Mode,
     Listens,
+    Speaks,
     BacksUp,
     Theme,
 }
@@ -25,6 +26,7 @@ pub enum Change {
     Ai(Ai),
     Mode(Mode),
     Listens(bool),
+    Speaks(bool),
     BacksUp(bool),
     Theme(Theme),
 }
@@ -52,6 +54,7 @@ pub struct SettingsScreen {
     pub box_was_open: bool,
     installed: Vec<Ai>,
     can_listen: bool,
+    can_speak: bool,
 }
 
 impl SettingsScreen {
@@ -63,6 +66,7 @@ impl SettingsScreen {
             box_was_open,
             installed: Ai::ALL.into_iter().filter(|ai| ai.is_installed()).collect(),
             can_listen: crate::ears::can_listen_for_name(),
+            can_speak: crate::speech::can_speak(),
         }
     }
 
@@ -73,10 +77,15 @@ impl SettingsScreen {
             Line::Ai,
             Line::Mode,
             Line::Listens,
+            Line::Speaks,
             Line::BacksUp,
             Line::Theme,
         ];
-        let is_shown = |line: &Line| *line != Line::Listens || self.can_listen;
+        let is_shown = |line: &Line| match line {
+            Line::Listens => self.can_listen,
+            Line::Speaks => self.can_speak,
+            _ => true,
+        };
         all.into_iter().filter(is_shown).collect()
     }
 
@@ -104,6 +113,7 @@ impl SettingsScreen {
             }
             Line::Mode => return Mode::ALL.get(choice).copied().map(Change::Mode),
             Line::Listens => return Some(Change::Listens(choice == 1)),
+            Line::Speaks => return Some(Change::Speaks(choice == 1)),
             Line::BacksUp => return Some(Change::BacksUp(choice == 1)),
             Line::Theme => return Theme::ALL.get(choice).copied().map(Change::Theme),
         }
@@ -212,6 +222,11 @@ impl SettingsScreen {
                     on: now.listens,
                 }
             }
+            Line::Speaks => Setting::Switch {
+                label: "Read answers aloud".into(),
+                about: "Only when you asked by voice".into(),
+                on: now.settings.speaks,
+            },
             Line::BacksUp => Setting::Switch {
                 label: "Back up files before changing them".into(),
                 about: "Copies stay on this computer".into(),
@@ -247,6 +262,7 @@ pub mod tests {
             box_was_open: false,
             installed: installed.to_vec(),
             can_listen,
+            can_speak: can_listen,
         }
     }
 
@@ -278,6 +294,9 @@ pub mod tests {
                     }
                     Setting::Switch { label, .. } if label.starts_with("Always") => {
                         assert_eq!(screen.set(line, 1), Some(Change::Listens(true)));
+                    }
+                    Setting::Switch { label, .. } if label.starts_with("Read") => {
+                        assert_eq!(screen.set(line, 1), Some(Change::Speaks(true)));
                     }
                     Setting::Switch { .. } => {
                         assert_eq!(screen.set(line, 0), Some(Change::BacksUp(false)));

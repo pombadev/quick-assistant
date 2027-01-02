@@ -26,6 +26,7 @@ mod remote;
 mod robot;
 mod settings;
 mod settings_screen;
+mod speech;
 mod terminal;
 mod text;
 mod tray;
@@ -72,6 +73,7 @@ use smithay_client_toolkit::{
     seat::{SeatState, keyboard::Modifiers, pointer::cursor_shape::CursorShapeManager},
     shell::wlr_layer::{Anchor, KeyboardInteractivity},
 };
+use speech::Speech;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::{Arc, mpsc};
@@ -254,6 +256,8 @@ pub struct App {
     pub dropping: bool,
 
     ears: Ears,
+    /// What he is saying, or said last.
+    speech: Option<Speech>,
     /// Listens until the user is quiet, not until they let go of the keys.
     hands_free: bool,
     talk_began: Instant,
@@ -371,6 +375,7 @@ fn run() -> Result<(), String> {
         shown_since: now,
         dropping: false,
         ears,
+        speech: None,
         hands_free: false,
         talk_began: now,
         always_listens: false,
@@ -395,6 +400,13 @@ fn run() -> Result<(), String> {
             .map_err(|e| e.to_string())?;
         app.tick();
     }
+}
+
+/// Where setup puts what the program needs to hear and to speak.
+fn data_folder() -> PathBuf {
+    let data = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
+    let home = || PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share");
+    data.unwrap_or_else(home).join("quick-assistant")
 }
 
 fn chat_folder() -> PathBuf {
@@ -937,6 +949,7 @@ impl App {
     fn hide(&mut self) {
         self.leave_settings();
         self.stop_talking();
+        self.speech = None;
         self.open = false;
         (self.folded, self.unfolding, self.folds_again) = (false, false, false);
         self.flight = None;
@@ -1656,6 +1669,7 @@ impl App {
     }
 
     fn submit(&mut self, words: &str) {
+        self.speech = None;
         self.job.last_used = Instant::now();
         self.go_home();
         let words = words.trim();
@@ -1701,6 +1715,7 @@ impl App {
             self.job.stop_working();
         }
         self.job.turns += 1;
+        self.job.asked_aloud = false;
         self.job.rest_is_approved = false;
         self.start_working("Thinking");
         let undone = self
@@ -1986,11 +2001,26 @@ impl App {
         if !is_in_box {
             job.ai = None;
         }
+        let spoken = job.spoken_answer().map(str::to_owned);
         job.unseen = !is_in_use || is_behind_settings;
         if !is_in_use && self.terminal.is_none() && self.mode != Mode::Away {
             self.shown_since = Instant::now();
             self.notice = true;
             self.show(false);
+        }
+        if let Some(answer) = spoken {
+            self.read_aloud(&answer);
+        }
+    }
+
+    /// Not while the user talks: the microphone would hear him.
+    fn read_aloud(&mut self, answer: &str) {
+        let user_talks = matches!(
+            self.job.phase,
+            Phase::Listening | Phase::Hearing | Phase::HearingReply(_)
+        );
+        if self.settings.speaks && !user_talks && self.mode != Mode::Away {
+            self.speech = Speech::say(answer);
         }
     }
 
@@ -2007,6 +2037,7 @@ impl App {
     }
 
     fn show_listening(&mut self, hands_free: bool) {
+        self.speech = None;
         (self.hands_free, self.talk_began) = (hands_free, Instant::now());
         self.leave_screens();
         self.make_way();
@@ -2116,6 +2147,7 @@ impl App {
                     self.job.phase = Phase::Idle;
                 }
                 self.submit(&words);
+                self.job.asked_aloud = true;
             }
             None if asking => {}
             None => {
@@ -2334,6 +2366,11 @@ impl App {
                 Ok(())
             }
             Change::Listens(wanted) => self.listen_always(wanted),
+            Change::Speaks(wanted) => {
+                self.settings.speaks = wanted;
+                self.speech = None;
+                Ok(())
+            }
             Change::BacksUp(wanted) => {
                 self.settings.backs_up = wanted;
                 Ok(())
