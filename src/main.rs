@@ -1945,9 +1945,7 @@ impl App {
     fn show_old_chats(&mut self) {
         self.shows_old_chats = !self.shows_old_chats;
         if self.shows_old_chats {
-            self.end_conversation();
-            self.stop_hearing();
-            self.hush();
+            self.stop_talking_and_hearing();
             self.list_old_chats();
         }
         self.card.scroll_to_top();
@@ -1955,6 +1953,7 @@ impl App {
 
     /// Goes on with an old chat. What is typed stays.
     fn open_old_chat(&mut self, chat: String) {
+        self.stop_talking_and_hearing();
         self.leave_cards();
         if self.terminal.is_some() {
             self.job.problem = Some("Close the terminal first, then open that one.".into());
@@ -2883,7 +2882,10 @@ impl App {
             Press::Detach(at) if at < self.job.attached.len() => drop(self.job.attached.remove(at)),
             Press::Detach(_) => {}
             Press::Ready(words) => self.submit(words),
-            Press::AskToUndo => self.ask_to_undo(),
+            Press::AskToUndo => {
+                self.stop_talking_and_hearing();
+                self.ask_to_undo();
+            }
             Press::Undo if self.shown_since.elapsed() > TOO_SOON_TO_CLICK => self.do_undo(),
             Press::Undo => {}
             Press::KeepChanges => self.undoing = None,
@@ -2927,7 +2929,7 @@ impl App {
     }
 
     fn open_terminal(&mut self) {
-        self.end_conversation();
+        self.stop_talking_and_hearing();
         self.job.ai = None;
         self.job.problem = None;
         self.job.delete_backup();
@@ -3373,7 +3375,8 @@ impl App {
         };
         content.jobs = self.parked.iter().map(row).collect();
         content.attached = self.job.attached.iter().map(Attached::label).collect();
-        let is_empty = self.job.is_blank() && self.job.is_idle() && self.terminal.is_none();
+        let is_ready = self.job.is_idle() || self.is_hearing();
+        let is_empty = self.job.asked.is_empty() && is_ready && self.terminal.is_none();
         if is_empty && content.attached.is_empty() && !self.recent_chats.is_empty() {
             (content.chats_title, content.chats) = ("Recent", self.recent_chats.clone());
         }
@@ -3454,6 +3457,7 @@ impl App {
             },
             Phase::Listening | Phase::Hearing => Content {
                 past: self.job.earlier.clone(),
+                quiet_buttons: self.buttons_under_answer(),
                 asked,
                 answer: self.job.answer.clone(),
                 typing: true,
@@ -3499,11 +3503,6 @@ impl App {
                     .iter()
                     .map(|ready| Button::new(ready.label, Press::Ready(ready.words)))
                     .collect();
-                let quiet_buttons = if asked.is_empty() || self.is_conversation() {
-                    vec![]
-                } else {
-                    self.buttons_under_answer()
-                };
                 Content {
                     past: self.job.earlier.clone(),
                     headline: if asked.is_empty() {
@@ -3519,7 +3518,7 @@ impl App {
                     asked,
                     answer: self.job.answer.clone(),
                     buttons,
-                    quiet_buttons,
+                    quiet_buttons: self.buttons_under_answer(),
                     typing: true,
                     ..Content::default()
                 }
@@ -3528,6 +3527,9 @@ impl App {
     }
 
     fn buttons_under_answer(&self) -> Vec<Button> {
+        if self.job.asked.is_empty() || self.job.is_busy() {
+            return vec![];
+        }
         let copy = if self.copied_at.is_some() {
             "Copied"
         } else {

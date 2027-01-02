@@ -121,7 +121,7 @@ impl SettingsScreen {
         self.voices = voices.collect();
     }
 
-    fn lines(&self) -> Vec<Line> {
+    fn lines(&self, page: Page) -> Vec<Line> {
         let is_shown = |line: &Line| match line {
             Line::Talks => !self.can_hear,
             Line::Listens => self.can_listen,
@@ -129,7 +129,7 @@ impl SettingsScreen {
             Line::Voice => self.voices.len() > 1,
             _ => true,
         };
-        let lines = self.page.lines().iter().copied();
+        let lines = page.lines().iter().copied();
         lines.filter(is_shown).collect()
     }
 
@@ -152,7 +152,7 @@ impl SettingsScreen {
     /// A click on a line. The names need something typed first, everything else changes at once.
     pub fn set(&mut self, line: usize, choice: usize) -> Option<Change> {
         self.problem = None;
-        match self.lines().get(line)? {
+        match self.lines(self.page).get(line)? {
             Line::Assistant => self.naming = Some(Name::Assistant),
             Line::Owner => self.naming = Some(Name::Owner),
             Line::Ai => {
@@ -185,47 +185,59 @@ impl SettingsScreen {
 
     /// `typed` is what the field holds now.
     pub fn content(&self, now: &Now, typed: &str) -> Content {
-        if let Some(name) = self.naming {
-            let save = Button {
-                main: true,
-                key: "Enter",
-                ..Button::new("Save", Press::Next)
-            };
-            let mut content = Content {
-                buttons: vec![save, Button::new("Cancel", Press::Back)],
-                typing: true,
-                field_first: true,
-                ..Content::default()
-            };
-            match name {
-                Name::Assistant => {
-                    let typed = name::tidy(typed).unwrap_or_else(|| name::USUAL.into());
-                    let [hey, okay] = name::calls(&typed);
-                    content.headline = "What should I be called?".into();
-                    content.below_field = format!(
-                        "You can call me with \u{201c}{hey}\u{201d} or \u{201c}{okay}\u{201d}"
-                    );
-                    content.hint = name::USUAL;
-                }
-                Name::Owner => {
-                    content.headline = "What should I call you?".into();
-                    content.hint = "Your name";
-                }
+        Content {
+            as_tall_as: Page::ALL.map(|page| self.page(page, now)).into(),
+            ..match self.naming {
+                Some(name) => Self::naming(name, typed),
+                None => Content {
+                    note: self.problem.clone().unwrap_or_default(),
+                    ..self.page(self.page, now)
+                },
             }
-            return content;
         }
+    }
+
+    fn naming(name: Name, typed: &str) -> Content {
+        let save = Button {
+            main: true,
+            key: "Enter",
+            ..Button::new("Save", Press::Next)
+        };
+        let mut content = Content {
+            buttons: vec![save, Button::new("Cancel", Press::Back)],
+            typing: true,
+            field_first: true,
+            ..Content::default()
+        };
+        match name {
+            Name::Assistant => {
+                let typed = name::tidy(typed).unwrap_or_else(|| name::USUAL.into());
+                let [hey, okay] = name::calls(&typed);
+                content.headline = "What should I be called?".into();
+                content.below_field =
+                    format!("You can call me with \u{201c}{hey}\u{201d} or \u{201c}{okay}\u{201d}");
+                content.hint = name::USUAL;
+            }
+            Name::Owner => {
+                content.headline = "What should I call you?".into();
+                content.hint = "Your name";
+            }
+        }
+        content
+    }
+
+    fn page(&self, page: Page, now: &Now) -> Content {
         Content {
             headline: "Settings".into(),
-            note: self.problem.clone().unwrap_or_default(),
             settings: self
-                .lines()
+                .lines(page)
                 .into_iter()
                 .map(|line| self.setting(line, now))
                 .collect(),
             tabs: Page::ALL
-                .map(|page| Choice {
-                    label: page.name().into(),
-                    lit: page == self.page,
+                .map(|shown| Choice {
+                    label: shown.name().into(),
+                    lit: shown == page,
                     off: false,
                 })
                 .into(),
@@ -250,6 +262,7 @@ impl SettingsScreen {
                 Setting::Choice {
                     label: "Who answers".into(),
                     about: missing.collect::<Vec<_>>().join(". "),
+                    other_abouts: vec![],
                     choices: Ai::ALL
                         .map(|ai| Choice {
                             label: ai.name().into(),
@@ -262,6 +275,7 @@ impl SettingsScreen {
             Line::Mode => Setting::Choice {
                 label: "When I need your permission".into(),
                 about: now.mode.about().into(),
+                other_abouts: Mode::ALL.map(Mode::about).into(),
                 choices: Mode::ALL
                     .map(|mode| Choice {
                         label: mode.name().into(),
@@ -295,6 +309,7 @@ impl SettingsScreen {
             Line::Aloud => Setting::Choice {
                 label: "When you ask with Super+S".into(),
                 about: now.settings.aloud.about().into(),
+                other_abouts: Aloud::ALL.map(Aloud::about).into(),
                 choices: Aloud::ALL
                     .map(|aloud| Choice {
                         label: aloud.name().into(),
@@ -306,6 +321,7 @@ impl SettingsScreen {
             Line::Voice => Setting::Choice {
                 label: "Voice".into(),
                 about: "Click one to hear it".into(),
+                other_abouts: vec![],
                 choices: self
                     .voices
                     .iter()
@@ -324,6 +340,7 @@ impl SettingsScreen {
             Line::Theme => Setting::Choice {
                 label: "Colors".into(),
                 about: String::new(),
+                other_abouts: vec![],
                 choices: Theme::ALL
                     .map(|theme| Choice {
                         label: theme.name().into(),

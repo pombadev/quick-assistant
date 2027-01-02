@@ -62,6 +62,13 @@ impl App {
         self.card_changed = true;
     }
 
+    /// Something else takes the place of talking.
+    pub fn stop_talking_and_hearing(&mut self) {
+        self.end_conversation();
+        self.stop_hearing();
+        self.hush();
+    }
+
     pub fn stop_hearing(&mut self) {
         if self.is_hearing() {
             self.ears.cancel();

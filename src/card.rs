@@ -93,6 +93,8 @@ pub enum Setting {
     Choice {
         label: String,
         about: String,
+        /// What it says for the other choices. The choices stay in place whichever is shown.
+        other_abouts: Vec<&'static str>,
         choices: Vec<Choice>,
     },
     Switch {
@@ -205,6 +207,8 @@ pub struct Content {
     pub picks_at_once: bool,
     pub tabs: Vec<Choice>,
     pub settings: Vec<Setting>,
+    /// The card gets as tall as the tallest of these, so that it keeps its size when one turns to them.
+    pub as_tall_as: Vec<Content>,
     pub buttons: Vec<Button>,
     pub beside_buttons: String,
     /// At the right end of the buttons.
@@ -472,9 +476,18 @@ impl Card {
     /// Places everything and returns how tall the card has to be, in screen units.
     pub fn lay_out(&mut self, scale: f32) -> u32 {
         self.scale = scale;
-        let s = scale;
-        let inner = WIDTH - PADDING * 2.0;
         let mut content = self.content.clone();
+        let others = std::mem::take(&mut content.as_tall_as).into_iter();
+        let tallest = others.fold(0.0, |tallest: f32, other| {
+            tallest.max(self.lay_out_content(other))
+        });
+        self.height = self.lay_out_content(content).max(tallest);
+        self.height.ceil() as u32
+    }
+
+    fn lay_out_content(&mut self, mut content: Content) -> f32 {
+        let s = self.scale;
+        let inner = WIDTH - PADDING * 2.0;
         self.blocks.clear();
         self.dividers.clear();
         let beside_controls = self.lay_out_controls(&content);
@@ -747,8 +760,7 @@ impl Card {
         if content.typing && !content.field_first {
             y = self.lay_out_field(&content, y);
         }
-        self.height = y - GAP + PADDING - 4.0;
-        self.height.ceil() as u32
+        y - GAP + PADDING - 4.0
     }
 
     /// The icons at the top. Gives the room that is left for words beside them.
@@ -916,6 +928,7 @@ impl Card {
             Setting::Choice {
                 label,
                 about,
+                other_abouts,
                 choices,
             } => {
                 let press = |number| Press::Set(at, number);
@@ -934,7 +947,14 @@ impl Card {
                     return self.add_setting_text(label, "", top + 13.0, right - left) + 14.0;
                 }
                 self.setters.truncate(first);
-                y = self.add_setting_text(label, about, y, right - left) + 9.0;
+                let shown = self.blocks.len();
+                let room = other_abouts.iter().fold(0.0, |room: f32, other| {
+                    let below = self.add_setting_text(label, other, y, right - left);
+                    self.blocks.truncate(shown);
+                    room.max(below)
+                });
+                y = self.add_setting_text(label, about, y, right - left);
+                y = y.max(room) + 9.0;
                 y = self.lay_out_pills(choices, (left, y), press) + PILL + 14.0;
             }
             Setting::Switch { label, about, on } => {
@@ -2652,6 +2672,47 @@ mod tests {
         card.mouse_moved(Some((area.x + 200.0, area.y + 20.0)));
         assert!(card.over_button());
         assert_eq!(card.mouse_down(), Some(Press::Pick(1)));
+    }
+
+    #[test]
+    fn the_settings_keep_their_size_and_place() {
+        use crate::ai::Ai;
+        use crate::settings::{Aloud, Settings};
+        use crate::settings_screen::{Now, Page, tests::screen};
+        let mut card = card_with(Content::default());
+        let mut heights = vec![];
+        let mut places: Vec<(Press, f32, f32)> = vec![];
+        for (at, mode) in Mode::ALL.into_iter().enumerate() {
+            let settings = Settings {
+                aloud: Aloud::ALL[at % Aloud::ALL.len()],
+                ..Settings::default()
+            };
+            let now = Now {
+                settings: &settings,
+                mode,
+                listens: false,
+                hearing: Hearing::Ready,
+            };
+            for page in Page::ALL {
+                card.content = screen(page, &Ai::ALL, true).content(&now, "");
+                heights.push(card.lay_out(1.0));
+                if page != Page::General {
+                    let place = |setter: &Setter| {
+                        let press = setter.press.clone();
+                        (press, setter.area.x, setter.area.y)
+                    };
+                    places.extend(card.setters.iter().map(place));
+                }
+            }
+            let mut naming = screen(Page::General, &Ai::ALL, true);
+            naming.set(0, 0);
+            card.content = naming.content(&now, "Luna");
+            heights.push(card.lay_out(1.0));
+        }
+        heights.dedup();
+        assert_eq!(heights.len(), 1, "{heights:?}");
+        let rounds: Vec<_> = places.chunks(places.len() / Mode::ALL.len()).collect();
+        assert!(rounds.iter().all(|round| round == &rounds[0]));
     }
 
     /// `SETTINGS_SHEET=/some/file.png cargo test --release draws_the_settings` saves a picture to check by eye.
