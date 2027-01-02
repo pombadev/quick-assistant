@@ -2207,7 +2207,7 @@ impl App {
             Phase::Listening | Phase::Hearing | Phase::HearingReply(_)
         );
         if self.settings.speaks && !user_talks {
-            self.speech = Speech::say(words);
+            self.speech = Speech::say(words, self.settings.voice);
         }
     }
 
@@ -2524,7 +2524,7 @@ impl App {
         let Some(screen) = &mut self.settings_screen else {
             return;
         };
-        let change = screen.set(line, choice);
+        let change = screen.set(line, choice, &self.settings);
         if screen.is_naming() {
             self.fill_settings_field();
         }
@@ -2556,6 +2556,15 @@ impl App {
             Change::Speaks(wanted) => {
                 self.settings.speaks = wanted;
                 self.speech = None;
+                Ok(())
+            }
+            Change::Voice(voice) => {
+                self.settings.voice = voice;
+                self.speech = None;
+                self.speak(&format!(
+                    "Hi, I'm {}. This is how I sound.",
+                    self.settings.assistant
+                ));
                 Ok(())
             }
             Change::BacksUp(wanted) => {

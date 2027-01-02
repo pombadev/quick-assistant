@@ -2,6 +2,7 @@
 use crate::ai::Ai;
 use crate::colors::Theme;
 use crate::mode::Mode;
+use crate::speech::Voice;
 use crate::{chats, name, notes};
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -17,6 +18,7 @@ pub struct Settings {
     pub backs_up: bool,
     /// Answers to what the user said aloud are spoken too.
     pub speaks: bool,
+    pub voice: Voice,
     pub theme: Theme,
 }
 
@@ -29,6 +31,7 @@ impl Default for Settings {
             ai: Ai::default(),
             backs_up: true,
             speaks: false,
+            voice: Voice::default(),
             theme: Theme::default(),
         }
     }
@@ -60,6 +63,10 @@ impl Settings {
                 .unwrap_or_default(),
             backs_up: saved["backs_up"].as_bool().unwrap_or(true),
             speaks: saved["speaks"].as_bool().unwrap_or(false),
+            voice: word("voice")
+                .as_deref()
+                .and_then(Voice::from_name)
+                .unwrap_or_default(),
             theme: word("theme")
                 .as_deref()
                 .and_then(Theme::from_name)
@@ -76,6 +83,7 @@ impl Settings {
             "ai": ai,
             "backs_up": self.backs_up,
             "speaks": self.speaks,
+            "voice": self.voice.name(),
             "theme": self.theme.name(),
         });
         format!("{all:#}\n")
@@ -107,9 +115,12 @@ mod tests {
 
     #[test]
     fn comes_back_as_it_was_saved() {
+        let choices = Mode::ALL
+            .into_iter()
+            .cycle()
+            .zip(Ai::ALL.into_iter().cycle());
         let looks = Theme::ALL.into_iter().cycle();
-        let choices = Mode::ALL.into_iter().zip(Ai::ALL.into_iter().cycle());
-        for ((mode, ai), theme) in choices.zip(looks) {
+        for (((mode, ai), theme), voice) in choices.zip(looks).zip(Voice::ALL) {
             let settings = Settings {
                 assistant: "Mr \"R\" Robot".into(),
                 owner: "Zoë".into(),
@@ -117,6 +128,7 @@ mod tests {
                 ai,
                 backs_up: mode != Mode::AskMe,
                 speaks: mode == Mode::AskMe,
+                voice,
                 theme,
             };
             assert_eq!(Settings::read(&settings.written()), Some(settings));

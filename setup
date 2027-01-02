@@ -34,6 +34,9 @@ fetch "the part that listens for a name" $from/v2.0.4/sherpa-onnx-v2.0.4-linux-x
 spoken=vits-piper-en_GB-alba-medium
 fetch "the voice that reads answers aloud" $from/tts-models/$spoken.tar.bz2 \
   fcd45962906933eec4431d3688f7d74aaac8713c87c6717f91fd3b23463aa1a1 && has_voice=yes || has_voice=no
+kittens=kitten-nano-en-v0_8-fp32
+fetch "eight more voices" $from/tts-models/$kittens.tar.bz2 \
+  16092117bfe591ddcd58d078e1454603b8e1caea46f85653b2c2efae76bd883e && has_kittens=yes || has_kittens=no
 
 cargo build --release
 install -Dm755 target/release/quick-assistant $program
@@ -48,9 +51,15 @@ if [[ $has_voice == yes ]]; then
   tar -xjf target/downloads/$spoken.tar.bz2 -C $voice --strip-components=1 \
     $spoken/{en_GB-alba-medium.onnx,tokens.txt,MODEL_CARD}
   mv $voice/en_GB-alba-medium.onnx $voice/voice.onnx
-else
-  print "Without the voice, it cannot read answers aloud. Run ./setup again to get it."
 fi
+if [[ $has_kittens == yes ]]; then
+  voice=$data/quick-assistant/kitten
+  mkdir -p $voice
+  tar -xjf target/downloads/$kittens.tar.bz2 -C $voice --strip-components=1 \
+    $kittens/{model.fp32.onnx,voices.bin,tokens.txt,LICENSE}
+  mv $voice/model.fp32.onnx $voice/voice.onnx
+fi
+[[ $has_voice$has_kittens == yesyes ]] || print "Some voices for reading aloud are missing. Run ./setup again to get them."
 install -Dm644 assets/quick-assistant.service $config/systemd/user/quick-assistant.service
 mkdir -p $data/applications
 sed "s#@HOME@#$HOME#" assets/quick-assistant.desktop > $data/applications/quick-assistant.desktop

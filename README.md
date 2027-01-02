@@ -38,7 +38,7 @@ On Arch, all but voxtype:
     cd quick-assistant
     ./setup
 
-This downloads a ready-built library for listening (25 MB) and a voice (67 MB), checks both, builds the program, puts
+This downloads a ready-built library for listening (25 MB) and voices (67 and 64 MB), checks them, builds the program, puts
 it in `~/.local/bin`, starts it in the background now and at every login, and adds it to the app menu. On
 niri it also adds the shortcuts below, with one line at the end of `config.kdl`. To update, run `git pull` and then `./setup` again.
 
@@ -60,7 +60,7 @@ The niri shortcuts need niri 26.12 or newer: 26.04 refuses the one for talking, 
 `quick-assistant help` lists everything else it can do.
 
 **Settings:** right-click the robot in the top bar and choose **Settings**, or run `quick-assistant settings`. There you
-change the names, who answers, when it asks for permission, always listening, reading aloud, and backups. Every change counts at once. The box can be dark, light, or the same as your desktop.
+change the names, who answers, when it asks for permission, always listening, reading aloud and the voice for it, and backups. Every change counts at once. The box can be dark, light, or the same as your desktop.
 
 It asks before it does anything that needs your permission. To change that, open the settings, or type or say
 `always yes`, `always no`, `afk` or `ask me`. Your choice stays after a restart. The settings and
@@ -74,9 +74,12 @@ you close it.
 **Reading answers aloud.** Turn this on in the settings, and it also speaks the answer when you asked by voice. Talk, ask
 something else or close the box to make it quiet. Of a long answer it reads only the start, and it leaves out code. The
 speech is made on this computer, in English only. The voice is loaded for each answer (about 200 MB of memory) and let go
-after it. It is Alba from [Piper](https://github.com/rhasspy/piper), made from
-[recordings](https://datashare.ed.ac.uk/handle/10283/3270) by the University of Edinburgh
-([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)).
+after it.
+
+While reading aloud is on, the settings offer nine voices, and a click on one lets you hear it. Alba is from
+[Piper](https://github.com/rhasspy/piper), made from [recordings](https://datashare.ed.ac.uk/handle/10283/3270) by the
+University of Edinburgh ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). The other eight are from
+[Kitten TTS](https://github.com/KittenML/KittenTTS) ([Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0)).
 
 You choose its name at the first start. Some names are heard much better than others, and long ones are not always
 better. The same 32 computer-made American voices called each of these names:
@@ -160,7 +163,7 @@ It is reached through the [Agent Client Protocol](https://agentclientprotocol.co
 
 - Chats: `~/.local/state/quick-assistant`
 - Copies for undo: `~/.local/state/quick-assistant/undo`, deleted when you move on
-- Names, mode, AI, backups, colors and reading aloud: `~/.config/quick-assistant/settings.json`
+- Names, mode, AI, backups, colors, reading aloud and its voice: `~/.config/quick-assistant/settings.json`
 - What it knows about you: `~/.config/quick-assistant/about-you.md`
 
 If it does not start, look at `journalctl --user -u quick-assistant`.

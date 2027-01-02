@@ -725,6 +725,10 @@ impl Card {
                 let mut x = left;
                 for (number, choice) in choices.iter().enumerate() {
                     let pill = self.add_pill(&choice.label, (x, y), Press::Set(at, number));
+                    if x > left && x + pill.area.w > right {
+                        (x, y) = (left, y + PILL + 6.0);
+                        (pill.area.x, pill.area.y) = (x, y);
+                    }
                     if let SetterLook::Pill { lit, off, .. } = &mut pill.look {
                         (*lit, *off) = (choice.lit, choice.off);
                     }
@@ -2104,6 +2108,8 @@ mod tests {
             let settings = crate::settings::Settings {
                 owner: "Sam".into(),
                 backs_up,
+                speaks: backs_up,
+                voice: crate::speech::Voice::Bruno,
                 ..Default::default()
             };
             let now = Now {
@@ -2115,7 +2121,7 @@ mod tests {
         };
         let scale = 2.0;
         let wide = (WIDTH * scale) as u32;
-        let mut sheet = Pixmap::new(wide * 2 + 120, 1800).unwrap();
+        let mut sheet = Pixmap::new(wide * 2 + 120, 2000).unwrap();
         sheet.fill(tiny_skia::Color::from_rgba8(135, 145, 166, 255));
         for (at, content) in [shown(&Ai::ALL, true), shown(&[Ai::Claude], false)]
             .into_iter()

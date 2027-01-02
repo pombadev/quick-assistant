@@ -1,24 +1,25 @@
 //! Reads answers aloud. The voice is loaded for each answer and let go after it, so being silent costs nothing.
 use crate::data_folder;
 use sherpa_onnx::{
-    GenerationConfig, OfflineTts, OfflineTtsConfig, OfflineTtsModelConfig,
-    OfflineTtsVitsModelConfig,
+    GenerationConfig, OfflineTts, OfflineTtsConfig, OfflineTtsKittenModelConfig,
+    OfflineTtsModelConfig, OfflineTtsVitsModelConfig,
 };
 use std::collections::HashSet;
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-const VOICE: &str = "voice.onnx";
+const SOUND_MAKER: &str = "voice.onnx";
 /// The signs for sounds that the voice has learned, one on each line.
 const SIGNS: &str = "tokens.txt";
-/// How the voice was taught to say its words.
-const ACCENT: &str = "en-gb-x-rp";
+/// How each of the Kitten voices sounds. Alba has no such file, she is alone in hers.
+const KITTENS: &str = "voices.bin";
 const MOST_LETTERS: usize = 600;
+/// With about 500 at once, the Kitten voices end the whole program.
+const MOST_SIGNS: usize = 250;
 const THE_REST: &str = "The rest is in the box.";
-const RATE: usize = 22_050;
 /// How long each position of his mouth lasts.
 const BEAT: Duration = Duration::from_millis(40);
 /// From giving sound to the player until it can be heard.
@@ -28,14 +29,103 @@ const PAUSE: f32 = 0.06;
 const LOUDEST: f32 = 0.9;
 const MOST_LOUDER: f32 = 4.0;
 
-fn folder() -> PathBuf {
-    data_folder().join("voice")
+/// Alba is from Piper, all others are from Kitten and share their files.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Voice {
+    #[default]
+    Alba,
+    Jasper,
+    Bruno,
+    Hugo,
+    Leo,
+    Bella,
+    Luna,
+    Rosie,
+    Kiki,
 }
 
-pub fn can_speak() -> bool {
-    [VOICE, SIGNS]
-        .iter()
-        .all(|file| folder().join(file).exists())
+impl Voice {
+    pub const ALL: [Self; 9] = [
+        Self::Alba,
+        Self::Jasper,
+        Self::Bruno,
+        Self::Hugo,
+        Self::Leo,
+        Self::Bella,
+        Self::Luna,
+        Self::Rosie,
+        Self::Kiki,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Alba => "Alba",
+            Self::Jasper => "Jasper",
+            Self::Bruno => "Bruno",
+            Self::Hugo => "Hugo",
+            Self::Leo => "Leo",
+            Self::Bella => "Bella",
+            Self::Luna => "Luna",
+            Self::Rosie => "Rosie",
+            Self::Kiki => "Kiki",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|voice| voice.name() == name)
+    }
+
+    pub fn is_installed(self) -> bool {
+        let files: &[&str] = match self.place_among_kittens() {
+            Some(_) => &[SOUND_MAKER, SIGNS, KITTENS],
+            None => &[SOUND_MAKER, SIGNS],
+        };
+        files.iter().all(|file| self.folder().join(file).exists())
+    }
+
+    /// This one or, if its files are missing, another one that can speak.
+    fn or_another(self) -> Option<Self> {
+        let all = std::iter::once(self).chain(Self::ALL);
+        all.into_iter().find(|voice| voice.is_installed())
+    }
+
+    fn folder(self) -> PathBuf {
+        data_folder().join(match self {
+            Self::Alba => "voice",
+            _ => "kitten",
+        })
+    }
+
+    /// Their order in the file with all of them.
+    fn place_among_kittens(self) -> Option<i32> {
+        match self {
+            Self::Alba => None,
+            Self::Jasper => Some(0),
+            Self::Bella => Some(1),
+            Self::Bruno => Some(2),
+            Self::Luna => Some(3),
+            Self::Hugo => Some(4),
+            Self::Rosie => Some(5),
+            Self::Leo => Some(6),
+            Self::Kiki => Some(7),
+        }
+    }
+
+    /// How it was taught to say its words.
+    fn accent(self) -> &'static str {
+        match self {
+            Self::Alba => "en-gb-x-rp",
+            _ => "en-us",
+        }
+    }
+
+    /// How many samples make a second.
+    fn rate(self) -> usize {
+        match self {
+            Self::Alba => 22_050,
+            _ => 24_000,
+        }
+    }
 }
 
 /// Something being said. Dropping it makes him quiet at once.
@@ -54,13 +144,13 @@ struct Lips {
 
 impl Lips {
     /// For a sentence that is given to the player now.
-    fn add(&mut self, sound: &[i16], now: Instant) {
+    fn add(&mut self, sound: &[i16], rate: usize, now: Instant) {
         let began = *self.began.get_or_insert(now);
         let passed = ((now - began).as_secs_f32() / BEAT.as_secs_f32()) as usize;
         if passed > self.open.len() {
             self.open.resize(passed, 0.0);
         }
-        self.open.extend(openings(sound));
+        self.open.extend(openings(sound, rate));
     }
 
     /// None while there is nothing to be heard.
@@ -71,12 +161,12 @@ impl Lips {
     }
 }
 
-fn openings(sound: &[i16]) -> Vec<f32> {
+fn openings(sound: &[i16], rate: usize) -> Vec<f32> {
     let loudness = |part: &[i16]| {
         let squares: f32 = part.iter().map(|sample| f32::from(*sample).powi(2)).sum();
         (squares / part.len() as f32).sqrt()
     };
-    let beat = (RATE as f32 * BEAT.as_secs_f32()) as usize;
+    let beat = (rate as f32 * BEAT.as_secs_f32()) as usize;
     let loud: Vec<f32> = sound.chunks(beat).map(loudness).collect();
     let loudest = loud.iter().copied().fold(1.0, f32::max);
     let open = |loud: f32| match loud / loudest {
@@ -88,14 +178,15 @@ fn openings(sound: &[i16]) -> Vec<f32> {
 
 impl Speech {
     /// None if there is nothing to say, or nothing to say it with.
-    pub fn say(answer: &str) -> Option<Self> {
+    pub fn say(answer: &str, voice: Voice) -> Option<Self> {
         let sentences = sentences(&speakable(answer));
         if sentences.is_empty() {
             return None;
         }
-        let mut voice = Voice::load_later(folder());
+        let voice = voice.or_another()?;
+        let mut speaker = Speaker::new(voice);
         let mut player = Command::new("pw-play")
-            .args(["--rate", &RATE.to_string()])
+            .args(["--rate", &voice.rate().to_string()])
             .args(["--channels", "1", "--format", "s16"])
             .args(["--raw", "-"])
             .stdin(Stdio::piped())
@@ -111,7 +202,7 @@ impl Speech {
         let moved_by = lips.clone();
         std::thread::spawn(move || {
             for sentence in &sentences {
-                let spoken = match voice.say(sentence) {
+                let spoken = match speaker.say(sentence) {
                     Ok(spoken) => spoken,
                     Err(problem) => {
                         eprintln!("Could not read an answer aloud: {problem}");
@@ -119,7 +210,7 @@ impl Speech {
                     }
                 };
                 let mut lips = moved_by.lock().unwrap_or_else(PoisonError::into_inner);
-                lips.add(&spoken, Instant::now());
+                lips.add(&spoken, voice.rate(), Instant::now());
                 drop(lips);
                 let spoken: Vec<u8> = spoken.into_iter().flat_map(i16::to_le_bytes).collect();
                 if sound.write_all(&spoken).is_err() {
@@ -127,7 +218,7 @@ impl Speech {
                     break;
                 }
             }
-            drop((voice, sound));
+            drop((speaker, sound));
             give_memory_back();
             // It says nothing, but this lasts until it has played everything.
             let _ = end.read_to_end(&mut vec![]);
@@ -159,34 +250,47 @@ fn give_memory_back() {
     malloc_trim(0);
 }
 
-struct Voice {
-    folder: PathBuf,
+struct Speaker {
+    voice: Voice,
     loaded: Option<(OfflineTts, HashSet<char>)>,
 }
 
-impl Voice {
-    fn load_later(folder: PathBuf) -> Self {
+impl Speaker {
+    /// Loads the voice only when it has to say something.
+    fn new(voice: Voice) -> Self {
         Self {
-            folder,
+            voice,
             loaded: None,
         }
     }
 
-    fn load(folder: &Path) -> Result<(OfflineTts, HashSet<char>), String> {
+    fn load(voice: Voice) -> Result<(OfflineTts, HashSet<char>), String> {
+        let folder = voice.folder();
         let path = |file: &str| folder.join(file).to_string_lossy().into_owned();
         let signs = std::fs::read_to_string(path(SIGNS)).map_err(|e| e.to_string())?;
+        let mut model = OfflineTtsModelConfig {
+            num_threads: 2,
+            ..OfflineTtsModelConfig::default()
+        };
+        let (maker, known_signs) = (Some(path(SOUND_MAKER)), Some(path(SIGNS)));
+        if voice.place_among_kittens().is_some() {
+            model.kitten = OfflineTtsKittenModelConfig {
+                model: maker,
+                tokens: known_signs,
+                voices: Some(path(KITTENS)),
+                ..OfflineTtsKittenModelConfig::default()
+            };
+        } else {
+            model.vits = OfflineTtsVitsModelConfig {
+                model: maker,
+                tokens: known_signs,
+                noise_scale: 0.5,
+                noise_scale_w: 0.333,
+                ..OfflineTtsVitsModelConfig::default()
+            };
+        }
         let config = OfflineTtsConfig {
-            model: OfflineTtsModelConfig {
-                vits: OfflineTtsVitsModelConfig {
-                    model: Some(path(VOICE)),
-                    tokens: Some(path(SIGNS)),
-                    noise_scale: 0.5,
-                    noise_scale_w: 0.333,
-                    ..OfflineTtsVitsModelConfig::default()
-                },
-                num_threads: 2,
-                ..OfflineTtsModelConfig::default()
-            },
+            model,
             max_num_sentences: 1,
             silence_scale: 1.0,
             ..OfflineTtsConfig::default()
@@ -204,28 +308,54 @@ impl Voice {
     /// The sound of one sentence, as the player wants it.
     fn say(&mut self, sentence: &[Clause]) -> Result<Vec<i16>, String> {
         if self.loaded.is_none() {
-            self.loaded = Some(Self::load(&self.folder)?);
+            self.loaded = Some(Self::load(self.voice)?);
         }
         let (voice, signs) = self.loaded.as_ref().ok_or("there is no voice")?;
         let mut sounds = String::new();
         for clause in sentence {
-            sounds.push_str(&sounds_of(&clause.words)?);
+            sounds.push_str(&sounds_of(&clause.words, self.voice.accent())?);
             sounds.push(clause.mark);
             sounds.push(' ');
         }
-        let sounds = sounds
+        let sounds: Vec<char> = sounds
             .trim_end()
             .chars()
-            .filter(|sign| signs.contains(sign));
-        let config = GenerationConfig {
-            phoneme_codepoints: Some(vec![sounds.map(|sign| sign as i32).collect()]),
-            ..GenerationConfig::default()
-        };
-        let spoken = voice
-            .generate_with_config("", &config, None::<fn(&[f32], f32) -> bool>)
-            .ok_or("the voice made no sound")?;
-        Ok(for_player(spoken.samples()))
+            .filter(|sign| signs.contains(sign))
+            .collect();
+        let mut samples = vec![];
+        for part in short_parts(&sounds) {
+            let config = GenerationConfig {
+                sid: self.voice.place_among_kittens().unwrap_or(0),
+                phoneme_codepoints: Some(vec![part.iter().map(|sign| *sign as i32).collect()]),
+                ..GenerationConfig::default()
+            };
+            let spoken = voice
+                .generate_with_config("", &config, None::<fn(&[f32], f32) -> bool>)
+                .ok_or("the voice made no sound")?;
+            samples.extend_from_slice(spoken.samples());
+        }
+        Ok(for_player(&samples))
     }
+}
+
+/// Cuts after a pause if there is one, or else between two words.
+fn short_parts(mut sounds: &[char]) -> Vec<&[char]> {
+    let mut parts = vec![];
+    while sounds.len() > MOST_SIGNS {
+        let start = &sounds[..MOST_SIGNS];
+        let pause = start
+            .windows(2)
+            .rposition(|two| ",;:".contains(two[0]) && two[1] == ' ');
+        let gap = pause
+            .map(|mark| mark + 1)
+            .or_else(|| start.iter().rposition(|sign| *sign == ' '))
+            .filter(|gap| *gap > 0);
+        let (part, rest) = sounds.split_at(gap.unwrap_or(MOST_SIGNS));
+        parts.push(part);
+        sounds = rest;
+    }
+    parts.push(sounds);
+    parts
 }
 
 /// Some sentences come out softer than others.
@@ -241,9 +371,9 @@ fn for_player(samples: &[f32]) -> Vec<i16> {
 }
 
 /// espeak-ng only writes down how the words sound. It says nothing itself.
-fn sounds_of(words: &str) -> Result<String, String> {
+fn sounds_of(words: &str, accent: &str) -> Result<String, String> {
     let told = Command::new("espeak-ng")
-        .args(["-q", "--ipa", "-v", ACCENT, "--", words])
+        .args(["-q", "--ipa", "-v", accent, "--", words])
         .stdin(Stdio::null())
         .output()
         .map_err(|error| format!("espeak-ng does not start: {error}"))?;
@@ -381,17 +511,18 @@ mod tests {
 
     #[test]
     fn his_mouth_follows_the_sound() {
-        let beat = (RATE as f32 * BEAT.as_secs_f32()) as usize;
+        let rate = Voice::default().rate();
+        let beat = (rate as f32 * BEAT.as_secs_f32()) as usize;
         let sound = [vec![0; beat * 5], vec![9000; beat * 5]].concat();
         let (mut lips, start) = (Lips::default(), Instant::now());
         assert_eq!(lips.at(start), None);
-        lips.add(&sound, start);
+        lips.add(&sound, rate, start);
         let heard = start + UNTIL_HEARD;
         assert_eq!(lips.at(start), None, "the player needs a moment");
         assert_eq!(lips.at(heard + BEAT * 2), Some(0.0));
         assert_eq!(lips.at(heard + BEAT * 7), Some(1.0));
         assert_eq!(lips.at(heard + BEAT * 11), None, "he is done");
-        lips.add(&sound, start + BEAT * 20);
+        lips.add(&sound, rate, start + BEAT * 20);
         assert_eq!(lips.at(heard + BEAT * 15), Some(0.0), "a late sentence");
         assert_eq!(lips.at(heard + BEAT * 27), Some(1.0));
     }
@@ -454,6 +585,27 @@ mod tests {
     }
 
     #[test]
+    fn a_long_sentence_is_said_in_parts() {
+        let cut = |sounds: &str| -> Vec<String> {
+            let sounds: Vec<char> = sounds.chars().collect();
+            let parts = short_parts(&sounds);
+            assert!(parts.iter().all(|part| part.len() <= MOST_SIGNS));
+            assert_eq!(parts.concat(), sounds, "nothing is left out");
+            parts.iter().map(|part| part.iter().collect()).collect()
+        };
+        assert_eq!(cut("həloʊ."), ["həloʊ."]);
+        assert!(
+            cut(&"wɜːd ".repeat(200))
+                .iter()
+                .all(|part| part.trim().ends_with('d'))
+        );
+        let with_pause = format!("{}, {}", "a ".repeat(50).trim(), "b ".repeat(120));
+        assert!(cut(&with_pause)[0].ends_with("a,"));
+        assert_eq!(cut(&"a".repeat(600)).len(), 3);
+        cut(&format!(" {}", "a".repeat(600)));
+    }
+
+    #[test]
     fn soft_sentences_become_louder_but_silence_stays_silent() {
         let loudest = |sound: Vec<i16>| sound.into_iter().max().unwrap();
         assert!(loudest(for_player(&[0.0, 0.3, -0.2])) > 29000);
@@ -462,20 +614,21 @@ mod tests {
     }
 
     /// Writes what he says to a sound file:
-    /// `VOICE=/folder/with/the/voice SAY="Hello." SPOKEN=/some/file.s16 cargo test --release try_voice -- --ignored --nocapture`
+    /// `VOICE=Bruno SAY="Hello." SPOKEN=/some/file.s16 cargo test --release try_voice -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn try_voice() {
-        let [folder, words, file] =
+        let [voice, words, file] =
             ["VOICE", "SAY", "SPOKEN"].map(|name| std::env::var(name).unwrap());
-        let mut voice = Voice::load_later(folder.into());
+        let voice = Voice::from_name(&voice).unwrap();
+        let mut speaker = Speaker::new(voice);
         let mut spoken = vec![];
         for sentence in sentences(&speakable(&words)) {
             let began = std::time::Instant::now();
-            let sound = voice.say(&sentence).unwrap();
+            let sound = speaker.say(&sentence).unwrap();
             println!(
                 "{:.1} s of speech in {:.2} s",
-                sound.len() as f32 / RATE as f32,
+                sound.len() as f32 / voice.rate() as f32,
                 began.elapsed().as_secs_f32()
             );
             spoken.extend(sound.into_iter().flat_map(i16::to_le_bytes));

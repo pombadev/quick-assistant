@@ -5,6 +5,7 @@ use crate::colors::Theme;
 use crate::mode::Mode;
 use crate::name;
 use crate::settings::Settings;
+use crate::speech::Voice;
 
 /// One line of the screen, from the top down.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -15,6 +16,7 @@ enum Line {
     Mode,
     Listens,
     Speaks,
+    Voice,
     BacksUp,
     Theme,
 }
@@ -27,6 +29,7 @@ pub enum Change {
     Mode(Mode),
     Listens(bool),
     Speaks(bool),
+    Voice(Voice),
     BacksUp(bool),
     Theme(Theme),
 }
@@ -54,7 +57,7 @@ pub struct SettingsScreen {
     pub box_was_open: bool,
     installed: Vec<Ai>,
     can_listen: bool,
-    can_speak: bool,
+    voices: Vec<Voice>,
 }
 
 impl SettingsScreen {
@@ -66,11 +69,14 @@ impl SettingsScreen {
             box_was_open,
             installed: Ai::ALL.into_iter().filter(|ai| ai.is_installed()).collect(),
             can_listen: crate::ears::can_listen_for_name(),
-            can_speak: crate::speech::can_speak(),
+            voices: Voice::ALL
+                .into_iter()
+                .filter(|voice| voice.is_installed())
+                .collect(),
         }
     }
 
-    fn lines(&self) -> Vec<Line> {
+    fn lines(&self, settings: &Settings) -> Vec<Line> {
         let all = [
             Line::Assistant,
             Line::Owner,
@@ -78,12 +84,14 @@ impl SettingsScreen {
             Line::Mode,
             Line::Listens,
             Line::Speaks,
+            Line::Voice,
             Line::BacksUp,
             Line::Theme,
         ];
         let is_shown = |line: &Line| match line {
             Line::Listens => self.can_listen,
-            Line::Speaks => self.can_speak,
+            Line::Speaks => !self.voices.is_empty(),
+            Line::Voice => settings.speaks && self.voices.len() > 1,
             _ => true,
         };
         all.into_iter().filter(is_shown).collect()
@@ -102,9 +110,9 @@ impl SettingsScreen {
     }
 
     /// A click on a line. The names need something typed first, everything else changes at once.
-    pub fn set(&mut self, line: usize, choice: usize) -> Option<Change> {
+    pub fn set(&mut self, line: usize, choice: usize, settings: &Settings) -> Option<Change> {
         self.problem = None;
-        match self.lines().get(line)? {
+        match self.lines(settings).get(line)? {
             Line::Assistant => self.naming = Some(Name::Assistant),
             Line::Owner => self.naming = Some(Name::Owner),
             Line::Ai => {
@@ -114,6 +122,7 @@ impl SettingsScreen {
             Line::Mode => return Mode::ALL.get(choice).copied().map(Change::Mode),
             Line::Listens => return Some(Change::Listens(choice == 1)),
             Line::Speaks => return Some(Change::Speaks(choice == 1)),
+            Line::Voice => return self.voices.get(choice).copied().map(Change::Voice),
             Line::BacksUp => return Some(Change::BacksUp(choice == 1)),
             Line::Theme => return Theme::ALL.get(choice).copied().map(Change::Theme),
         }
@@ -168,7 +177,7 @@ impl SettingsScreen {
             headline: "Settings".into(),
             note: self.problem.clone().unwrap_or_default(),
             settings: self
-                .lines()
+                .lines(now.settings)
                 .into_iter()
                 .map(|line| self.setting(line, now))
                 .collect(),
@@ -227,6 +236,19 @@ impl SettingsScreen {
                 about: "When you asked by voice. Reminders too".into(),
                 on: now.settings.speaks,
             },
+            Line::Voice => Setting::Choice {
+                label: "Voice".into(),
+                about: "Click one to hear it".into(),
+                choices: self
+                    .voices
+                    .iter()
+                    .map(|voice| Choice {
+                        label: voice.name().into(),
+                        lit: *voice == now.settings.voice,
+                        off: false,
+                    })
+                    .collect(),
+            },
             Line::BacksUp => Setting::Switch {
                 label: "Back up files before changing them".into(),
                 about: "Copies stay on this computer".into(),
@@ -262,13 +284,20 @@ pub mod tests {
             box_was_open: false,
             installed: installed.to_vec(),
             can_listen,
-            can_speak: can_listen,
+            voices: if can_listen {
+                Voice::ALL.into()
+            } else {
+                vec![]
+            },
         }
     }
 
     #[test]
     fn every_line_changes_what_it_shows() {
-        let settings = Settings::default();
+        let settings = Settings {
+            speaks: true,
+            ..Settings::default()
+        };
         let now = Now {
             settings: &settings,
             mode: Mode::AskMe,
@@ -279,39 +308,54 @@ pub mod tests {
             for (line, shown) in screen.content(&now, "").settings.iter().enumerate() {
                 match shown {
                     Setting::Words { .. } => {
-                        assert_eq!(screen.set(line, 0), None);
+                        assert_eq!(screen.set(line, 0, &settings), None);
                         assert!(screen.field(&settings).is_some());
                         assert_eq!(screen.end_naming(None, &settings), None);
                     }
                     Setting::Choice { label, .. } if label.starts_with("Who") => {
-                        assert_eq!(screen.set(line, 1), Some(Change::Ai(Ai::Antigravity)));
+                        assert_eq!(
+                            screen.set(line, 1, &settings),
+                            Some(Change::Ai(Ai::Antigravity))
+                        );
                     }
                     Setting::Choice { label, .. } if label == "Colors" => {
-                        assert_eq!(screen.set(line, 1), Some(Change::Theme(Theme::Light)));
+                        assert_eq!(
+                            screen.set(line, 1, &settings),
+                            Some(Change::Theme(Theme::Light))
+                        );
+                    }
+                    Setting::Choice { label, .. } if label == "Voice" => {
+                        assert_eq!(
+                            screen.set(line, 2, &settings),
+                            Some(Change::Voice(Voice::Bruno))
+                        );
                     }
                     Setting::Choice { .. } => {
-                        assert_eq!(screen.set(line, 1), Some(Change::Mode(Mode::AlwaysYes)));
+                        assert_eq!(
+                            screen.set(line, 1, &settings),
+                            Some(Change::Mode(Mode::AlwaysYes))
+                        );
                     }
                     Setting::Switch { label, .. } if label.starts_with("Always") => {
-                        assert_eq!(screen.set(line, 1), Some(Change::Listens(true)));
+                        assert_eq!(screen.set(line, 1, &settings), Some(Change::Listens(true)));
                     }
                     Setting::Switch { label, .. } if label.starts_with("Read") => {
-                        assert_eq!(screen.set(line, 1), Some(Change::Speaks(true)));
+                        assert_eq!(screen.set(line, 1, &settings), Some(Change::Speaks(true)));
                     }
                     Setting::Switch { .. } => {
-                        assert_eq!(screen.set(line, 0), Some(Change::BacksUp(false)));
+                        assert_eq!(screen.set(line, 0, &settings), Some(Change::BacksUp(false)));
                     }
                 }
             }
-            assert_eq!(screen.set(9, 0), None);
+            assert_eq!(screen.set(10, 0, &settings), None);
         }
     }
 
     #[test]
     fn a_missing_ai_cannot_be_picked() {
-        let mut screen = screen(&[Ai::Claude], true);
-        assert_eq!(screen.set(2, 1), None);
-        assert_eq!(screen.set(2, 0), Some(Change::Ai(Ai::Claude)));
+        let (mut screen, settings) = (screen(&[Ai::Claude], true), Settings::default());
+        assert_eq!(screen.set(2, 1, &settings), None);
+        assert_eq!(screen.set(2, 0, &settings), Some(Change::Ai(Ai::Claude)));
     }
 
     #[test]
@@ -322,15 +366,15 @@ pub mod tests {
             assistant: assistant.into(),
             owner: owner.into(),
         };
-        screen.set(0, 0);
+        screen.set(0, 0, &settings);
         assert_eq!(
             screen.end_naming(Some(" Luna "), &settings),
             Some(named("Luna", ""))
         );
         assert!(!screen.is_naming());
-        screen.set(0, 0);
+        screen.set(0, 0, &settings);
         assert_eq!(screen.end_naming(Some(""), &settings), None);
-        screen.set(1, 0);
+        screen.set(1, 0, &settings);
         assert_eq!(
             screen.end_naming(Some("Sam"), &settings),
             Some(named("Assistant", "Sam"))
