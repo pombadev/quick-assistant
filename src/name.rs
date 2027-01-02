@@ -10,8 +10,16 @@ const GREETING_SOUNDS: [&str; 2] = ["HH EY1", "OW2 K EY1"];
 const FEW_SOUNDS: usize = 4;
 /// How much the words have to look like the name. "Robert" passes for "Robot", "Roman" does not.
 const ALIKE: f32 = 0.65;
+/// From here on it is the name, however it was written down.
+const SURELY_ALIKE: f32 = 0.9;
+/// For words that only look like the name when they are put together, such as "but Andy" for "Bendy".
+const ALIKE_TOGETHER: f32 = 0.7;
 /// A name can be several words, or be heard as several.
 const MOST_WORDS: usize = 4;
+/// Letters that are mistaken for each other at the start of a name.
+const STARTS_ALIKE: [&str; 11] = [
+    "aeiouhy", "bpv", "ckqg", "csz", "cgjs", "dt", "fpv", "vw", "kn", "rw", "lr",
+];
 
 /// What espeak-ng writes, and the sounds the listening model knows. Longer ones come first.
 const SOUNDS: [(&str, &str); 52] = [
@@ -181,7 +189,11 @@ fn known_sounds(written: &str) -> Vec<String> {
 
 /// What was said after calling the assistant by its name. None if nobody called it.
 pub fn after_call<'a>(words: &'a str, name: &str) -> Option<&'a str> {
-    let name = letters(name);
+    let name: Vec<String> = name
+        .split(|c: char| !c.is_alphanumeric())
+        .map(letters)
+        .filter(|word| !word.is_empty())
+        .collect();
     let mut spoken: Vec<(usize, String)> = vec![];
     let mut at = 0;
     for part in words.split_inclusive(|c: char| !c.is_alphanumeric()) {
@@ -197,16 +209,52 @@ pub fn after_call<'a>(words: &'a str, name: &str) -> Option<&'a str> {
         .enumerate()
         .filter(|(_, (_, word))| GREETINGS.contains(&word.as_str()))
     {
-        let mut heard = String::new();
+        let mut heard = vec![];
         for (end, word) in spoken[at + 1..].iter().take(MOST_WORDS) {
-            heard.push_str(word);
-            let score = likeness(&heard, &name);
-            if score >= ALIKE && best.is_none_or(|(highest, _)| score > highest) {
+            heard.push(word.clone());
+            if let Some(score) = heard_as(&heard, &name)
+                && best.is_none_or(|(highest, _)| score > highest)
+            {
                 best = Some((score, *end));
             }
         }
     }
     best.map(|(_, end)| words[end..].trim_start_matches(|c: char| !c.is_alphanumeric()))
+}
+
+/// How much the heard words are like the name. None if they are something else.
+fn heard_as(heard: &[String], name: &[String]) -> Option<f32> {
+    let (words, whole_name) = (heard.concat(), name.concat());
+    let score = likeness(&words, &whole_name);
+    let needed = if heard.len() > name.len() {
+        ALIKE_TOGETHER
+    } else {
+        ALIKE
+    };
+    let could_be =
+        score >= needed && starts_alike(&words, &whole_name) && beats(heard) >= beats(name);
+    (score >= SURELY_ALIKE || could_be).then_some(score)
+}
+
+fn starts_alike(one: &str, other: &str) -> bool {
+    let (Some(one), Some(other)) = (one.chars().next(), other.chars().next()) else {
+        return false;
+    };
+    let can_tell = one.is_ascii_alphabetic() && other.is_ascii_alphabetic();
+    let sound_alike = |letters: &&str| letters.contains(one) && letters.contains(other);
+    !can_tell || one == other || STARTS_ALIKE.iter().any(sound_alike)
+}
+
+/// About how many syllables the words have: "Bendy" has two, "Ben" has one and "Ben D" has two.
+fn beats(words: &[String]) -> usize {
+    let is_vowel = |letter: char| "aeiouy".contains(letter);
+    let in_word = |word: &String| {
+        // The last letter of "Claude" is silent.
+        let spoken = word.strip_suffix('e').unwrap_or(word);
+        let groups = spoken.split(|letter| !is_vowel(letter));
+        groups.filter(|group| !group.is_empty()).count().max(1)
+    };
+    words.iter().map(in_word).sum()
 }
 
 fn letters(words: &str) -> String {
@@ -301,6 +349,10 @@ mod tests {
             ("Hey, Robert. What is going on?", "Robot"),
             ("Hey, Pixelm.", "Pixel"),
             ("stand alone. Hey Pumba! I can't.", "Pomba"),
+            ("Okay, Bandy.", "Bendy"),
+            ("Hey, Benny, what time is it?", "Bendy"),
+            ("Okay, Ben D. Open my downloads.", "Bendy"),
+            ("Hey, Cloud, stop.", "Claude"),
         ] {
             assert!(after_call(words, name).is_some(), "{words}");
         }
@@ -311,6 +363,14 @@ mod tests {
             ("Okay, the maximum.", "Max"),
             ("Hey, pick some.", "Pixel"),
             ("I spoke to the shop assistant.", "Assistant"),
+            ("Hey Ben, are you coming?", "Bendy"),
+            ("Hey Andy, how was work?", "Bendy"),
+            ("Hi Wendy, nice to see you.", "Bendy"),
+            ("Okay, but Andy said no.", "Bendy"),
+            ("Okay, end the call.", "Bendy"),
+            ("He bends the rules.", "Bendy"),
+            ("He bent the front wheel.", "Bendy"),
+            ("He's been there before.", "Bendy"),
         ] {
             assert_eq!(after_call(words, name), None, "{words}");
         }

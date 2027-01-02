@@ -9,6 +9,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 const VOICE: &str = "voice.onnx";
 /// The signs for sounds that the voice has learned, one on each line.
@@ -17,6 +18,13 @@ const SIGNS: &str = "tokens.txt";
 const ACCENT: &str = "en-gb-x-rp";
 const MOST_LETTERS: usize = 600;
 const THE_REST: &str = "The rest is in the box.";
+const RATE: usize = 22_050;
+/// How long each position of his mouth lasts.
+const BEAT: Duration = Duration::from_millis(40);
+/// From giving sound to the player until it can be heard.
+const UNTIL_HEARD: Duration = Duration::from_millis(80);
+/// Softer than this is a pause, compared to the loudest part of the sentence.
+const PAUSE: f32 = 0.06;
 const LOUDEST: f32 = 0.9;
 const MOST_LOUDER: f32 = 4.0;
 
@@ -33,6 +41,49 @@ pub fn can_speak() -> bool {
 /// Something being said. Dropping it makes him quiet at once.
 pub struct Speech {
     player: Arc<Mutex<Child>>,
+    lips: Arc<Mutex<Lips>>,
+}
+
+/// How far his mouth is open at each moment, worked out from the sound.
+#[derive(Default)]
+struct Lips {
+    began: Option<Instant>,
+    /// From 0 to 1, one for each `BEAT`.
+    open: Vec<f32>,
+}
+
+impl Lips {
+    /// For a sentence that is given to the player now.
+    fn add(&mut self, sound: &[i16], now: Instant) {
+        let began = *self.began.get_or_insert(now);
+        let passed = ((now - began).as_secs_f32() / BEAT.as_secs_f32()) as usize;
+        if passed > self.open.len() {
+            self.open.resize(passed, 0.0);
+        }
+        self.open.extend(openings(sound));
+    }
+
+    /// None while there is nothing to be heard.
+    fn at(&self, now: Instant) -> Option<f32> {
+        let heard_for = (now - self.began?).checked_sub(UNTIL_HEARD)?;
+        let beat = (heard_for.as_secs_f32() / BEAT.as_secs_f32()) as usize;
+        self.open.get(beat).copied()
+    }
+}
+
+fn openings(sound: &[i16]) -> Vec<f32> {
+    let loudness = |part: &[i16]| {
+        let squares: f32 = part.iter().map(|sample| f32::from(*sample).powi(2)).sum();
+        (squares / part.len() as f32).sqrt()
+    };
+    let beat = (RATE as f32 * BEAT.as_secs_f32()) as usize;
+    let loud: Vec<f32> = sound.chunks(beat).map(loudness).collect();
+    let loudest = loud.iter().copied().fold(1.0, f32::max);
+    let open = |loud: f32| match loud / loudest {
+        part if part < PAUSE => 0.0,
+        part => part.sqrt(),
+    };
+    loud.into_iter().map(open).collect()
 }
 
 impl Speech {
@@ -44,7 +95,8 @@ impl Speech {
         }
         let mut voice = Voice::load_later(folder());
         let mut player = Command::new("pw-play")
-            .args(["--rate", "22050", "--channels", "1", "--format", "s16"])
+            .args(["--rate", &RATE.to_string()])
+            .args(["--channels", "1", "--format", "s16"])
             .args(["--raw", "-"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -55,6 +107,8 @@ impl Speech {
         let (mut sound, mut end) = (player.stdin.take()?, player.stdout.take()?);
         let player = Arc::new(Mutex::new(player));
         let played_by = player.clone();
+        let lips = Arc::new(Mutex::new(Lips::default()));
+        let moved_by = lips.clone();
         std::thread::spawn(move || {
             for sentence in &sentences {
                 let spoken = match voice.say(sentence) {
@@ -64,6 +118,10 @@ impl Speech {
                         break;
                     }
                 };
+                let mut lips = moved_by.lock().unwrap_or_else(PoisonError::into_inner);
+                lips.add(&spoken, Instant::now());
+                drop(lips);
+                let spoken: Vec<u8> = spoken.into_iter().flat_map(i16::to_le_bytes).collect();
                 if sound.write_all(&spoken).is_err() {
                     // The player is gone, because he has to be quiet.
                     break;
@@ -76,7 +134,13 @@ impl Speech {
             let mut player = played_by.lock().unwrap_or_else(PoisonError::into_inner);
             let _ = player.wait();
         });
-        Some(Self { player })
+        Some(Self { player, lips })
+    }
+
+    /// How far his mouth is open right now, from 0 to 1. None when he is done.
+    pub fn mouth(&self) -> Option<f32> {
+        let lips = self.lips.lock().unwrap_or_else(PoisonError::into_inner);
+        lips.at(Instant::now())
     }
 }
 
@@ -138,7 +202,7 @@ impl Voice {
     }
 
     /// The sound of one sentence, as the player wants it.
-    fn say(&mut self, sentence: &[Clause]) -> Result<Vec<u8>, String> {
+    fn say(&mut self, sentence: &[Clause]) -> Result<Vec<i16>, String> {
         if self.loaded.is_none() {
             self.loaded = Some(Self::load(&self.folder)?);
         }
@@ -165,15 +229,15 @@ impl Voice {
 }
 
 /// Some sentences come out softer than others.
-fn for_player(samples: &[f32]) -> Vec<u8> {
+fn for_player(samples: &[f32]) -> Vec<i16> {
     let peak = samples
         .iter()
         .fold(0.0_f32, |peak, sample| peak.max(sample.abs()));
     let louder = (LOUDEST / peak.max(1e-3)).min(MOST_LOUDER);
-    let loud = samples
+    samples
         .iter()
-        .map(|sample| (sample * louder * 32767.0) as i16);
-    loud.flat_map(i16::to_le_bytes).collect()
+        .map(|sample| (sample * louder * 32767.0) as i16)
+        .collect()
 }
 
 /// espeak-ng only writes down how the words sound. It says nothing itself.
@@ -316,6 +380,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn his_mouth_follows_the_sound() {
+        let beat = (RATE as f32 * BEAT.as_secs_f32()) as usize;
+        let sound = [vec![0; beat * 5], vec![9000; beat * 5]].concat();
+        let (mut lips, start) = (Lips::default(), Instant::now());
+        assert_eq!(lips.at(start), None);
+        lips.add(&sound, start);
+        let heard = start + UNTIL_HEARD;
+        assert_eq!(lips.at(start), None, "the player needs a moment");
+        assert_eq!(lips.at(heard + BEAT * 2), Some(0.0));
+        assert_eq!(lips.at(heard + BEAT * 7), Some(1.0));
+        assert_eq!(lips.at(heard + BEAT * 11), None, "he is done");
+        lips.add(&sound, start + BEAT * 20);
+        assert_eq!(lips.at(heard + BEAT * 15), Some(0.0), "a late sentence");
+        assert_eq!(lips.at(heard + BEAT * 27), Some(1.0));
+    }
+
+    #[test]
     fn says_what_a_person_would_read_out() {
         for (answer, spoken) in [
             (
@@ -374,14 +455,7 @@ mod tests {
 
     #[test]
     fn soft_sentences_become_louder_but_silence_stays_silent() {
-        let loudest = |sound: Vec<u8>| {
-            let samples = sound
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|b| i16::from_le_bytes(*b));
-            samples.max().unwrap()
-        };
+        let loudest = |sound: Vec<i16>| sound.into_iter().max().unwrap();
         assert!(loudest(for_player(&[0.0, 0.3, -0.2])) > 29000);
         assert!(loudest(for_player(&[2.0, -1.0])) < 29600);
         assert_eq!(loudest(for_player(&[0.0; 4])), 0);
@@ -401,10 +475,10 @@ mod tests {
             let sound = voice.say(&sentence).unwrap();
             println!(
                 "{:.1} s of speech in {:.2} s",
-                sound.len() as f32 / 44100.0,
+                sound.len() as f32 / RATE as f32,
                 began.elapsed().as_secs_f32()
             );
-            spoken.extend(sound);
+            spoken.extend(sound.into_iter().flat_map(i16::to_le_bytes));
         }
         std::fs::write(file, spoken).unwrap();
     }

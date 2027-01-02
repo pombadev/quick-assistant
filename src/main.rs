@@ -3221,6 +3221,7 @@ impl App {
         let Some(panel) = self.robot_panel.as_mut().filter(|panel| panel.configured) else {
             return;
         };
+        self.robot.speaking = self.speech.as_ref().and_then(Speech::mouth);
         let since = self.robot_drawn.elapsed();
         if since < self.robot.next_picture() && !hidden && panel.has_shown_something() {
             return panel.pass_on_news();

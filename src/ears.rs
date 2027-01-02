@@ -23,7 +23,8 @@ const NAME_SCORE: f32 = 5.0;
 const SURE_OF_NAME: f32 = 0.03;
 const SURE_OF_SPEECH: f32 = 0.5;
 /// Enough to start looking for the name, which is far more work than telling speech from silence.
-const MAYBE_SPEECH: f32 = 0.1;
+/// At 0.1 any fan or hiss kept it looking. At 0.5 it still finds every name that it finds at 0.1.
+const MAYBE_SPEECH: f32 = 0.5;
 const KEPT_BEFORE_SPEECH: usize = RATE * 3 / 2;
 const LOOKS_ON_AFTER_SPEECH: usize = RATE * 5 / 2;
 /// The end of the name does not count as saying something.
@@ -608,6 +609,23 @@ mod tests {
     fn silence_is_not_the_name() {
         let mut watch = Watch::new(Called::new("Assistant").unwrap()).unwrap();
         assert!((0..20).all(|_| !watch.notices_name(&[0; PIECE])));
+    }
+
+    #[test]
+    fn a_noisy_room_does_not_keep_it_looking() {
+        let mut watch = Watch::new(Called::new("Assistant").unwrap()).unwrap();
+        let mut random = 1_u32;
+        let pieces = 20 * RATE / PIECE;
+        let looked = (0..pieces).filter(|_| {
+            let hiss = std::array::from_fn::<i16, PIECE, _>(|_| {
+                random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (random >> 16) as i16 / 300
+            });
+            watch.notices_name(&hiss);
+            watch.looks_on_for > 0
+        });
+        let looked = looked.count();
+        assert!(looked * 5 < pieces, "looked at {looked} of {pieces} pieces");
     }
 
     /// Plays recordings (16 kHz, one channel, no header), each followed by silence, and says what was noticed:

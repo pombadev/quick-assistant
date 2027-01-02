@@ -222,6 +222,44 @@ const WOBBLY: Mouth = Mouth {
     lower_teeth: 0.5,
 };
 
+/// His mouth while he speaks, between two words and at the loudest.
+const SPEAKS_SHUT: Mouth = Mouth {
+    middle: -3.0,
+    half: 29.0,
+    upper_lip: [2.0, 1.0, 1.0, 0.0, -2.0],
+    lower_lip: [8.0, 10.0, 10.0, 9.0, 5.0],
+    upper_teeth: 0.5,
+    lower_teeth: 0.5,
+};
+const SPEAKS_LOUD: Mouth = Mouth {
+    middle: -3.0,
+    half: 25.0,
+    upper_lip: [-4.0, -11.0, -12.0, -11.0, -6.0],
+    lower_lip: [6.0, 23.0, 29.0, 23.0, 4.0],
+    upper_teeth: 0.28,
+    lower_teeth: 0.0,
+};
+/// Few enough that the pictures of his head can be kept.
+const WAYS_TO_OPEN: f32 = 6.0;
+
+impl Mouth {
+    fn speaking(open: f32) -> Self {
+        let open = (open.clamp(0.0, 1.0) * WAYS_TO_OPEN).round() / WAYS_TO_OPEN;
+        let between = |shut: f32, loud: f32| shut + (loud - shut) * open;
+        let (shut, loud) = (SPEAKS_SHUT, SPEAKS_LOUD);
+        let lip =
+            |shut: [f32; 5], loud: [f32; 5]| std::array::from_fn(|at| between(shut[at], loud[at]));
+        Self {
+            middle: between(shut.middle, loud.middle),
+            half: between(shut.half, loud.half),
+            upper_lip: lip(shut.upper_lip, loud.upper_lip),
+            lower_lip: lip(shut.lower_lip, loud.lower_lip),
+            upper_teeth: between(shut.upper_teeth, loud.upper_teeth),
+            lower_teeth: between(shut.lower_teeth, loud.lower_teeth),
+        }
+    }
+}
+
 impl Mood {
     fn tint(self) -> [f32; 3] {
         match self {
@@ -381,7 +419,7 @@ impl Layers {
         Self {
             legs: Layer::new(12),
             trunk: Layer::new(6),
-            head: Layer::new(5),
+            head: Layer::new(8),
             eyes: Layer::new(5),
             hands: Layer::new(6),
         }
@@ -400,11 +438,15 @@ pub struct Robot {
     pub head_only: bool,
     /// The box, while it is there to speak through.
     pub bubble: Option<Bubble>,
+    /// How far his mouth is open, from 0 to 1, while he speaks.
+    pub speaking: Option<f32>,
     time: f32,
     pose: Pose,
     speed: Pose,
     /// How long ago he became happy about something that is done.
     happy_for: Option<f32>,
+    /// Follows `speaking` without jumps.
+    open: f32,
     /// 1 has its whole body, 0 is only a head.
     body: f32,
     rise: f32,
@@ -430,10 +472,12 @@ impl Robot {
             up: true,
             head_only: false,
             bubble: None,
+            speaking: None,
             time: 0.0,
             pose: Mood::Ready.pose(),
             speed: STILL,
             happy_for: None,
+            open: 0.0,
             body: 1.0,
             rise: 0.0,
             hole: 0.0,
@@ -507,7 +551,8 @@ impl Robot {
     pub fn next_picture(&self) -> Duration {
         let blinks = blink(self.time) > 0.0 || blink(self.time + CALM.as_secs_f32()) > 0.0;
         let hops = self.happy_for.is_some_and(|since| since < HOPS_LAST);
-        if self.is_moving || blinks || hops || self.speed.largest() > 1.0 {
+        if self.is_moving || self.speaking.is_some() || blinks || hops || self.speed.largest() > 1.0
+        {
             MOVING
         } else if self.dipping() {
             SHAKING
@@ -562,7 +607,13 @@ impl Robot {
         }
         self.watching += (f32::from(mouse.is_some()) - self.watching) * settle(6.0, dt);
 
-        let goal = self.goal();
+        let mut goal = self.goal();
+        self.open += (self.speaking.unwrap_or_default() - self.open) * settle(32.0, dt);
+        if self.speaking.is_some() {
+            // Too quick for the springs.
+            goal.mouth = Mouth::speaking(self.open);
+            (self.pose.mouth, self.speed.mouth) = (goal.mouth, STILL.mouth);
+        }
         let steps = (dt / LONGEST_STEP).ceil().max(1.0);
         for _ in 0..steps as u32 {
             self.pose.swing(&goal, &mut self.speed, dt / steps);
@@ -1613,6 +1664,42 @@ mod tests {
         }
     }
 
+    /// `ROBOT_MOUTHS=/some/file.png cargo test --release his_mouth_moves_while_he_speaks` saves a picture to check by eye.
+    #[test]
+    fn his_mouth_moves_while_he_speaks() {
+        let (w, h) = (WIDTH as u32, 210);
+        let mut sheet = Pixmap::new(w * 4, h * 2).unwrap();
+        sheet.fill(Color::from_rgba8(135, 145, 166, 255));
+        let mut robot = Robot::new();
+        robot.mood = Mood::Done;
+        run(&mut robot, 5.0);
+        let smile = robot.pose.mouth;
+        for at in 0..8 {
+            robot.speaking = (at < 7).then_some(at as f32 / 6.0);
+            run(&mut robot, if at < 7 { 0.3 } else { 3.0 });
+            assert_eq!(robot.next_picture() == MOVING && at < 7, at < 7);
+            let mut one = Pixmap::new(w, h).unwrap();
+            robot.draw(&mut one.as_mut(), 1.0);
+            let spot = ((w * (at % 4)) as i32, (h * (at / 4)) as i32);
+            sheet.as_mut().draw_pixmap(
+                spot.0,
+                spot.1,
+                one.as_ref(),
+                &PixmapPaint::default(),
+                Transform::identity(),
+                None,
+            );
+            let expected = match at {
+                7 => smile,
+                _ => Mouth::speaking(at as f32 / 6.0),
+            };
+            assert!(robot.pose.mouth == expected, "mouth {at}");
+        }
+        if let Ok(path) = std::env::var("ROBOT_MOUTHS") {
+            sheet.save_png(path).unwrap();
+        }
+    }
+
     /// Writes the picture the app menu icon is cut from:
     /// `ROBOT_ICON=/some/file.png cargo test --release draws_the_icon`
     #[test]
@@ -1654,6 +1741,16 @@ mod tests {
             });
             crate::tests::keep_picture(&format!("robot {name}"), &canvas);
         }
+        let (mut robot, mut beat) = (Robot::new(), 0);
+        let mut canvas = Pixmap::new(WIDTH as u32, HEIGHT as u32).unwrap();
+        run(&mut robot, 3.0);
+        crate::tests::speed("robot speaking", 300, || {
+            beat += 1;
+            robot.speaking = Some((beat as f32 * 0.4).sin().abs());
+            robot.step(1.0 / 60.0);
+            canvas.fill(Color::TRANSPARENT);
+            robot.draw(&mut canvas.as_mut(), 1.0);
+        });
     }
 
     #[test]
