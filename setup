@@ -125,7 +125,6 @@ for (const needed of ["cargo", "claude"]) {
   if (!isInstalled(needed)) stop(`Install ${needed} first, see README.md.`);
 }
 const uses = {
-  curl: "talking to it",
   "pw-record": "talking to it",
   "pw-play": "reading answers aloud",
   wtype: "typing in other apps",

@@ -3,10 +3,13 @@ use crate::card::{Button, Content, Press};
 use crate::speech::Voice;
 use crate::welcome::Step;
 use crate::{App, Event, data_folder, hearing, size_in_words};
+use sha2::{Digest, Sha256};
 use smithay_client_toolkit::reexports::calloop::channel::Sender;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::fs::OpenOptions;
+use std::io::{Read, Write};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -14,8 +17,15 @@ const LOOKS_EVERY: Duration = Duration::from_millis(250);
 const TRIES_AGAIN_AFTER: Duration = Duration::from_secs(3);
 /// In a row, without anything coming in.
 const TRIES: u32 = 4;
-/// What curl ends with when it could not write the file.
-const COULD_NOT_WRITE: i32 = 23;
+const CONNECTS_WITHIN: Duration = Duration::from_secs(15);
+/// Without anything coming in, the connection counts as broken.
+const WAITS_FOR_MORE: Duration = Duration::from_secs(30);
+const PIECE: usize = 128 * 1024;
+/// That may wait to be saved.
+const MOST_PIECES: usize = 16;
+/// How a server says what it sends.
+const ONLY_A_PART: u16 = 206;
+const NOTHING_MORE: u16 = 416;
 
 struct File {
     name: &'static str,
@@ -119,20 +129,65 @@ fn unpack(packed: &Path, place: &Path, sound: &str) -> std::io::Result<()> {
     let new = place.with_extension("new");
     let _ = std::fs::remove_dir_all(&new);
     std::fs::create_dir_all(&new)?;
-    let done = Command::new("tar")
-        .args(["--strip-components=1", "--exclude=espeak-ng-data", "-xjf"])
-        .arg(packed)
-        .arg("-C")
-        .arg(&new)
-        .stdin(Stdio::null())
-        .output()?;
-    if !done.status.success() {
-        let told = String::from_utf8_lossy(&done.stderr);
-        return Err(std::io::Error::other(told.trim().to_owned()));
+    let packed = bzip2::read::MultiBzDecoder::new(std::fs::File::open(packed)?);
+    for entry in tar::Archive::new(packed).entries()? {
+        let mut entry = entry?;
+        let inside = place_inside(&entry.path()?);
+        if let Some(inside) = inside.filter(|_| entry.header().entry_type().is_file()) {
+            let file = new.join(inside);
+            std::fs::create_dir_all(file.parent().unwrap_or(&new))?;
+            std::io::copy(&mut entry, &mut std::fs::File::create(file)?)?;
+        }
     }
     std::fs::rename(new.join(sound), new.join("voice.onnx"))?;
     let _ = std::fs::remove_dir_all(place);
     std::fs::rename(new, place)
+}
+
+/// Without the folder that everything is in. Nothing for what he does not need, or what would land elsewhere.
+fn place_inside(path: &Path) -> Option<PathBuf> {
+    let parts = path.components().filter(|part| *part != Component::CurDir);
+    let inside: PathBuf = parts.skip(1).collect();
+    let is_wanted = |part| matches!(part, Component::Normal(name) if name != "espeak-ng-data");
+    let is_named = inside.file_name().is_some();
+    (is_named && inside.components().all(is_wanted)).then_some(inside)
+}
+
+enum Piece {
+    /// What comes next belongs at the start of the file, not at its end.
+    FromTheStart,
+    Bytes(Vec<u8>),
+    /// That was all of it.
+    End,
+}
+
+/// Gives what is still missing after the first `there` bytes. It ends without [`Piece::End`] if the
+/// connection breaks, and soon after nobody takes the pieces any more.
+fn fetch(address: &str, there: u64, pieces: &SyncSender<Piece>) -> Option<()> {
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(CONNECTS_WITHIN)
+        .timeout_read(WAITS_FOR_MORE)
+        .build();
+    let mut request = agent.get(address);
+    if there > 0 {
+        request = request.set("Range", &format!("bytes={there}-"));
+    }
+    let answer = match request.call() {
+        Ok(answer) => answer,
+        Err(ureq::Error::Status(NOTHING_MORE, _)) => return pieces.send(Piece::End).ok(),
+        Err(_) => return None,
+    };
+    if answer.status() != ONLY_A_PART {
+        pieces.send(Piece::FromTheStart).ok()?;
+    }
+    let mut answer = answer.into_reader();
+    let mut piece = vec![0; PIECE];
+    loop {
+        match answer.read(&mut piece).ok()? {
+            0 => return pieces.send(Piece::End).ok(),
+            read => pieces.send(Piece::Bytes(piece[..read].into())).ok()?,
+        }
+    }
 }
 
 fn folder() -> PathBuf {
@@ -153,8 +208,48 @@ impl File {
     }
 
     fn is_right(&self, file: &Path) -> bool {
-        let sum = Command::new("sha256sum").arg(file).output();
-        sum.is_ok_and(|sum| sum.stdout.starts_with(self.sha256.as_bytes()))
+        sha256(file).is_ok_and(|sum| sum == self.sha256)
+    }
+
+    /// Whether the server sent all it has.
+    fn get_rest(
+        &self,
+        part: &Path,
+        there: u64,
+        watch: &mut dyn FnMut(u64) -> bool,
+    ) -> Result<bool, Trouble> {
+        let cannot_save = |_| Trouble::Other("I could not save it. Is the disk full?".to_owned());
+        let mut options = OpenOptions::new();
+        let mut file = options
+            .create(true)
+            .append(true)
+            .open(part)
+            .map_err(cannot_save)?;
+        let (sender, pieces) = mpsc::sync_channel(MOST_PIECES);
+        let address = self.address;
+        std::thread::spawn(move || fetch(address, there, &sender));
+        let (mut got, mut looked) = (there, Instant::now());
+        loop {
+            match pieces.recv_timeout(LOOKS_EVERY) {
+                Ok(Piece::Bytes(bytes)) => {
+                    file.write_all(&bytes).map_err(cannot_save)?;
+                    got += bytes.len() as u64;
+                }
+                Ok(Piece::FromTheStart) => {
+                    file.set_len(0).map_err(cannot_save)?;
+                    got = 0;
+                }
+                Ok(Piece::End) => return Ok(true),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return Ok(false),
+            }
+            if looked.elapsed() >= LOOKS_EVERY {
+                looked = Instant::now();
+                if !watch(got.min(self.size)) {
+                    return Err(Trouble::Stopped);
+                }
+            }
+        }
     }
 
     /// What a broken connection left behind is continued.
@@ -163,42 +258,11 @@ impl File {
         let mut tries = TRIES;
         while self.got(folder) < self.size {
             let before = self.got(folder);
-            let mut curl = Command::new("curl")
-                .args(["-fsSL", "--connect-timeout", "15"])
-                .args([
-                    "--speed-limit",
-                    "1000",
-                    "--speed-time",
-                    "30",
-                    "-C",
-                    "-",
-                    "-o",
-                ])
-                .arg(&part)
-                .arg(self.address)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .map_err(|error| Trouble::Other(format!("I could not start curl: {error}")))?;
-            let ended = loop {
-                if !watch(self.got(folder)) {
-                    let _ = curl.kill();
-                    let _ = curl.wait();
-                    return Err(Trouble::Stopped);
-                }
-                match curl.try_wait() {
-                    Ok(None) => std::thread::sleep(LOOKS_EVERY),
-                    Ok(Some(ended)) => break ended.code(),
-                    Err(_) => break None,
-                }
-            };
-            if ended == Some(COULD_NOT_WRITE) {
-                return Err(Trouble::Other(
-                    "I could not save it. Is the disk full?".into(),
-                ));
+            if !watch(before) {
+                return Err(Trouble::Stopped);
             }
-            if ended == Some(0) && self.got(folder) < self.size {
+            let is_all = self.get_rest(&part, before, watch)?;
+            if is_all && self.got(folder) < self.size {
                 let _ = std::fs::remove_file(&part);
                 return Err(Trouble::wrong_file());
             }
@@ -230,6 +294,22 @@ impl File {
         }
         std::fs::rename(&part, &file).map_err(|error| Trouble::Other(error.to_string()))
     }
+}
+
+fn sha256(file: &Path) -> std::io::Result<String> {
+    let (mut file, mut sum) = (std::fs::File::open(file)?, Sha256::new());
+    let mut piece = vec![0; PIECE];
+    loop {
+        match file.read(&mut piece)? {
+            0 => break,
+            read => sum.update(&piece[..read]),
+        }
+    }
+    Ok(sum
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
 }
 
 #[derive(Debug, PartialEq)]
@@ -529,50 +609,190 @@ mod tests {
         folder
     }
 
-    /// "hello\n", at an address that needs no network.
-    fn hello(folder: &Path) -> File {
-        let source = folder.join("source");
-        std::fs::write(&source, "hello\n").unwrap();
-        File {
+    /// What a pretend server does with each request, one after the other.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Server {
+        Sends(&'static str),
+        /// It cannot go on in the middle.
+        SendsFromTheStart(&'static str),
+        BreaksOffAfter(usize),
+        IsGone,
+        Hangs,
+    }
+
+    /// From where on, for each request that asked for a part only.
+    type Asked = &'static [Option<usize>];
+
+    const HELLO: &str = "hello\n";
+
+    /// "hello\n", from a pretend server on this computer. Also gives what was asked of it.
+    fn hello(answers: &'static [Server]) -> (File, std::thread::JoinHandle<Vec<Option<usize>>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}/hello", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let answer = |answer: &Server| {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut asked = String::new();
+                while !asked.ends_with("\r\n\r\n") {
+                    let mut byte = [0];
+                    stream.read_exact(&mut byte).unwrap();
+                    asked.push(byte[0].into());
+                }
+                let from = asked.split("bytes=").nth(1);
+                let from = from.map(|rest| rest.split('-').next().unwrap().parse().unwrap());
+                let rest = |all: &'static str| &all[from.unwrap_or(0)..];
+                let (status, whole, sent) = match *answer {
+                    Server::Sends(all) if rest(all).is_empty() => ("416 No", "", ""),
+                    Server::Sends(all) if from.is_some() => ("206 Part", rest(all), rest(all)),
+                    Server::Sends(all) | Server::SendsFromTheStart(all) => ("200 OK", all, all),
+                    Server::BreaksOffAfter(bytes) => ("200 OK", HELLO, &HELLO[..bytes]),
+                    Server::IsGone => ("404 Gone", "", ""),
+                    Server::Hangs => {
+                        std::thread::sleep(Duration::from_secs(3));
+                        return from;
+                    }
+                };
+                let length = whole.len();
+                let head = format!("HTTP/1.1 {status}\r\nContent-Length: {length}\r\n\r\n{sent}");
+                stream.write_all(head.as_bytes()).unwrap();
+                from
+            };
+            answers.iter().map(answer).collect()
+        });
+        let file = File {
             name: "hello",
-            address: Box::leak(format!("file://{}", source.display()).into_boxed_str()),
-            size: 6,
+            address: Box::leak(address.into_boxed_str()),
+            size: HELLO.len() as u64,
             sha256: "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03",
-        }
+        };
+        (file, server)
     }
 
     #[test]
     fn goes_on_where_it_broke_off() {
-        let folder = new_folder("goes-on");
-        let file = hello(&folder);
-        std::fs::write(file.part(&folder), "hel").unwrap();
-        assert_eq!(file.got(&folder), 3);
-        assert_eq!(file.get(&folder, &mut |_| true), Ok(()));
-        assert_eq!(
-            std::fs::read_to_string(folder.join("hello")).unwrap(),
-            "hello\n"
-        );
-        assert!(!file.part(&folder).exists());
-        std::fs::remove_dir_all(folder).unwrap();
+        let cases: [(&str, &str, &'static [Server], Asked); 4] = [
+            ("new", "", &[Server::Sends(HELLO)], &[None]),
+            ("rest", "hel", &[Server::Sends(HELLO)], &[Some(3)]),
+            (
+                "start",
+                "hel",
+                &[Server::SendsFromTheStart(HELLO)],
+                &[Some(3)],
+            ),
+            (
+                "twice",
+                "",
+                &[
+                    Server::BreaksOffAfter(2),
+                    Server::IsGone,
+                    Server::Sends(HELLO),
+                ],
+                &[None, Some(2), Some(2)],
+            ),
+        ];
+        for (name, there, answers, asked) in cases {
+            let folder = new_folder(name);
+            let (file, server) = hello(answers);
+            if !there.is_empty() {
+                std::fs::write(file.part(&folder), there).unwrap();
+            }
+            assert_eq!(file.got(&folder), there.len() as u64);
+            assert_eq!(file.get(&folder, &mut |_| true), Ok(()), "{name}");
+            let got = std::fs::read_to_string(folder.join("hello")).unwrap();
+            assert_eq!(got, HELLO, "{name}");
+            assert!(!file.part(&folder).exists());
+            assert_eq!(server.join().unwrap(), asked, "{name}");
+            std::fs::remove_dir_all(folder).unwrap();
+        }
     }
 
     #[test]
     fn throws_away_a_wrong_file() {
-        let folder = new_folder("wrong");
-        let file = hello(&folder);
-        std::fs::write(file.part(&folder), "HEL").unwrap();
-        assert_eq!(file.get(&folder, &mut |_| true), Err(Trouble::wrong_file()));
-        assert_eq!(file.got(&folder), 0);
-        assert!(!folder.join("hello").exists());
+        let cases: [(&str, &'static [Server]); 3] = [
+            ("HEL", &[Server::Sends(HELLO)]),
+            ("hel", &[Server::Sends("hell")]),
+            ("hello", &[Server::Sends("hello")]),
+        ];
+        for (there, answers) in cases {
+            let folder = new_folder(&format!("wrong-{there}"));
+            let (file, _) = hello(answers);
+            std::fs::write(file.part(&folder), there).unwrap();
+            assert_eq!(file.get(&folder, &mut |_| true), Err(Trouble::wrong_file()));
+            assert_eq!(file.got(&folder), 0);
+            assert!(!folder.join("hello").exists());
+            std::fs::remove_dir_all(folder).unwrap();
+        }
+    }
+
+    #[test]
+    fn stops_when_told_even_if_nothing_comes() {
+        let folder = new_folder("stops");
+        let (file, _) = hello(&[Server::Hangs]);
+        let (mut looks, started) = (0, Instant::now());
+        let mut watch = |_| {
+            looks += 1;
+            looks < 3
+        };
+        assert_eq!(file.get(&folder, &mut watch), Err(Trouble::Stopped));
+        assert!(started.elapsed() < Duration::from_secs(2));
         std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
-    fn stops_when_told() {
-        let folder = new_folder("stops");
-        let file = hello(&folder);
-        assert_eq!(file.get(&folder, &mut |_| false), Err(Trouble::Stopped));
-        std::fs::remove_dir_all(folder).unwrap();
+    fn unpacks_only_what_he_needs() {
+        let inside = |path: &str| place_inside(Path::new(path));
+        assert_eq!(inside("voice/tokens.txt"), Some("tokens.txt".into()));
+        assert_eq!(inside("./voice/a/b"), Some("a/b".into()));
+        for unwanted in [
+            "voice/",
+            "voice/espeak-ng-data/en_dict",
+            "voice/../../x",
+            "/voice/../x",
+        ] {
+            assert_eq!(inside(unwanted), None, "{unwanted}");
+        }
+    }
+
+    /// The real addresses: `cargo test --release try_the_servers -- --ignored`.
+    #[test]
+    #[ignore = "needs the internet"]
+    fn try_the_servers() {
+        for file in Part::ALL.iter().flat_map(|part| part.files()) {
+            let (sender, pieces) = mpsc::sync_channel(MOST_PIECES);
+            fetch(file.address, file.size - 900, &sender).expect(file.name);
+            let came = |piece| match piece {
+                Piece::Bytes(bytes) => bytes.len(),
+                Piece::End => 0,
+                Piece::FromTheStart => panic!("{} cannot be continued", file.name),
+            };
+            assert_eq!(pieces.try_iter().map(came).sum::<usize>(), 900);
+        }
+    }
+
+    /// With the real voices: `cargo test --release try_unpacking -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "needs the voices in target/downloads"]
+    fn try_unpacking() {
+        for (file, packed, sound) in [
+            (
+                &ALBA[0],
+                "vits-piper-en_GB-alba-medium",
+                "en_GB-alba-medium.onnx",
+            ),
+            (&KITTENS[0], "kitten-nano-en-v0_8-fp32", "model.fp32.onnx"),
+        ] {
+            let packed = PathBuf::from(format!("target/downloads/{packed}.tar.bz2"));
+            let started = Instant::now();
+            assert!(file.is_right(&packed));
+            let checked = started.elapsed();
+            let place = new_folder(file.name).join("voice");
+            unpack(&packed, &place, sound).unwrap();
+            println!(
+                "{}: checked in {checked:?}, in all {:?}",
+                place.display(),
+                started.elapsed()
+            );
+        }
     }
 
     #[test]

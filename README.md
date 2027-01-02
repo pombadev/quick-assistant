@@ -21,16 +21,17 @@ These are needed only for some things:
 
 | Program | Needed for |
 |---|---|
-| `pw-record` (PipeWire), `curl`, `tar`, `bzip2` | talking to it |
+| `pw-record` (PipeWire) | talking to it |
 | `pw-play` (PipeWire) | reading answers aloud |
 | `pipewire` with its echo filter | talking back and forth, so that it does not hear itself |
+| `xdg-open` | opening links |
 | `wtype` | typing in other apps |
 | `playerctl`, `wpctl` | music and sound volume |
 | [Antigravity's `agy`](https://antigravity.google/docs/cli), signed in with `agy login` | using Antigravity in place of Claude |
 
 On Arch, all but Antigravity:
 
-    sudo pacman -S --needed nodejs rustup curl bzip2 pipewire-audio wtype playerctl wireplumber
+    sudo pacman -S --needed nodejs rustup pipewire-audio xdg-utils wtype playerctl wireplumber
 
 ## Install
 

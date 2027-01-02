@@ -213,6 +213,7 @@ name = "bendy"
 version = "0.1.0"
 dependencies = [
  "agent-client-protocol",
+ "bzip2 0.6.1",
  "cosmic-text",
  "earshot",
  "espeak-ng",
@@ -221,10 +222,13 @@ dependencies = [
  "jiff 1.1.1",
  "libghostty-vt",
  "serde_json",
+ "sha2",
  "sherpa-onnx",
  "smithay-client-toolkit",
+ "tar",
  "telmo",
  "tiny-skia",
+ "ureq",
  "wl-clipboard-rs",
 ]
 
