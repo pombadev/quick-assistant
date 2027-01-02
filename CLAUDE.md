@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Bendy is a floating robot for Wayland desktops that puts an AI (Claude, or Google's Antigravity) in a small box, called up by typing or by voice. It is one Rust program that draws everything itself: no GTK, Qt or Quickshell.
 
-The program has the name of its mascot, a steel robot of our own. People can call him something else in the settings. He must not become a copy of a character from a film or series.
+The program has the name of its mascot, a steel robot of our own. People can call him something else in the settings.
 
 ## Commands
 
