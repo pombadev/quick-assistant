@@ -24,7 +24,7 @@ CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_TARGE
 ```
 
 - Ignored tests measure speed (`speed_of_the_card`, `speed_of_the_robot`, `speed_of_the_terminal`), play recordings to the name listener (`try_recordings`) or take a picture of the real screen (`try_screen`). Run them with `-- --ignored --nocapture`.
-- To look at drawings without a desktop, give a drawing test a file to write: `CARD_SHEET=/tmp/card.png cargo test --release draws_every_card`. `src/robot.rs` has `ROBOT_SHEET`, `ROBOT_LOOKS`, `ROBOT_FOLDS` and `ROBOT_ICON`.
+- To look at drawings without a desktop, give a drawing test a file to write: `CARD_SHEET=/tmp/card.png cargo test --release draws_every_card`, or `SETTINGS_SHEET` for `draws_the_settings`. `src/robot.rs` has `ROBOT_SHEET`, `ROBOT_LOOKS`, `ROBOT_FOLDS` and `ROBOT_ICON`.
 - `examples/click.rs` and `examples/keys.rs` are a pretend mouse and keyboard for trying the program on a hidden desktop. Give such a desktop its own `XDG_RUNTIME_DIR`, `XDG_STATE_HOME` and `XDG_CONFIG_HOME`, so it does not touch the installed assistant.
 
 ## How it fits together
@@ -43,7 +43,9 @@ CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_TARGE
 
 Antigravity's habits that `acp.rs` and its instructions work around: it changes files in `TMPDIR` without asking, so it gets a private one; after a refusal it ends without a word, so the reason is sent as a follow-up message; its edits change every matching place; whatever a command starts dies with the command, unless started with `setsid -f`.
 
-**Permission.** An AI's request becomes a `Question` (`asking.rs`). `Mode::decide` shows, allows or refuses it. Only a click on Yes or No, or a typed or spoken yes or no, answers it; Enter on an empty box does nothing. Long details must be scrolled to the end before a yes counts. "Always yes" still asks for choices and for sending files, and choices include the "final step" question before buying, sending or deleting online. Before an allowed change, `undo.rs` copies the files it names, and only then does the AI get its yes (`Event::Kept`).
+**Permission.** An AI's request becomes a `Question` (`asking.rs`). `Mode::decide` shows, allows or refuses it. Only a click on Yes or No, or a typed or spoken yes or no, answers it; Enter on an empty box does nothing. Long details must be scrolled to the end before a yes counts. "Always yes" still asks for choices and for sending files, and choices include the "final step" question before buying, sending or deleting online. Before an allowed change, `undo.rs` copies the files it names, whatever their size, and only then does the AI get its yes (`Event::Kept`). The user can turn that off in the settings. The copies go when the user moves on (`Job::delete_backup`): with the next question, a new chat, the terminal or closing the box, but not before the answer was seen.
+
+**Settings.** `settings_screen.rs` is the screen and says what a click changes, `App::change_setting` does it at once, and `settings.rs` keeps it in a file. The menu of the icon in the top bar (`tray.rs`) only opens it.
 
 **Built-in terminal.** `terminal.rs` runs the AI's own full program above the box, on the same chat (`pty.rs` plus Ghostty's library). The modes and Undo do not reach in there. For Claude, hooks report what was said; for other AIs the box does not learn it.
 

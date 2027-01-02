@@ -223,7 +223,7 @@ impl Welcome {
                     _ => "Press Super+A to type, or Super+S to talk.".to_owned(),
                 };
                 content.note = format!(
-                    "{start} You can change all of this by right-clicking me in the top bar."
+                    "{start} To change any of this, right-click me in the top bar and choose Settings."
                 );
                 content.buttons = vec![next("Start")];
                 return content;

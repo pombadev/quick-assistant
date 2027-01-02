@@ -1933,53 +1933,26 @@ mod tests {
     /// `SETTINGS_SHEET=/some/file.png cargo test --release draws_the_settings` saves a picture to check by eye.
     #[test]
     fn draws_the_settings() {
-        let words = |label: &str, value: &str| Setting::Words {
-            label: label.into(),
-            value: value.into(),
-        };
-        let choice = |label: &str, lit, off| Choice {
-            label: label.into(),
-            lit,
-            off,
-        };
-        let screen = |has_agy: bool, backs_up: bool| {
-            Content {
-            headline: "Settings".into(),
-            settings: vec![
-                words("My name", "Assistant"),
-                words("Your name", "Sam"),
-                Setting::Choice {
-                    label: "Who answers new chats".into(),
-                    about: if has_agy { "" } else { "To use Antigravity, install its program agy" }.into(),
-                    choices: vec![choice("Claude", true, false), choice("Antigravity", false, !has_agy)],
-                },
-                Setting::Choice {
-                    label: "When I need your permission".into(),
-                    about: crate::mode::Mode::AskMe.about().into(),
-                    choices: crate::mode::Mode::ALL
-                        .map(|mode| choice(mode.name(), mode == crate::mode::Mode::AskMe, false))
-                        .into(),
-                },
-                Setting::Switch {
-                    label: "Always listen for \u{201c}Hey Assistant\u{201d}".into(),
-                    about: "The microphone stays open, but nothing leaves this computer until you say it".into(),
-                    on: false,
-                },
-                Setting::Switch {
-                    label: "Back up files before changing them".into(),
-                    about: "Copies stay on this computer".into(),
-                    on: backs_up,
-                },
-            ],
-            buttons: vec![Button { main: true, ..Button::new("Done", Press::Close) }],
-            ..Content::default()
-        }
+        use crate::ai::Ai;
+        use crate::settings_screen::{Now, tests::screen};
+        let shown = |installed: &[Ai], backs_up: bool| {
+            let settings = crate::settings::Settings {
+                owner: "Sam".into(),
+                backs_up,
+                ..Default::default()
+            };
+            let now = Now {
+                settings: &settings,
+                mode: settings.mode,
+                listens: false,
+            };
+            screen(installed, true).content(&now, "")
         };
         let scale = 2.0;
         let wide = (WIDTH * scale) as u32;
         let mut sheet = Pixmap::new(wide * 2 + 120, 1350).unwrap();
         sheet.fill(tiny_skia::Color::from_rgba8(135, 145, 166, 255));
-        for (at, content) in [screen(true, true), screen(false, false)]
+        for (at, content) in [shown(&Ai::ALL, true), shown(&[Ai::Claude], false)]
             .into_iter()
             .enumerate()
         {

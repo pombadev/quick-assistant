@@ -4,21 +4,17 @@ use crate::acp::SEVERAL_FILES;
 use crate::changes::{Line, Shade, path_line};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::ffi::{c_int, c_ulong};
 use std::fs::File;
 use std::io::{Error, ErrorKind, Result};
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 pub const FOLDER: &str = "undo";
 const MOST_THINGS: usize = 5000;
-const MOST_BYTES: u64 = 300_000_000;
-/// Files larger than this are kept only if the disk can do it without using more room.
-const LARGE_FILE: u64 = 50_000_000;
-/// Linux calls this FICLONE.
-const SHARE_CONTENTS: c_ulong = 0x4004_9409;
+/// A copy that takes less time than this is not worth telling.
+const SOON_DONE: Duration = Duration::from_millis(400);
 
 /// Size, when it was changed, and who may use it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -359,8 +355,7 @@ impl Store {
         }
     }
 
-    /// Where the next copy goes.
-    fn place(&mut self) -> Result<PathBuf> {
+    fn keep(&mut self, file: &Path) -> Result<PathBuf> {
         if self.used == 0 {
             std::fs::DirBuilder::new()
                 .recursive(true)
@@ -368,13 +363,37 @@ impl Store {
                 .create(&self.folder)?;
         }
         self.used += 1;
-        Ok(self.folder.join(self.used.to_string()))
-    }
-
-    fn keep(&mut self, file: &Path) -> Result<PathBuf> {
-        let copy = self.place()?;
+        let copy = self.folder.join(self.used.to_string());
         copy_file(file, &copy)?;
         Ok(copy)
+    }
+
+    /// Copies all files among these, or none of them.
+    fn keep_all(&mut self, things: &mut Things, copying: &Copying) -> Result<()> {
+        let mut made: Vec<PathBuf> = vec![];
+        for (path, state) in things {
+            let State::File(_, copy) = state else {
+                continue;
+            };
+            let kept = if copying.is_given_up() {
+                Err(Error::other("no longer needed"))
+            } else {
+                self.keep(path)
+            };
+            match kept {
+                Ok(kept) => {
+                    made.push(kept.clone());
+                    *copy = Some(kept);
+                }
+                Err(error) => {
+                    for copy in made {
+                        let _ = std::fs::remove_file(copy);
+                    }
+                    return Err(error);
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -391,93 +410,64 @@ pub fn forget_old_copies(home: &Path) {
     let _ = std::fs::remove_dir_all(home.join(FOLDER));
 }
 
-unsafe extern "C" {
-    fn ioctl(file: c_int, request: c_ulong, ...) -> c_int;
-}
-
-/// On some disks this takes no time and no room, however large the file is. Fails on the others.
-fn clone_file(from: &Path, to: &Path) -> Result<()> {
-    let from = File::open(from)?;
-    let about = from.metadata()?;
-    let to = File::options()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(to)?;
-    // SAFETY: both files stay open during the call, which takes the second as a plain number.
-    if unsafe { ioctl(to.as_raw_fd(), SHARE_CONTENTS, from.as_raw_fd()) } != 0 {
-        return Err(Error::last_os_error());
-    }
-    to.set_permissions(about.permissions())?;
-    to.set_modified(about.modified()?)
-}
-
 fn copy_file(from: &Path, to: &Path) -> Result<()> {
     let about = std::fs::metadata(from)?;
-    if about.len() > LARGE_FILE && clone_file(from, to).is_ok() {
-        return Ok(());
+    if let Err(error) = std::fs::copy(from, to) {
+        // On a full disk, half a copy would take the last room there is.
+        let _ = std::fs::remove_file(to);
+        return Err(error);
     }
-    std::fs::copy(from, to)?;
     // Opened only for reading, because the copy of a file that may not be written may not be either.
     // A copy with another time is still better than none.
     let _ = File::open(to).and_then(|copy| copy.set_modified(about.modified()?));
     Ok(())
 }
 
-struct Budget {
-    things: usize,
-    bytes: u64,
-}
-
-impl Budget {
-    fn full() -> Self {
-        Self {
-            things: MOST_THINGS,
-            bytes: MOST_BYTES,
-        }
-    }
-}
-
-/// Everything at this place. With a store, files are copied as well.
-fn look_through(
-    path: &Path,
-    budget: &mut Budget,
-    store: &mut Option<&mut Store>,
-    found: &mut Things,
-) -> Result<()> {
-    budget.things = budget
-        .things
-        .checked_sub(1)
-        .ok_or(Error::other("too many files"))?;
-    let mut state = State::now(path)?;
-    if let (State::File(Stamp(size, ..), copy), Some(store)) = (&mut state, store.as_mut()) {
-        if *size <= LARGE_FILE {
-            budget.bytes = budget
-                .bytes
-                .checked_sub(*size)
-                .ok_or(Error::other("too large"))?;
-            *copy = Some(store.keep(path)?);
-        } else {
-            let place = store.place()?;
-            if clone_file(path, &place).is_err() {
-                budget.bytes = budget
-                    .bytes
-                    .checked_sub(*size)
-                    .ok_or(Error::other("too large"))?;
-                copy_file(path, &place)?;
-            }
-            *copy = Some(place);
-        }
-    }
+/// Everything at this place, but not more than `most` things.
+fn look_through(path: &Path, most: &mut usize, found: &mut Things) -> Result<()> {
+    *most = most.checked_sub(1).ok_or(Error::other("too many files"))?;
+    let state = State::now(path)?;
     let is_folder = matches!(state, State::Folder);
     found.insert(path.to_owned(), state);
     if is_folder {
         for entry in std::fs::read_dir(path)? {
-            look_through(&entry?.path(), budget, store, found)?;
+            look_through(&entry?.path(), most, found)?;
         }
     }
     Ok(())
+}
+
+/// Copies that are being made right now.
+#[derive(Debug)]
+pub struct Copying {
+    began: Instant,
+    bytes: AtomicU64,
+    given_up: AtomicBool,
+}
+
+impl Copying {
+    pub fn new() -> Self {
+        Self {
+            began: Instant::now(),
+            bytes: AtomicU64::new(0),
+            given_up: AtomicBool::new(false),
+        }
+    }
+
+    /// The file being copied now is still copied to its end, but no other.
+    pub fn give_up(&self) {
+        self.given_up.store(true, Ordering::Relaxed);
+    }
+
+    pub fn is_given_up(&self) -> bool {
+        self.given_up.load(Ordering::Relaxed)
+    }
+
+    /// How much it is, once it takes long enough to tell the user.
+    pub fn size_to_tell(&self) -> Option<u64> {
+        let bytes = self.bytes.load(Ordering::Relaxed);
+        (bytes > 0 && self.began.elapsed() > SOON_DONE).then_some(bytes)
+    }
 }
 
 /// How things were before one step of a request.
@@ -490,26 +480,42 @@ pub struct Kept {
 }
 
 impl Kept {
-    pub fn copy(touched: Touched, inside: &Path) -> Self {
+    pub fn copy(touched: Touched, inside: &Path, copying: &Copying) -> Self {
         let mut kept = Self {
             paths: vec![],
             before: Things::new(),
             store: Store::new(inside),
             unsure: touched.unsure,
         };
-        let mut budget = Budget::full();
         // A folder that turns out to be too large must not cost the single files their copies.
         let (folders, files): (Vec<_>, Vec<_>) =
             touched.paths.into_iter().partition(|path| path.is_dir());
+        let mut all = vec![];
         for path in files.into_iter().chain(folders) {
             let mut found = Things::new();
-            budget.things = budget.things.max(MOST_THINGS);
-            match look_through(&path, &mut budget, &mut Some(&mut kept.store), &mut found) {
+            match look_through(&path, &mut MOST_THINGS.clone(), &mut found) {
+                Ok(()) => all.push((path, found)),
+                Err(_) => kept.unsure = true,
+            }
+        }
+        let size = |state: &State| match state {
+            State::File(Stamp(size, ..), _) => *size,
+            _ => 0,
+        };
+        let bytes = all.iter().flat_map(|(_, found)| found.values()).map(size);
+        copying.bytes.store(bytes.sum(), Ordering::Relaxed);
+        for (path, mut found) in all {
+            match kept.store.keep_all(&mut found, copying) {
                 Ok(()) => {
                     kept.before.extend(found);
                     kept.paths.push(path);
                 }
-                Err(_) => kept.unsure = true,
+                Err(error) => {
+                    if !copying.is_given_up() {
+                        eprintln!("Could not back up {}: {error}", path.display());
+                    }
+                    kept.unsure = true;
+                }
             }
         }
         kept
@@ -540,6 +546,14 @@ pub struct Undo {
 }
 
 impl Undo {
+    /// What an earlier step of this request kept is not copied again: only how it was at the start counts.
+    pub fn leave_out_kept(&self, touched: &mut Touched) {
+        let kept = self.pending.iter().flat_map(|kept| &kept.paths);
+        touched
+            .paths
+            .retain(|path| !kept.clone().any(|kept| path.starts_with(kept)));
+    }
+
     pub fn add(&mut self, kept: Kept) {
         self.pending.push(kept);
     }
@@ -562,12 +576,9 @@ impl Undo {
             unsure |= kept.unsure;
         }
         let mut after = Things::new();
-        let mut budget = Budget {
-            things: MOST_THINGS * 2,
-            bytes: 0,
-        };
+        let mut most = MOST_THINGS * 2;
         for path in &paths {
-            unsure |= look_through(path, &mut budget, &mut None, &mut after).is_err();
+            unsure |= look_through(path, &mut most, &mut after).is_err();
         }
         for path in before.keys() {
             if let Ok(state) = State::now(path) {
@@ -675,6 +686,9 @@ impl Undo {
             match change.put_back(&mut store) {
                 Ok(now) => {
                     let after = State::now(&change.path).unwrap_or(State::Missing);
+                    if let State::File(_, Some(used)) = &change.before {
+                        let _ = std::fs::remove_file(used);
+                    }
                     (change.before, change.after) = (now, after);
                 }
                 Err(error) => {
@@ -801,9 +815,10 @@ mod tests {
         fn run(&self, undo: &mut Undo, command: &str) {
             let command = command.replace("DIR", &self.0.join("files").display().to_string());
             let chats = self.0.join("chats");
-            let touched = touched_by("Bash", &json!({"command": command}), &chats);
+            let mut touched = touched_by("Bash", &json!({"command": command}), &chats);
+            undo.leave_out_kept(&mut touched);
             undo.ran_a_command = true;
-            undo.add(Kept::copy(touched, &chats.join(FOLDER)));
+            undo.add(Kept::copy(touched, &chats.join(FOLDER), &Copying::new()));
             let shell = std::env::var("SHELL").unwrap();
             assert!(
                 Command::new(shell)
@@ -818,13 +833,7 @@ mod tests {
 
         fn everything(&self) -> Things {
             let mut found = Things::new();
-            look_through(
-                &self.0.join("files"),
-                &mut Budget::full(),
-                &mut None,
-                &mut found,
-            )
-            .unwrap();
+            look_through(&self.0.join("files"), &mut MOST_THINGS.clone(), &mut found).unwrap();
             found
         }
     }
@@ -886,6 +895,8 @@ mod tests {
             assert!(undo.are_undone());
             assert_eq!(undo.swap(), Vec::<String>::new(), "{command}");
             assert_alike(&place.everything(), &after);
+            assert_eq!(undo.swap(), Vec::<String>::new(), "{command}");
+            assert_alike(&place.everything(), &before);
         }
     }
 
@@ -901,17 +912,23 @@ mod tests {
             "echo three > DIR/a.txt; mkdir DIR/new; echo x > DIR/new/x",
         );
         place.run(&mut undo, "echo y > DIR/new/x; mv DIR/new DIR/newer");
+        let copies = place.0.join("chats").join(FOLDER);
+        assert_eq!(
+            fs::read_dir(copies).unwrap().count(),
+            1,
+            "a.txt is copied only once"
+        );
         undo.settle();
         undo.swap();
         assert_alike(&place.everything(), &before);
     }
 
     #[test]
-    fn a_large_file_comes_back() {
+    fn a_file_of_any_size_comes_back() {
         let place = Place::new("undo-large");
         place.write("large", "the start");
         let file = fs::File::options().write(true).open(place.file("large"));
-        file.unwrap().set_len(LARGE_FILE + 1).unwrap();
+        file.unwrap().set_len(400_000_000).unwrap();
         let before = place.everything();
         let mut undo = Undo::default();
         place.run(&mut undo, "echo small > DIR/large");
@@ -922,26 +939,33 @@ mod tests {
         assert!(start.starts_with(b"the start"));
     }
 
-    /// Run it with `TMPDIR` on btrfs or XFS to see such a file kept.
     #[test]
-    fn a_huge_file_is_kept_only_where_that_takes_no_room() {
-        let place = Place::new("undo-huge");
-        place.write("huge", "the start");
-        let huge = place.file("huge");
-        let file = fs::File::options().write(true).open(&huge).unwrap();
-        file.set_len(MOST_BYTES + 1).unwrap();
-        let takes_no_room = clone_file(&huge, &place.0.join("try")).is_ok();
-        println!("A copy takes no room here: {takes_no_room}");
-        let before = place.everything();
-        let mut undo = Undo::default();
-        place.run(&mut undo, "echo small > DIR/huge");
-        undo.settle();
-        undo.swap();
-        if takes_no_room {
-            assert_alike(&place.everything(), &before);
-        } else {
-            assert_eq!(place.read("huge").unwrap(), "small\n");
-        }
+    fn a_copy_that_is_given_up_leaves_nothing() {
+        let place = Place::new("undo-given-up");
+        place.write("a.txt", "one");
+        let chats = place.0.join("chats");
+        let input = json!({"file_path": place.file("a.txt")});
+        let copying = Copying::new();
+        copying.give_up();
+        let kept = Kept::copy(
+            touched_by("Edit", &input, &chats),
+            &chats.join(FOLDER),
+            &copying,
+        );
+        assert!(kept.unsure && kept.paths.is_empty());
+        assert!(!chats.join(FOLDER).exists());
+    }
+
+    #[test]
+    fn half_a_folder_is_not_kept() {
+        let place = Place::new("undo-half");
+        place.write("deep/a.txt", "one");
+        place.write("deep/b.txt", "two");
+        let mut found = place.everything();
+        fs::remove_file(place.file("deep/b.txt")).unwrap();
+        let mut store = Store::new(&place.0.join("chats").join(FOLDER));
+        assert!(store.keep_all(&mut found, &Copying::new()).is_err());
+        assert_eq!(fs::read_dir(&store.folder).unwrap().count(), 0);
     }
 
     #[test]
@@ -1040,7 +1064,11 @@ mod tests {
         );
         assert!(!touched.by_command && !touched.is_nothing());
         let mut undo = Undo::default();
-        undo.add(Kept::copy(touched, &place.0.join("chats").join(FOLDER)));
+        undo.add(Kept::copy(
+            touched,
+            &place.0.join("chats").join(FOLDER),
+            &Copying::new(),
+        ));
         place.write("real.txt", "two");
         undo.settle();
         assert!(!undo.may_miss_some());
@@ -1062,7 +1090,11 @@ mod tests {
             small.display()
         );
         let touched = touched_by("Bash", &json!({"command": command}), &place.0.join("chats"));
-        let kept = Kept::copy(touched, &place.0.join("chats").join(FOLDER));
+        let kept = Kept::copy(
+            touched,
+            &place.0.join("chats").join(FOLDER),
+            &Copying::new(),
+        );
         assert!(kept.unsure && !kept.before.contains_key(&place.file("1")));
         assert!(matches!(kept.before[&small], State::File(_, Some(_))));
     }

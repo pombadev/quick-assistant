@@ -21,6 +21,7 @@ mod pty;
 mod remote;
 mod robot;
 mod settings;
+mod settings_screen;
 mod shapes;
 mod terminal;
 mod text;
@@ -40,7 +41,7 @@ use claude::Claude;
 use drop::Drops;
 use ears::{Called, Ears, Until};
 use flight::{Flight, Route, Way};
-use job::{Job, Phase, Told};
+use job::{Job, Phase, Rules, Told};
 use mode::{Decision, Mode};
 use mouse::MouseWatch;
 use panel::{Panel, Screen, Spot, Touch};
@@ -48,6 +49,7 @@ use place::{Moved, ScreenArea};
 use remote::Order;
 use robot::{Mood, Robot};
 use settings::Settings;
+use settings_screen::{Change, Now, SettingsScreen};
 use smithay_client_toolkit::{
     output::OutputState,
     reexports::{
@@ -69,12 +71,12 @@ use smithay_client_toolkit::{
 };
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 use terminal::{News, Terminal};
 use tiny_skia::{Pixmap, PixmapMut, PixmapPaint, Transform};
-use tray::{Choice, Icon};
-use undo::{Kept, Undo};
+use tray::Choice;
+use undo::{Copying, Kept, Undo};
 use welcome::{Answers, Step, Welcome};
 
 const ROBOT_SCALE: f32 = 0.85;
@@ -103,6 +105,7 @@ quick-assistant talk-end      the keys were let go: after a hold, answer; after 
 quick-assistant ask WORDS     ask something right away
 quick-assistant hide          put it away
 quick-assistant mode [MODE]   show or set the mode: ask, always yes, always no, afk
+quick-assistant settings      open the settings
 quick-assistant wake [on|off] show or set listening for its name all the time
 quick-assistant chats [WORDS] search what was said in earlier chats
 quick-assistant remember NOTE add a note about you, read at the start of every chat
@@ -125,7 +128,9 @@ pub enum Event {
     Selected(Option<String>),
     Dropped(Vec<PathBuf>),
     /// The files this question is about to change have been copied.
-    Kept(u64, Box<(Question, Kept)>),
+    Kept(u64, Box<(Arc<Copying>, Kept)>),
+    /// The names are of what could not be put back.
+    Undone(u64, Box<(Undo, Vec<String>)>),
     Pictured(Option<Picture>),
     TerminalSaid(u64),
     TerminalEnded(u64),
@@ -206,7 +211,7 @@ pub struct App {
     pub terminal_changed: bool,
     pub mouse_in_terminal: bool,
     pub mouse_is_down_in_terminal: bool,
-    /// Asked while the terminal was still closing.
+    /// Asked while the terminal was still closing, or while files were being put back.
     held_words: Option<String>,
     robot_drawn: Instant,
     robot_is_home: bool,
@@ -236,11 +241,9 @@ pub struct App {
     is_set_up: bool,
     /// The questions of the first start, while they are on the card.
     welcome: Option<Welcome>,
-    /// The highlighted mode while the list of modes is on the card.
+    settings_screen: Option<SettingsScreen>,
     /// What undo will do, while the card asks whether to do it.
     undoing: Option<Vec<Line>>,
-    /// The last changes of a chat that is gone.
-    last_undo: Option<Undo>,
     shown_since: Instant,
     drops: Option<Drops>,
     pub dropping: bool,
@@ -250,7 +253,6 @@ pub struct App {
     hands_free: bool,
     talk_began: Instant,
     always_listens: bool,
-    icon: Icon,
     look: Option<Look>,
     picture: Option<Picture>,
 }
@@ -297,7 +299,7 @@ fn run() -> Result<(), String> {
         })
         .map_err(|e| e.to_string())?;
     remote::listen(events.clone())?;
-    let icon = tray::show_icon(events.clone());
+    tray::show_icon(events.clone());
 
     let ears = Ears::new(remote::folder(), events.clone());
     let now = Instant::now();
@@ -357,15 +359,14 @@ fn run() -> Result<(), String> {
         settings,
         is_set_up,
         welcome: None,
+        settings_screen: None,
         undoing: None,
-        last_undo: None,
         shown_since: now,
         dropping: false,
         ears,
         hands_free: false,
         talk_began: now,
         always_listens: false,
-        icon,
         look: None,
         picture: None,
     };
@@ -375,9 +376,8 @@ fn run() -> Result<(), String> {
         app.job.show_talk(earlier.talk);
     }
     if chat_folder().join(ALWAYS_LISTENS).exists() {
-        app.listen_always(true);
+        app.job.problem = app.listen_always(true).err();
     }
-    app.tell_bar();
     if !is_set_up {
         let _ = app.events.send(Event::FirstStart);
     }
@@ -393,6 +393,19 @@ fn chat_folder() -> PathBuf {
     let state = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from);
     let home = || PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/state");
     state.unwrap_or_else(home).join("quick-assistant")
+}
+
+/// The way file managers write it: 1 GB is 1000 MB.
+fn size_in_words(bytes: u64) -> String {
+    let in_units = |unit: f64| (bytes as f64 / unit).max(0.1);
+    match bytes {
+        999_500_000.. => match in_units(1e9) {
+            few if few < 9.95 => format!("{few:.1} GB"),
+            many => format!("{many:.0} GB"),
+        },
+        999_500.. => format!("{:.0} MB", in_units(1e6)),
+        _ => format!("{:.0} kB", in_units(1e3).ceil()),
+    }
 }
 
 fn robot_size() -> (u32, u32) {
@@ -469,11 +482,21 @@ impl App {
         if self.mode != Mode::Away {
             let is_old = |job: &Job| !job.is_busy() && job.last_used.elapsed() > CHAT_KEPT_FOR;
             while let Some(at) = self.parked.iter().position(is_old) {
-                let old = self.parked.remove(at);
-                self.let_go_of(old);
+                self.parked.remove(at).delete_backup();
             }
         }
         self.refresh_card();
+    }
+
+    fn rules(&self) -> Rules {
+        Rules {
+            mode: self.mode,
+            copies: self
+                .settings
+                .backs_up
+                .then(|| chat_folder().join(undo::FOLDER)),
+            events: self.events.clone(),
+        }
     }
 
     fn ask_waiting_questions(&mut self) {
@@ -481,12 +504,10 @@ impl App {
             |job: &mut Job| matches!(job.phase, Phase::Working) && !job.waiting.is_empty();
         // Letting go of a sender wakes the main loop, so taking one on every round would keep it awake for ever.
         if self.every_job().any(has_waiting) {
-            let (mode, events) = (self.mode, self.events.clone());
+            let rules = self.rules();
             let told: Vec<(u64, Told)> = self
                 .every_job()
-                .filter_map(|job| {
-                    has_waiting(job).then(|| (job.number, job.next_question(mode, &events)))
-                })
+                .filter_map(|job| has_waiting(job).then(|| (job.number, job.next_question(&rules))))
                 .collect();
             for (number, told) in told {
                 self.was_told(number, told);
@@ -508,18 +529,10 @@ impl App {
     fn happened(&mut self, event: Event) {
         match event {
             Event::Order(order, reply) => self.obey(order, reply),
-            Event::BarIconClicked if self.is_in_use() => self.hide(),
+            Event::BarIconClicked if self.is_in_use() => self.close(),
             Event::BarIconClicked | Event::ChosenInBar(Choice::Ask) => self.open_to_type(),
-            Event::ChosenInBar(Choice::Mode(mode)) => self.use_mode(mode),
-            Event::ChosenInBar(Choice::Ai(ai)) => self.use_ai(ai),
-            Event::ChosenInBar(Choice::AlwaysListen) => {
-                let wanted = !self.always_listens;
-                self.listen_always(wanted);
-                if self.always_listens != wanted {
-                    self.show(false);
-                }
-            }
-            Event::ChosenInBar(Choice::SetUp) | Event::FirstStart => {
+            Event::ChosenInBar(Choice::Settings) => self.open_settings(),
+            Event::FirstStart => {
                 self.open_to_type();
                 self.begin_welcome();
             }
@@ -551,6 +564,7 @@ impl App {
                     job.was_kept(*kept);
                 }
             }
+            Event::Undone(number, done) => self.undone(number, *done),
             Event::Pictured(picture) => self.pictured(picture),
             Event::TerminalSaid(number) => {
                 if let Some(terminal) = self
@@ -577,7 +591,7 @@ impl App {
 
     fn obey(&mut self, order: Order, reply: mpsc::Sender<String>) {
         match order {
-            Order::Type if self.is_in_use() && self.card.has_keyboard => self.hide(),
+            Order::Type if self.is_in_use() && self.card.has_keyboard => self.close(),
             Order::Type => self.open_to_type(),
             Order::Selected => {
                 let events = self.events.clone();
@@ -585,7 +599,8 @@ impl App {
             }
             Order::Talk => self.listen(),
             Order::TalkEnd => self.keys_let_go(),
-            Order::Hide => self.hide(),
+            Order::Hide => self.close(),
+            Order::Settings => self.open_settings(),
             Order::Mode(mode) => {
                 if let Some(mode) = mode {
                     self.use_mode(mode);
@@ -593,27 +608,20 @@ impl App {
                 let _ = reply.send(self.mode.name().to_owned());
             }
             Order::Wake(wanted) => {
-                if let Some(wanted) = wanted {
-                    self.listen_always(wanted);
-                }
+                let done = wanted.map_or(Ok(()), |wanted| self.listen_always(wanted));
                 let [hey, okay] = name::calls(&self.settings.assistant);
                 let state = if self.always_listens {
                     format!("Listening for \"{hey}\" and \"{okay}\"")
                 } else {
                     "Off".into()
                 };
-                let problem = self
-                    .job
-                    .problem
-                    .clone()
-                    .filter(|_| wanted == Some(true) && !self.always_listens);
-                let _ = reply.send(problem.unwrap_or(state));
+                let _ = reply.send(done.err().unwrap_or(state));
             }
             Order::Point(..) if self.mode == Mode::Away => {
                 let _ = reply.send("The user is away, so there is nobody to show this to.".into());
             }
             Order::Ask(words) => {
-                self.leave_welcome();
+                self.leave_screens();
                 self.notice = false;
                 let needs_own_chat = self.job.is_busy() && self.terminal.is_none();
                 let has_place = !needs_own_chat || self.start_another();
@@ -877,6 +885,7 @@ impl App {
     }
 
     fn open_to_type(&mut self) {
+        self.leave_settings();
         self.make_way();
         self.send_keys_to_terminal(false);
         self.show(true);
@@ -892,11 +901,25 @@ impl App {
         if self.folds_again {
             self.fold()
         } else {
-            self.hide()
+            self.close()
         }
     }
 
+    /// The user is done with what the box showed, so its copies for undo go. What is done but not seen keeps them.
+    pub fn close(&mut self) {
+        if self.is_in_use() && self.welcome.is_none() && self.settings_screen.is_none() {
+            self.job.unseen = false;
+        }
+        for job in self.every_job() {
+            if !job.is_busy() && !job.unseen {
+                job.delete_backup();
+            }
+        }
+        self.hide();
+    }
+
     fn hide(&mut self) {
+        self.leave_settings();
         self.stop_talking();
         self.open = false;
         (self.folded, self.unfolding, self.folds_again) = (false, false, false);
@@ -1364,7 +1387,8 @@ impl App {
     fn put_in_box(&mut self, job: Job) {
         self.stop_talking();
         let mut old = std::mem::replace(&mut self.job, job);
-        old.draft = self.card.typed();
+        // Words that wait for files to be put back wait in their own chat.
+        old.draft = self.held_words.take().unwrap_or_else(|| self.card.typed());
         self.card.clear_input();
         self.card.insert(&std::mem::take(&mut self.job.draft));
         self.card.forget_detail();
@@ -1379,7 +1403,7 @@ impl App {
 
     fn park(&mut self, mut job: Job) {
         if job.is_blank() && job.draft.is_empty() && job.attached.is_empty() {
-            return self.let_go_of(job);
+            return job.delete_backup();
         }
         if !job.is_busy() {
             job.ai = None;
@@ -1388,14 +1412,7 @@ impl App {
         if self.parked.len() > MOST_LISTED
             && let Some(at) = self.parked.iter().position(|job| !job.is_busy())
         {
-            let oldest = self.parked.remove(at);
-            self.let_go_of(oldest);
-        }
-    }
-
-    fn let_go_of(&mut self, job: Job) {
-        if job.undo.has_changes() {
-            self.last_undo = Some(job.undo);
+            self.parked.remove(at).delete_backup();
         }
     }
 
@@ -1477,7 +1494,7 @@ impl App {
         }
         self.notice = false;
         self.open_to_type();
-        self.leave_welcome();
+        self.leave_screens();
         match text {
             Some(text) => {
                 self.job.problem = None;
@@ -1496,7 +1513,7 @@ impl App {
         if !self.is_in_use() || !self.card.has_keyboard {
             self.open_to_type();
         }
-        self.leave_welcome();
+        self.leave_screens();
         self.job.problem = files
             .is_empty()
             .then(|| "I can only take files and folders.".into());
@@ -1513,27 +1530,38 @@ impl App {
 
     // ---- undo
 
-    fn undo(&mut self) -> Option<&mut Undo> {
-        let own = Some(&mut self.job.undo).filter(|undo| undo.has_changes());
-        own.or(self.last_undo.as_mut())
-    }
-
     fn ask_to_undo(&mut self) {
         self.shown_since = Instant::now();
         self.card.forget_detail();
-        self.undoing = self.undo().map(|undo| undo.plan());
-        if self.undoing.is_none() {
+        if self.job.undo.has_changes() {
+            self.undoing = Some(self.job.undo.plan());
+        } else {
             self.job.problem = Some("There is nothing I can undo.".into());
         }
     }
 
+    /// Large files take a while, so this goes on in the background.
     fn do_undo(&mut self) {
         self.undoing = None;
-        let is_own = self.job.undo.has_changes();
-        let Some(undo) = self.undo() else { return };
-        let failed = undo.swap();
-        let are_undone = undo.are_undone();
-        let (said, for_ai) = if are_undone {
+        if !self.job.undo.has_changes() {
+            return;
+        }
+        let mut undo = std::mem::take(&mut self.job.undo);
+        self.job.is_undoing = true;
+        let (number, events) = (self.job.number, self.events.clone());
+        std::thread::spawn(move || {
+            let failed = undo.swap();
+            let _ = events.send(Event::Undone(number, Box::new((undo, failed))));
+        });
+    }
+
+    fn undone(&mut self, number: u64, (undo, failed): (Undo, Vec<String>)) {
+        let is_open = self.open;
+        let is_in_box = self.job.number == number;
+        let Some(job) = self.every_job().find(|job| job.number == number) else {
+            return;
+        };
+        let (said, for_ai) = if undo.are_undone() {
             (
                 "Done. It is back to how it was.",
                 "The user undid the file changes of your last request.",
@@ -1544,15 +1572,21 @@ impl App {
                 "The user undid your file changes, then made them again.",
             )
         };
-        self.job.problem = Some(match failed.as_slice() {
+        job.problem = Some(match failed.as_slice() {
             [] => said.to_owned(),
             names => format!(
                 "I could not do this for {}. The rest is done.",
                 names.join(", ")
             ),
         });
-        if is_own {
-            self.job.was_undone = Some(for_ai);
+        job.was_undone = Some(for_ai);
+        job.is_undoing = false;
+        job.undo = undo;
+        if !is_open {
+            job.delete_backup();
+        }
+        if is_in_box && let Some(words) = self.held_words.take() {
+            self.submit(&words);
         }
     }
 
@@ -1594,8 +1628,11 @@ impl App {
 
     fn forget_chat(&mut self) {
         self.jobs_started += 1;
-        let old = std::mem::replace(&mut self.job, Job::new(self.jobs_started));
-        self.let_go_of(old);
+        let mut old = std::mem::replace(&mut self.job, Job::new(self.jobs_started));
+        old.delete_backup();
+        if old.is_undoing {
+            self.held_words = None;
+        }
         chats::close(&chat_folder());
         self.undoing = None;
         self.picture = None;
@@ -1606,6 +1643,10 @@ impl App {
         self.job.last_used = Instant::now();
         self.go_home();
         let words = words.trim();
+        if self.job.is_undoing {
+            self.held_words = Some(words.to_owned());
+            return;
+        }
         if let Some(terminal) = &mut self.terminal {
             if terminal.is_closing() {
                 self.held_words = Some(words.to_owned());
@@ -1627,6 +1668,9 @@ impl App {
             }
             _ => {}
         }
+        if !self.job.is_busy() {
+            self.job.delete_backup();
+        }
         let attached = std::mem::take(&mut self.job.attached);
         self.job.ask(attach::as_asked(words, &attached));
         self.job
@@ -1638,7 +1682,7 @@ impl App {
         self.job.waiting.clear();
         self.wake_ai();
         if self.job.turns > 0 {
-            self.job.tell_ai(|ai| ai.stop_working());
+            self.job.stop_working();
         }
         self.job.turns += 1;
         self.job.rest_is_approved = false;
@@ -1681,7 +1725,7 @@ impl App {
     }
 
     fn ai_says(&mut self, connection: u64, reply: Reply) {
-        let (mode, events) = (self.mode, self.events.clone());
+        let rules = self.rules();
         let is_from = |job: &&mut Job| {
             job.ai
                 .as_ref()
@@ -1690,7 +1734,7 @@ impl App {
         let Some(job) = self.every_job().find(is_from) else {
             return;
         };
-        let (number, told) = (job.number, job.hear(reply, mode, &events));
+        let (number, told) = (job.number, job.hear(reply, &rules));
         self.was_told(number, told);
     }
 
@@ -1712,7 +1756,7 @@ impl App {
         if self.job.asking().is_none() {
             return;
         }
-        self.leave_welcome();
+        self.leave_screens();
         self.notice = false;
         self.undoing = None;
         self.card.forget_detail();
@@ -1730,7 +1774,6 @@ impl App {
         if self.is_set_up {
             self.settings.save();
         }
-        self.tell_bar();
         if self.terminal.is_some() {
             return;
         }
@@ -1750,7 +1793,6 @@ impl App {
             self.settings.mode = mode;
             self.settings.save();
         }
-        self.tell_bar();
         self.job.last_used = Instant::now();
         self.card_changed = true;
         for job in self.every_job() {
@@ -1806,7 +1848,8 @@ impl App {
             &title
         };
         if let Some(question) = self.take_question(status) {
-            self.job.allow(question, &self.events);
+            let rules = self.rules();
+            self.job.allow(question, &rules);
         }
     }
 
@@ -1918,13 +1961,16 @@ impl App {
 
     fn finished(&mut self, number: u64) {
         let (is_in_box, is_in_use) = (number == self.job.number, self.is_in_use());
+        // They close together with the box, so the note about it comes then.
+        let settings = self.settings_screen.as_ref();
+        let is_behind_settings = settings.is_some_and(|screen| !screen.box_was_open);
         let Some(job) = self.every_job().find(|job| job.number == number) else {
             return;
         };
         if !is_in_box {
             job.ai = None;
         }
-        job.unseen = !is_in_use;
+        job.unseen = !is_in_use || is_behind_settings;
         if !is_in_use && self.terminal.is_none() && self.mode != Mode::Away {
             self.shown_since = Instant::now();
             self.notice = true;
@@ -1946,7 +1992,7 @@ impl App {
 
     fn show_listening(&mut self, hands_free: bool) {
         (self.hands_free, self.talk_began) = (hands_free, Instant::now());
-        self.leave_welcome();
+        self.leave_screens();
         self.make_way();
         self.show(false);
         self.job.phase = match std::mem::take(&mut self.job.phase) {
@@ -1999,21 +2045,21 @@ impl App {
         ) {
             self.job.back_from_listening();
         }
-        self.leave_welcome();
+        self.leave_screens();
         self.notice = false;
         self.show(false);
         self.job.problem = Some(problem);
     }
 
     /// Stays set when the computer restarts.
-    fn listen_always(&mut self, wanted: bool) {
+    fn listen_always(&mut self, wanted: bool) -> Result<(), String> {
         let called = wanted
             .then(|| Called::new(&self.settings.assistant))
             .transpose();
-        let called = called.unwrap_or_else(|problem| {
-            self.job.problem = Some(problem);
-            None
-        });
+        let (called, done) = match called {
+            Ok(called) => (called, Ok(())),
+            Err(problem) => (None, Err(problem)),
+        };
         self.always_listens = called.is_some();
         let _ = std::fs::create_dir_all(chat_folder());
         let mark = chat_folder().join(ALWAYS_LISTENS);
@@ -2023,18 +2069,7 @@ impl App {
             std::fs::remove_file(mark)
         };
         self.ears.wake_on(called);
-        self.tell_bar();
-    }
-
-    fn tell_bar(&self) {
-        let [hey, _] = name::calls(&self.settings.assistant);
-        let phrase = ears::can_listen_for_name().then_some(hey);
-        self.icon.show(tray::Settings {
-            mode: self.mode,
-            ai: self.settings.ai,
-            always_listens: self.always_listens,
-            phrase,
-        });
+        done
     }
 
     fn heard(&mut self, words: Option<String>) {
@@ -2084,7 +2119,7 @@ impl App {
             listens: knows_listening.then_some(self.always_listens),
             mode: self.mode,
         };
-        let draft = self.leave_welcome().unwrap_or_else(|| self.card.typed());
+        let draft = self.leave_screens().unwrap_or_else(|| self.card.typed());
         self.undoing = None;
         self.welcome = Some(Welcome::new(answers, draft));
         self.fill_welcome_field();
@@ -2101,12 +2136,20 @@ impl App {
     }
 
     /// Something else needs the box. Gives back what was typed there before.
-    fn leave_welcome(&mut self) -> Option<String> {
-        let welcome = self.welcome.take()?;
-        self.card.clear_input();
-        self.card.insert(&welcome.draft);
-        self.card_changed = true;
+    fn leave_screens(&mut self) -> Option<String> {
+        let settings = self.leave_settings();
+        let Some(welcome) = self.welcome.take() else {
+            return settings;
+        };
+        self.put_back_draft(&welcome.draft);
         Some(welcome.draft)
+    }
+
+    fn put_back_draft(&mut self, draft: &str) {
+        self.card.clear_input();
+        self.card.insert(draft);
+        self.card.scroll_to_top();
+        self.card_changed = true;
     }
 
     pub fn go_on_in_welcome(&mut self) {
@@ -2122,7 +2165,7 @@ impl App {
             return;
         }
         if welcome.step == Step::Done {
-            self.leave_welcome();
+            self.leave_screens();
             return;
         }
         welcome.go(1);
@@ -2153,17 +2196,148 @@ impl App {
             assistant,
             owner,
             mode,
-            ai: self.settings.ai,
+            ..self.settings.clone()
         };
         self.settings.save();
         self.is_set_up = true;
         self.use_mode(mode);
-        self.listen_always(listens == Some(true));
-        // The AI is told the names when it starts.
+        if let Err(problem) = self.listen_always(listens == Some(true)) {
+            self.job.problem = Some(problem);
+        }
+        self.tell_ai_the_names();
+    }
+
+    /// It is told them when it starts.
+    fn tell_ai_the_names(&mut self) {
         if !self.job.is_busy() && self.terminal.is_none() {
             self.job.ai = None;
             self.wake_ai();
         }
+    }
+
+    // ---- the settings
+
+    fn open_settings(&mut self) {
+        let box_was_open = self.is_in_use();
+        let folds_again = self.folded || self.folds_again;
+        if box_was_open && self.settings_screen.is_some() {
+            return;
+        }
+        // A note that something is done stays for later.
+        self.notice = false;
+        self.send_keys_to_terminal(false);
+        self.stop_talking();
+        self.show(true);
+        self.folds_again = folds_again;
+        let draft = self.leave_screens().unwrap_or_else(|| self.card.typed());
+        self.undoing = None;
+        self.settings_screen = Some(SettingsScreen::new(draft, box_was_open));
+        self.fill_settings_field();
+    }
+
+    fn fill_settings_field(&mut self) {
+        self.card.clear_input();
+        let screen = self.settings_screen.as_ref();
+        if let Some(words) = screen.and_then(|screen| screen.field(&self.settings)) {
+            self.card.insert(words);
+            self.card.select_all();
+        }
+        self.card.scroll_to_top();
+        self.card_changed = true;
+    }
+
+    fn leave_settings(&mut self) -> Option<String> {
+        let screen = self.settings_screen.take()?;
+        self.put_back_draft(&screen.draft);
+        Some(screen.draft)
+    }
+
+    /// Saves the name in the field or, without one, closes the settings.
+    pub fn go_on_in_settings(&mut self) {
+        let typed = self.card.typed();
+        let Some(screen) = &mut self.settings_screen else {
+            return;
+        };
+        if screen.is_naming() {
+            let change = screen.end_naming(Some(&typed), &self.settings);
+            self.change_setting(change);
+            return self.fill_settings_field();
+        }
+        let stays = screen.box_was_open || self.job.asking().is_some();
+        self.leave_settings();
+        if stays {
+            self.job.unseen = false;
+        } else if self.finished_unseen().is_empty() {
+            self.put_away();
+        } else {
+            self.shown_since = Instant::now();
+            self.notice = true;
+        }
+    }
+
+    pub fn go_back_in_settings(&mut self) {
+        match &mut self.settings_screen {
+            Some(screen) if screen.is_naming() => {
+                screen.end_naming(None, &self.settings);
+                self.fill_settings_field();
+            }
+            _ => self.go_on_in_settings(),
+        }
+    }
+
+    fn set(&mut self, line: usize, choice: usize) {
+        let Some(screen) = &mut self.settings_screen else {
+            return;
+        };
+        let change = screen.set(line, choice);
+        if screen.is_naming() {
+            self.fill_settings_field();
+        }
+        self.change_setting(change);
+    }
+
+    fn change_setting(&mut self, change: Option<Change>) {
+        let Some(change) = change else { return };
+        self.is_set_up = true;
+        let done = match change {
+            Change::Names { assistant, owner } => {
+                (self.settings.assistant, self.settings.owner) = (assistant, owner);
+                self.tell_ai_the_names();
+                // It listens for the new name from now on, if it can.
+                match self.always_listens {
+                    true => self.listen_always(true),
+                    false => Ok(()),
+                }
+            }
+            Change::Ai(ai) => {
+                self.use_ai(ai);
+                Ok(())
+            }
+            Change::Mode(mode) => {
+                self.use_mode(mode);
+                Ok(())
+            }
+            Change::Listens(wanted) => self.listen_always(wanted),
+            Change::BacksUp(wanted) => {
+                self.settings.backs_up = wanted;
+                Ok(())
+            }
+        };
+        self.settings.save();
+        if let Some(screen) = &mut self.settings_screen {
+            screen.problem = done.err();
+        }
+        self.card_changed = true;
+    }
+
+    pub fn has_settings_open(&self) -> bool {
+        self.settings_screen.is_some()
+    }
+
+    /// The settings have a field only while a name is being changed.
+    pub fn is_changing_a_name(&self) -> bool {
+        let screen = self.settings_screen.as_ref();
+        screen.is_some_and(SettingsScreen::is_naming)
     }
 
     pub fn welcome(&mut self) -> Option<&mut Welcome> {
@@ -2173,8 +2347,11 @@ impl App {
     pub fn pressed(&mut self, press: Press) {
         match press {
             Press::Close if self.notice => self.put_away(),
-            Press::Close => self.hide(),
+            Press::Close => self.close(),
             Press::Fold => self.fold(),
+            Press::Next if self.has_settings_open() => self.go_on_in_settings(),
+            Press::Back if self.has_settings_open() => self.go_back_in_settings(),
+            Press::Set(line, choice) => self.set(line, choice),
             Press::Next => self.go_on_in_welcome(),
             Press::Back if self.welcome.is_some() => self.go_back_in_welcome(),
             Press::Pick(choice) if self.welcome.is_some() => {
@@ -2184,7 +2361,7 @@ impl App {
             }
             Press::Stop => {
                 self.job.stopped = true;
-                self.job.tell_ai(|ai| ai.stop_working());
+                self.job.stop_working();
             }
             Press::NewChat => self.start_new_chat(),
             Press::StopListening => self.stop_listening(),
@@ -2195,7 +2372,7 @@ impl App {
             }
             Press::Job(number) => self.bring(number),
             Press::Detach(at) if at < self.job.attached.len() => drop(self.job.attached.remove(at)),
-            Press::Detach(_) | Press::Set(..) => {}
+            Press::Detach(_) => {}
             Press::Ready(words) => self.submit(words),
             Press::AskToUndo => self.ask_to_undo(),
             Press::Undo if self.shown_since.elapsed() > TOO_SOON_TO_CLICK => self.do_undo(),
@@ -2230,6 +2407,7 @@ impl App {
     fn open_terminal(&mut self) {
         self.job.ai = None;
         self.job.problem = None;
+        self.job.delete_backup();
         self.go_home();
         self.start_terminal();
         if self.terminal.is_none() {
@@ -2534,6 +2712,14 @@ impl App {
         if let Some(welcome) = &self.welcome {
             return welcome.content(&self.card.typed());
         }
+        if let Some(screen) = &self.settings_screen {
+            let now = Now {
+                settings: &self.settings,
+                mode: self.mode,
+                listens: self.always_listens,
+            };
+            return screen.content(&now, &self.card.typed());
+        }
         if let Some(plan) = &self.undoing {
             return self.undo_content(plan);
         }
@@ -2579,14 +2765,8 @@ impl App {
     }
 
     fn undo_content(&self, plan: &[Line]) -> Content {
-        let undo = if self.job.undo.has_changes() {
-            Some(&self.job.undo)
-        } else {
-            self.last_undo.as_ref()
-        };
-        let is_redo = undo.is_some_and(Undo::are_undone);
         let missed = "Commands ran as well. I kept only the files they named, so something else may stay changed.";
-        let (headline, yes) = if is_redo {
+        let (headline, yes) = if self.job.undo.are_undone() {
             ("Make these changes again?", "Redo")
         } else {
             ("Undo these changes?", "Undo")
@@ -2594,7 +2774,7 @@ impl App {
         Content {
             headline: headline.into(),
             detail: plan.to_vec(),
-            note: if undo.is_some_and(Undo::may_miss_some) {
+            note: if self.job.undo.may_miss_some() {
                 missed.into()
             } else {
                 String::new()
@@ -2632,7 +2812,9 @@ impl App {
             Phase::Working => Content {
                 past: self.job.earlier.clone(),
                 asked,
-                status: if self.job.answer.is_empty() {
+                status: if let Some(bytes) = self.job.backing_up() {
+                    format!("Backing up {}", size_in_words(bytes))
+                } else if self.job.answer.is_empty() {
                     self.job.status.clone()
                 } else {
                     String::new()
@@ -2653,6 +2835,14 @@ impl App {
                     Button::new("New chat", Press::NewChat),
                     Button::new("Close terminal", Press::CloseTerminal),
                 ],
+                typing: true,
+                ..Content::default()
+            },
+            Phase::Idle if self.job.is_undoing => Content {
+                past: self.job.earlier.clone(),
+                asked,
+                answer: self.job.answer.clone(),
+                status: "Putting files back".into(),
                 typing: true,
                 ..Content::default()
             },
@@ -2930,6 +3120,23 @@ fn row(job: &Job) -> Row {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+
+    #[test]
+    fn sizes_are_short() {
+        let sizes = [
+            (1, "1 kB"),
+            (999_000, "999 kB"),
+            (999_999, "1 MB"),
+            (320_000_000, "320 MB"),
+            (999_999_999, "1.0 GB"),
+            (1_540_000_000, "1.5 GB"),
+            (9_990_000_000, "10 GB"),
+            (20_000_000_000, "20 GB"),
+        ];
+        for (bytes, words) in sizes {
+            assert_eq!(size_in_words(bytes), words);
+        }
+    }
 
     pub fn speed(name: &str, times: usize, mut work: impl FnMut()) {
         let mut taken: Vec<f64> = (0..times)

@@ -58,9 +58,12 @@ The niri shortcuts need niri 25.11 or newer. On other desktops, set your own sho
 `quick-assistant selected`.
 `quick-assistant help` lists everything else it can do.
 
-It asks before it does anything that needs your permission. To change that, right-click the robot in the top bar,
-or type or say `always yes`, `always no`, `afk` or `ask me`. Your choice stays after a restart. The top bar menu
-and `quick-assistant mode` show which one is on.
+**Settings:** right-click the robot in the top bar and choose **Settings**, or run `quick-assistant settings`. There you
+change the names, who answers, when it asks for permission, always listening, and backups. Every change counts at once.
+
+It asks before it does anything that needs your permission. To change that, open the settings, or type or say
+`always yes`, `always no`, `afk` or `ask me`. Your choice stays after a restart. The settings and
+`quick-assistant mode` show which one is on.
 
 **Calling it by its name.** With "Always listen" on, saying "Hey Assistant" or "Okay Assistant" works like
 tapping Super+S, and you can go on talking without a pause. **Stop listening** throws away what you said and leaves the
@@ -83,13 +86,10 @@ better. The same 32 computer-made American voices called each of these names:
 
 Your own voice may give other results, so try a name a few times before you settle on it.
 
-Turn "Always listen" on or off by right-clicking the robot in the top bar, or with `quick-assistant wake on` and
+Turn "Always listen" on or off in the settings, or with `quick-assistant wake on` and
 `quick-assistant wake off`. While it is on, the microphone is open all the time. When it notices something like its name, the last two seconds
 are turned into text on this computer to check for "hey" or "okay". Only what you say after that is sent to
 Claude, everything else is thrown away. Anyone near the microphone can use it, and it can sometimes wake by mistake.
-
-To change the names, always listening or the mode later, right-click the robot in the top bar and choose
-"Names and setup".
 
 The dash next to the closing cross puts the box into the robot's head, and only the head stays. Click the head
 to get the box back. It comes out by itself when Claude has a question or is done.
@@ -104,21 +104,24 @@ something lets Claude read it without asking again. Changing it still needs your
 open it again. Up to 4 can run at the same time. The others are listed at the top of the box; click one to
 open it. If the box is closed when something is done, a small note comes up; click it for the answer.
 
-**Undo:** when Claude changed files, an **Undo** button appears under the answer, or type `undo`. It lists what
-will be put back before doing it. It covers the last request that changed something, until the assistant
-restarts or that chat is gone. Know its limits:
+**Undo:** files are copied before Claude changes them. An **Undo** button then appears under the answer, or type
+`undo`. It lists what will be put back before doing it. The copies are deleted when you move on: when you ask the next
+thing, start a new chat, open the terminal or close the box. To have no copies at all, and no Undo, turn off "Back up
+files before changing them" in the settings. Know its limits:
 
 - It does not cover the built-in terminal. That runs the full Claude Code with your own settings, which may let
   it change files without asking. The mode does not apply there either.
 - For commands, it covers only files the command names. If others may have changed, it says so.
-- It skips anything over 300 MB or 5000 files, and files that are not yours.
+- There is no limit on size. Copying a very large file can take a while, unless the disk can share the contents (btrfs and
+  XFS do). The box then says how much it is backing up. **Stop** stops at once; the file being copied is
+  finished in the background and then deleted.
+- It skips folders with more than 5000 files, and files that are not yours.
 - It cannot take back installed programs, sent messages or anything done on a web page.
 
 The robot watches your mouse while it is on screen. It gets only the position, never a picture. Tested on niri
 26.12; where the desktop does not tell the position, the robot sees the mouse only over its own windows.
 
-**Another AI:** with `agy` installed, right-click the robot in the top bar and pick Claude or Antigravity under "Who
-answers new chats". A chat stays with the AI it began with, so picking another one starts a new chat. Questions, modes,
+**Another AI:** with `agy` installed, pick Claude or Antigravity under "Who answers new chats" in the settings. A chat stays with the AI it began with, so picking another one starts a new chat. Questions, modes,
 Undo, dropped files and looking at the screen work the same. What differs with Antigravity:
 
 - It cannot use your Chrome. It can search the web and open pages for you.
@@ -131,8 +134,8 @@ It is reached through the [Agent Client Protocol](https://agentclientprotocol.co
 ## Where things are kept
 
 - Chats: `~/.local/state/quick-assistant`
-- Copies for undo: `~/.local/state/quick-assistant/undo`, deleted when they are no longer needed
-- Names, mode and AI: `~/.config/quick-assistant/settings.json`
+- Copies for undo: `~/.local/state/quick-assistant/undo`, deleted when you move on
+- Names, mode, AI and backups: `~/.config/quick-assistant/settings.json`
 - What it knows about you: `~/.config/quick-assistant/about-you.md`
 
 If it does not start, look at `journalctl --user -u quick-assistant`.

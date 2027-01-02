@@ -3,16 +3,25 @@ use crate::ai::{Reply, RunningAi};
 use crate::asking::{Asking, Question};
 use crate::attach::{Attached, may_read};
 use crate::mode::{Decision, Mode};
-use crate::undo::{self, Kept, Undo};
+use crate::undo::{self, Copying, Kept, Undo};
 use crate::{Event, chat_folder, chats};
 use smithay_client_toolkit::reexports::calloop::channel::Sender;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Instant;
 
 /// Older ones are still in the record of chats.
 const MOST_EARLIER: usize = 100;
+
+/// What the user chose, for everything an AI wants to do.
+pub struct Rules {
+    pub mode: Mode,
+    /// Where files are copied to before they are changed. None if the user does not want that.
+    pub copies: Option<PathBuf>,
+    pub events: Sender<Event>,
+}
 
 #[derive(Default)]
 pub enum Phase {
@@ -59,7 +68,11 @@ pub struct Job {
     pub attached: Vec<Attached>,
     /// Files the user dropped on the assistant. The AI may read them without asking.
     pub given: Vec<PathBuf>,
+    /// What the AI was allowed to do, and does once its files are copied.
+    copying: Vec<(Arc<Copying>, Question)>,
     pub undo: Undo,
+    /// Files are being put back at this moment, and `undo` is away for that.
+    pub is_undoing: bool,
     pub was_undone: Option<&'static str>,
     /// Finished while the box was closed.
     pub unseen: bool,
@@ -87,7 +100,9 @@ impl Job {
             draft: String::new(),
             attached: vec![],
             given: vec![],
+            copying: vec![],
             undo: Undo::default(),
+            is_undoing: false,
             was_undone: None,
             unseen: false,
         }
@@ -163,7 +178,7 @@ impl Job {
         }
     }
 
-    pub fn hear(&mut self, reply: Reply, mode: Mode, events: &Sender<Event>) -> Told {
+    pub fn hear(&mut self, reply: Reply, rules: &Rules) -> Told {
         self.last_used = Instant::now();
         match reply {
             Reply::Started { chat } => self.chat = Some(chat),
@@ -180,13 +195,20 @@ impl Job {
                     self.status = status;
                 }
             }
-            Reply::Asks(question) if self.is_settled(&question) => self.allow(question, events),
+            Reply::Asks(question) if self.is_settled(&question) => self.allow(question, rules),
             Reply::Asks(question) => {
                 self.waiting.push_back(question);
-                return self.next_question(mode, events);
+                return self.next_question(rules);
             }
             Reply::NoLongerAsks(id) => {
                 self.waiting.retain(|question| question.id != id);
+                self.copying.retain(|(copying, question)| {
+                    let is_needed = question.id != id;
+                    if !is_needed {
+                        copying.give_up();
+                    }
+                    is_needed
+                });
                 if self.asking().is_some_and(|asking| asking.question.id == id) {
                     self.start_working("Thinking");
                 }
@@ -224,7 +246,7 @@ impl Job {
     }
 
     /// Settles waiting questions that need nobody, until one does.
-    pub fn next_question(&mut self, mode: Mode, events: &Sender<Event>) -> Told {
+    pub fn next_question(&mut self, rules: &Rules) -> Told {
         while matches!(self.phase, Phase::Working | Phase::Idle) {
             let Some(question) = self.waiting.pop_front() else {
                 break;
@@ -232,10 +254,10 @@ impl Job {
             let decision = if self.is_settled(&question) {
                 Decision::Allow
             } else {
-                mode.decide(&question)
+                rules.mode.decide(&question)
             };
             match decision {
-                Decision::Allow => self.allow(question, events),
+                Decision::Allow => self.allow(question, rules),
                 Decision::Refuse(why) => self.tell_ai(|ai| ai.refuse_because(&question, why)),
                 Decision::Show => {
                     self.phase = Phase::Asking(Asking::new(question));
@@ -247,30 +269,68 @@ impl Job {
     }
 
     /// Files that may change are copied first. Only then does the AI get its yes, in `was_kept`.
-    pub fn allow(&mut self, question: Question, events: &Sender<Event>) {
-        let touched = undo::touched_by(&question.tool, &question.input, &chat_folder());
+    pub fn allow(&mut self, question: Question, rules: &Rules) {
+        let mut touched = undo::touched_by(&question.tool, &question.input, &chat_folder());
         self.undo.ran_a_command |= touched.by_command;
-        if touched.is_nothing() {
+        self.undo.leave_out_kept(&mut touched);
+        let Some(store) = rules.copies.clone().filter(|_| !touched.is_nothing()) else {
             return self.tell_ai(|ai| ai.allow(&question));
-        }
-        let (number, events, store) = (
-            self.number,
-            events.clone(),
-            chat_folder().join(undo::FOLDER),
-        );
+        };
+        let (number, events) = (self.number, rules.events.clone());
+        let copying = Arc::new(Copying::new());
+        self.copying.push((copying.clone(), question));
         std::thread::spawn(move || {
-            let kept = Kept::copy(touched, &store);
-            let _ = events.send(Event::Kept(number, Box::new((question, kept))));
+            let kept = Kept::copy(touched, &store, &copying);
+            if !copying.is_given_up() {
+                let _ = events.send(Event::Kept(number, Box::new((copying, kept))));
+            }
         });
     }
 
-    pub fn was_kept(&mut self, (question, kept): (Question, Kept)) {
-        self.undo.add(kept);
-        self.tell_ai(|ai| ai.allow(&question));
+    pub fn was_kept(&mut self, (copying, kept): (Arc<Copying>, Kept)) {
+        let is_this = |(one, _): &(Arc<Copying>, Question)| Arc::ptr_eq(one, &copying);
+        if let Some(at) = self.copying.iter().position(is_this) {
+            let (_, question) = self.copying.remove(at);
+            self.undo.add(kept);
+            self.tell_ai(|ai| ai.allow(&question));
+        }
+    }
+
+    /// How many bytes are being copied, if that takes a while.
+    pub fn backing_up(&self) -> Option<u64> {
+        let sizes = self.copying.iter().map(|(copying, _)| copying);
+        sizes
+            .filter_map(|copying| copying.size_to_tell())
+            .reduce(|one, other| one + other)
+    }
+
+    fn give_up_copying(&mut self) -> Vec<Question> {
+        let given_up = self.copying.drain(..).map(|(copying, question)| {
+            copying.give_up();
+            question
+        });
+        given_up.collect()
+    }
+
+    pub fn stop_working(&mut self) {
+        for question in self.give_up_copying() {
+            self.tell_ai(|ai| ai.refuse_because(&question, "The user stopped this."));
+        }
+        self.tell_ai(|ai| ai.stop_working());
+    }
+
+    /// The user moves on, so the last changes can no longer be taken back.
+    pub fn delete_backup(&mut self) {
+        let old = std::mem::take(&mut self.undo);
+        if old.has_changes() {
+            // Large files take a while to delete.
+            std::thread::spawn(move || drop(old));
+        }
     }
 
     fn finish(&mut self, error: Option<String>) {
         self.waiting.clear();
+        self.give_up_copying();
         if !matches!(self.phase, Phase::Listening | Phase::Hearing) {
             self.phase = Phase::Idle;
         }
@@ -307,12 +367,116 @@ mod tests {
         job
     }
 
+    fn asking_me() -> Rules {
+        Rules {
+            mode: Mode::AskMe,
+            copies: None,
+            events: channel().0,
+        }
+    }
+
     fn choice(id: &str) -> Question {
         Question {
             id: id.into(),
             asks: vec![Ask::default()],
             ..Question::default()
         }
+    }
+
+    /// Writes down what it is told.
+    struct Listener(Rc<std::cell::RefCell<Vec<String>>>);
+
+    impl Listener {
+        fn hears(&self, what: &str) -> std::io::Result<()> {
+            self.0.borrow_mut().push(what.into());
+            Ok(())
+        }
+    }
+
+    impl RunningAi for Listener {
+        fn number(&self) -> u64 {
+            1
+        }
+        fn ai(&self) -> crate::ai::Ai {
+            crate::ai::Ai::Claude
+        }
+        fn say(&mut self, _: &str) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn stop_working(&mut self) -> std::io::Result<()> {
+            self.hears("stop")
+        }
+        fn allow(&mut self, _: &Question) -> std::io::Result<()> {
+            self.hears("yes")
+        }
+        fn refuse(&mut self, _: &Question, _: Option<&str>) -> std::io::Result<()> {
+            self.hears("no")
+        }
+        fn refuse_because(&mut self, _: &Question, _: &str) -> std::io::Result<()> {
+            self.hears("no")
+        }
+        fn answer_all(&mut self, _: &Question, _: &[String]) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// An AI that wants to change a file of the user, and what it was told since.
+    fn about_to_change_a_file(
+        name: &str,
+    ) -> (Job, Question, Rc<std::cell::RefCell<Vec<String>>>, Rules) {
+        let folder =
+            std::env::temp_dir().join(format!("quick-assistant-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.canonicalize().unwrap().join("a.txt");
+        std::fs::write(&file, "one").unwrap();
+        let question = Question {
+            id: "a".into(),
+            tool: "Edit".into(),
+            input: serde_json::json!({"file_path": file}),
+            ..Question::default()
+        };
+        let (mut job, heard) = (working(), Rc::default());
+        job.ai = Some(Box::new(Listener(Rc::clone(&heard))));
+        let rules = Rules {
+            copies: Some(folder.join("copies")),
+            ..asking_me()
+        };
+        (job, question, heard, rules)
+    }
+
+    fn remove_changed_file(question: &Question) {
+        let file = PathBuf::from(question.input["file_path"].as_str().unwrap());
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    #[test]
+    fn files_are_copied_before_the_yes_if_the_user_wants_that() {
+        let (mut job, question, heard, mut rules) = about_to_change_a_file("job-copies");
+        job.allow(question.clone(), &rules);
+        assert!(heard.borrow().is_empty());
+        let copying = job.copying[0].0.clone();
+        let touched = undo::touched_by("Edit", &question.input, &chat_folder());
+        let kept = Kept::copy(touched, rules.copies.as_ref().unwrap(), &copying);
+        job.was_kept((copying, kept));
+        assert_eq!(*heard.borrow(), ["yes"]);
+        (rules.copies, job.undo) = (None, Undo::default());
+        job.allow(question.clone(), &rules);
+        assert!(job.copying.is_empty());
+        assert_eq!(*heard.borrow(), ["yes", "yes"]);
+        remove_changed_file(&question);
+    }
+
+    #[test]
+    fn stopping_during_a_copy_never_says_yes() {
+        let (mut job, question, heard, rules) = about_to_change_a_file("job-stop");
+        job.allow(question.clone(), &rules);
+        let copying = job.copying[0].0.clone();
+        job.stop_working();
+        assert!(copying.is_given_up() && job.backing_up().is_none());
+        let kept = Kept::copy(undo::Touched::default(), &chat_folder(), &copying);
+        job.was_kept((copying, kept));
+        assert_eq!(*heard.borrow(), ["no", "stop"]);
+        remove_changed_file(&question);
     }
 
     #[test]
@@ -340,47 +504,38 @@ mod tests {
 
     #[test]
     fn questions_come_one_at_a_time() {
-        let (events, _inbox) = channel();
+        let rules = asking_me();
         let mut job = working();
-        assert_eq!(
-            job.hear(Reply::Asks(choice("a")), Mode::AskMe, &events),
-            Told::Asks
-        );
-        assert_eq!(
-            job.hear(Reply::Asks(choice("b")), Mode::AskMe, &events),
-            Told::Nothing
-        );
+        assert_eq!(job.hear(Reply::Asks(choice("a")), &rules), Told::Asks);
+        assert_eq!(job.hear(Reply::Asks(choice("b")), &rules), Told::Nothing);
         assert_eq!(job.asking().unwrap().question.id, "a");
-        job.hear(Reply::NoLongerAsks("a".into()), Mode::AskMe, &events);
-        assert_eq!(job.next_question(Mode::AskMe, &events), Told::Asks);
+        job.hear(Reply::NoLongerAsks("a".into()), &rules);
+        assert_eq!(job.next_question(&rules), Told::Asks);
         assert_eq!(job.asking().unwrap().question.id, "b");
     }
 
     #[test]
     fn questions_wait_while_the_user_talks() {
-        let (events, _inbox) = channel();
+        let rules = asking_me();
         let mut job = working();
         job.phase = Phase::Listening;
-        assert_eq!(
-            job.hear(Reply::Asks(choice("a")), Mode::AskMe, &events),
-            Told::Nothing
-        );
+        assert_eq!(job.hear(Reply::Asks(choice("a")), &rules), Told::Nothing);
         job.back_from_listening();
-        assert_eq!(job.next_question(Mode::AskMe, &events), Told::Asks);
+        assert_eq!(job.next_question(&rules), Told::Asks);
     }
 
     #[test]
     fn finishes_only_after_the_last_turn() {
-        let (events, _inbox) = channel();
+        let rules = asking_me();
         let mut job = working();
         job.turns = 2;
         assert_eq!(
-            job.hear(Reply::Finished { error: None }, Mode::AskMe, &events),
+            job.hear(Reply::Finished { error: None }, &rules),
             Told::Nothing
         );
-        job.hear(Reply::Words("42".into()), Mode::AskMe, &events);
+        job.hear(Reply::Words("42".into()), &rules);
         assert_eq!(
-            job.hear(Reply::Finished { error: None }, Mode::AskMe, &events),
+            job.hear(Reply::Finished { error: None }, &rules),
             Told::Finished
         );
         assert!(job.is_idle() && !job.is_busy() && job.answer == "42");

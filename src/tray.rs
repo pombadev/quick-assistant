@@ -2,12 +2,9 @@
 //! this speaks just enough of it to show one icon with a menu, and hear what is clicked. The menu has a standard
 //! of its own, "dbusmenu". The bar draws it.
 use crate::Event;
-use crate::ai::Ai;
-use crate::mode::Mode;
 use smithay_client_toolkit::reexports::calloop::channel::Sender;
 use std::io::{BufRead, BufReader, Error, Read, Result, Write};
 use std::os::unix::{fs::MetadataExt, net::UnixStream};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tiny_skia::Pixmap;
 
@@ -45,141 +42,31 @@ const LARGEST_MESSAGE: usize = 1 << 20;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Choice {
     Ask,
-    Mode(Mode),
-    Ai(Ai),
-    AlwaysListen,
-    SetUp,
+    Settings,
 }
 
-/// What the menu shows as chosen.
-#[derive(Clone, Default, PartialEq)]
-pub struct Settings {
-    pub mode: Mode,
-    pub ai: Ai,
-    pub always_listens: bool,
-    /// "Hey Assistant". None if this computer cannot listen for it.
-    pub phrase: Option<String>,
+/// The lines of the menu. The bar knows each by its place in the list, counted from 1.
+const ENTRIES: [(&str, Choice); 2] = [
+    ("Ask something", Choice::Ask),
+    ("Settings", Choice::Settings),
+];
+
+/// The menu never changes.
+const REVISION: u32 = 1;
+
+fn entry(id: u32) -> Option<(&'static str, Choice)> {
+    ENTRIES.get(id.checked_sub(1)? as usize).copied()
 }
 
-#[derive(Default)]
-struct Shared {
-    settings: Settings,
-    revision: u32,
-    outbox: Option<Outbox>,
-}
-
-#[derive(Clone, Default)]
-pub struct Icon(Arc<Mutex<Shared>>);
-
-impl Icon {
-    pub fn show(&self, settings: Settings) {
-        let mut shared = self.0.lock().unwrap();
-        if shared.settings == settings {
-            return;
-        }
-        shared.settings = settings;
-        shared.revision += 1;
-        let mut body = Packer::default();
-        body.number(shared.revision);
-        body.number(0);
-        if let Some(outbox) = &mut shared.outbox {
-            let fields = [
-                (1, "o", MENU_PLACE),
-                (2, "s", MENU),
-                (3, "s", "LayoutUpdated"),
-                (8, "g", "ui"),
-            ];
-            let _ = outbox.send(SIGNAL, &fields, None, &body);
-        }
-    }
-}
-
-pub fn show_icon(events: Sender<Event>) -> Icon {
-    let icon = Icon::default();
-    let shown = icon.clone();
+pub fn show_icon(events: Sender<Event>) {
     std::thread::spawn(move || {
         loop {
-            if let Err(error) = Bus::connect(&shown).and_then(|bus| bus.serve(&events)) {
+            if let Err(error) = Bus::connect().and_then(|bus| bus.serve(&events)) {
                 eprintln!("The icon in the top bar is not available: {error}");
             }
-            shown.0.lock().unwrap().outbox = None;
             std::thread::sleep(Duration::from_secs(30));
         }
     });
-    icon
-}
-
-/// One line of the menu. The bar knows it by its place in the list, counted from 1.
-#[derive(Debug, PartialEq)]
-struct Entry {
-    label: String,
-    choice: Option<Choice>,
-    /// How it is marked, and whether it is.
-    mark: Option<(&'static str, bool)>,
-}
-
-fn menu(settings: &Settings) -> Vec<Entry> {
-    let line = || Entry {
-        label: String::new(),
-        choice: None,
-        mark: None,
-    };
-    let mut entries = vec![
-        Entry {
-            label: "Ask something".into(),
-            choice: Some(Choice::Ask),
-            ..line()
-        },
-        line(),
-        Entry {
-            label: "When I need your permission".into(),
-            ..line()
-        },
-    ];
-    entries.extend(Mode::ALL.map(|mode| Entry {
-        label: mode.name().into(),
-        choice: Some(Choice::Mode(mode)),
-        mark: Some(("radio", mode == settings.mode)),
-    }));
-    let ais: Vec<Ai> = Ai::ALL
-        .into_iter()
-        .filter(|ai| *ai == settings.ai || ai.is_installed())
-        .collect();
-    if ais.len() > 1 {
-        entries.extend([
-            line(),
-            Entry {
-                label: "Who answers new chats".into(),
-                ..line()
-            },
-        ]);
-        entries.extend(ais.into_iter().map(|ai| Entry {
-            label: ai.name().into(),
-            choice: Some(Choice::Ai(ai)),
-            mark: Some(("radio", ai == settings.ai)),
-        }));
-    }
-    if let Some(phrase) = &settings.phrase {
-        entries.push(line());
-        entries.push(Entry {
-            label: format!("Always listen for \u{201c}{phrase}\u{201d}"),
-            choice: Some(Choice::AlwaysListen),
-            mark: Some(("checkmark", settings.always_listens)),
-        });
-    }
-    entries.push(line());
-    entries.push(Entry {
-        label: "Names and setup".into(),
-        choice: Some(Choice::SetUp),
-        ..line()
-    });
-    entries
-}
-
-impl Entry {
-    fn is_line(&self) -> bool {
-        self.label.is_empty()
-    }
 }
 
 /// Values laid out the way D-Bus wants them: little-endian, each lined up to its own size.
@@ -285,48 +172,30 @@ impl Packer {
         });
     }
 
-    /// The looks of the menu itself, or of one entry.
-    fn looks(&mut self, entry: Option<&Entry>) {
+    /// The looks of the menu itself, which has number 0, or of one entry.
+    fn looks(&mut self, id: u32) {
         self.list(8, |list| {
-            let mut text = |name: &str, value: &str| {
-                list.align(8);
-                list.text(name);
-                list.kind("s");
-                list.text(value);
+            let text = match (id, entry(id)) {
+                (0, _) => ("children-display", "submenu"),
+                (_, Some((label, _))) => ("label", label),
+                _ => return,
             };
-            let Some(entry) = entry else {
-                return text("children-display", "submenu");
-            };
-            if entry.is_line() {
-                return text("type", "separator");
-            }
-            // An underscore would mark the next letter as a shortcut.
-            text("label", &entry.label.replace('_', "__"));
-            if let Some((sort, _)) = entry.mark {
-                text("toggle-type", sort);
-            }
-            let mut number = |name: &str, kind: &str, value: bool| {
-                list.align(8);
-                list.text(name);
-                list.kind(kind);
-                list.number(value.into());
-            };
-            number("enabled", "b", entry.choice.is_some());
-            if let Some((_, is_marked)) = entry.mark {
-                number("toggle-state", "i", is_marked);
-            }
+            list.align(8);
+            list.text(text.0);
+            list.kind("s");
+            list.text(text.1);
         });
     }
 
-    fn node(&mut self, id: u32, entries: &[Entry]) {
+    fn node(&mut self, id: u32) {
         self.align(8);
         self.number(id);
-        self.looks(id.checked_sub(1).and_then(|at| entries.get(at as usize)));
+        self.looks(id);
         self.list(1, |children| {
             if id == 0 {
-                for child in 1..=entries.len() as u32 {
+                for child in 1..=ENTRIES.len() as u32 {
                     children.kind(NODE);
-                    children.node(child, entries);
+                    children.node(child);
                 }
             }
         });
@@ -484,33 +353,14 @@ fn pack(
     packed.0
 }
 
-/// Shared, because the menu can change while the bus is being read.
-struct Outbox {
-    stream: UnixStream,
+struct Bus {
+    stream: BufReader<UnixStream>,
+    /// Messages are numbered.
     sent: u32,
 }
 
-impl Outbox {
-    fn send(
-        &mut self,
-        sort: u8,
-        fields: &[(u8, &str, &str)],
-        answers: Option<u32>,
-        body: &Packer,
-    ) -> Result<()> {
-        self.sent += 1;
-        self.stream
-            .write_all(&pack(sort, self.sent, fields, answers, &body.0))
-    }
-}
-
-struct Bus {
-    stream: BufReader<UnixStream>,
-    icon: Icon,
-}
-
 impl Bus {
-    fn connect(icon: &Icon) -> Result<Self> {
+    fn connect() -> Result<Self> {
         let address = std::env::var("DBUS_SESSION_BUS_ADDRESS").unwrap_or_default();
         let path = address
             .split([';', ','])
@@ -533,28 +383,19 @@ impl Bus {
             return Err(Error::other("the bus did not let me in"));
         }
         write!(stream.get_mut(), "BEGIN\r\n")?;
-        icon.0.lock().unwrap().outbox = Some(Outbox {
-            stream: stream.get_ref().try_clone()?,
-            sent: 0,
-        });
-        Ok(Self {
-            stream,
-            icon: icon.clone(),
-        })
+        Ok(Self { stream, sent: 0 })
     }
 
     fn send(
-        &self,
+        &mut self,
         sort: u8,
         fields: &[(u8, &str, &str)],
         answers: Option<u32>,
         body: &Packer,
     ) -> Result<()> {
-        let mut shared = self.icon.0.lock().unwrap();
-        shared
-            .outbox
-            .as_mut()
-            .map_or(Ok(()), |outbox| outbox.send(sort, fields, answers, body))
+        self.sent += 1;
+        let message = pack(sort, self.sent, fields, answers, &body.0);
+        self.stream.get_mut().write_all(&message)
     }
 
     fn call(
@@ -637,11 +478,6 @@ impl Bus {
         }
     }
 
-    fn menu(&self) -> (u32, Vec<Entry>) {
-        let shared = self.icon.0.lock().unwrap();
-        (shared.revision, menu(&shared.settings))
-    }
-
     fn respond(&mut self, call: &Message, events: &Sender<Event>) -> Result<()> {
         let mut body = Packer::default();
         let mut asked = Unpacker {
@@ -650,19 +486,17 @@ impl Bus {
         };
         match call.member.as_str() {
             "GetLayout" => {
-                let (revision, entries) = self.menu();
-                body.number(revision);
-                body.node(asked.number().unwrap_or(0), &entries);
+                body.number(REVISION);
+                body.node(asked.number().unwrap_or(0));
                 self.answer(call, ANSWER, &[(8, "g", "u(ia{sv}av)")], &body)
             }
             "GetGroupProperties" => {
-                let (_, entries) = self.menu();
                 let count = asked.number().unwrap_or(0) / 4;
                 let ids: Vec<u32> = std::iter::from_fn(|| asked.number())
                     .take(count as usize)
                     .collect();
                 let ids = if ids.is_empty() {
-                    (1..=entries.len() as u32).collect()
+                    (1..=ENTRIES.len() as u32).collect()
                 } else {
                     ids
                 };
@@ -670,7 +504,7 @@ impl Bus {
                     for id in ids {
                         list.align(8);
                         list.number(id);
-                        list.looks(id.checked_sub(1).and_then(|at| entries.get(at as usize)));
+                        list.looks(id);
                     }
                 });
                 self.answer(call, ANSWER, &[(8, "g", "a(ia{sv})")], &body)
@@ -680,10 +514,9 @@ impl Bus {
                 self.answer(call, ANSWER, &[(8, "g", "b")], &body)
             }
             "Event" => {
-                let at = asked.number().and_then(|id| id.checked_sub(1));
+                let chosen = asked.number().and_then(entry);
                 let is_click = asked.text().is_some_and(|what| what == "clicked");
-                let entry = at.and_then(|at| self.menu().1.into_iter().nth(at as usize));
-                if let Some(choice) = entry.and_then(|entry| entry.choice).filter(|_| is_click) {
+                if let Some((_, choice)) = chosen.filter(|_| is_click) {
                     let _ = events.send(Event::ChosenInBar(choice));
                 }
                 self.answer(call, ANSWER, &[], &body)
@@ -775,36 +608,11 @@ mod tests {
     }
 
     #[test]
-    fn the_menu_shows_what_is_chosen() {
-        let settings = Settings {
-            mode: Mode::Away,
-            ai: Ai::Antigravity,
-            always_listens: true,
-            phrase: Some("Hey Jarvis".into()),
-        };
-        let marked = |settings: &Settings| -> Vec<Choice> {
-            let is_marked = |entry: &Entry| entry.mark.is_some_and(|(_, is_marked)| is_marked);
-            menu(settings)
-                .into_iter()
-                .filter(is_marked)
-                .filter_map(|entry| entry.choice)
-                .collect()
-        };
-        assert_eq!(
-            marked(&settings),
-            [
-                Choice::Mode(Mode::Away),
-                Choice::Ai(Ai::Antigravity),
-                Choice::AlwaysListen
-            ]
-        );
-        assert_eq!(marked(&Settings::default())[0], Choice::Mode(Mode::AskMe));
-        let can_listen = |settings: &Settings| {
-            menu(settings)
-                .iter()
-                .any(|e| e.choice == Some(Choice::AlwaysListen))
-        };
-        assert!(can_listen(&settings) && !can_listen(&Settings::default()));
+    fn every_line_of_the_menu_can_be_chosen() {
+        assert_eq!(entry(0), None, "that is the menu itself");
+        assert_eq!(entry(1), Some(("Ask something", Choice::Ask)));
+        assert_eq!(entry(2), Some(("Settings", Choice::Settings)));
+        assert_eq!(entry(3), None);
     }
 
     #[test]

@@ -1,0 +1,298 @@
+//! The settings on the card. Every change counts at once.
+use crate::ai::Ai;
+use crate::card::{Button, Choice, Content, Press, Setting};
+use crate::mode::Mode;
+use crate::name;
+use crate::settings::Settings;
+
+/// One line of the screen, from the top down.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Line {
+    Assistant,
+    Owner,
+    Ai,
+    Mode,
+    Listens,
+    BacksUp,
+}
+
+/// What the user changed.
+#[derive(Debug, PartialEq)]
+pub enum Change {
+    Names { assistant: String, owner: String },
+    Ai(Ai),
+    Mode(Mode),
+    Listens(bool),
+    BacksUp(bool),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Name {
+    Assistant,
+    Owner,
+}
+
+/// How things are set now.
+pub struct Now<'a> {
+    pub settings: &'a Settings,
+    pub mode: Mode,
+    pub listens: bool,
+}
+
+pub struct SettingsScreen {
+    /// The name that is being changed, on a card of its own.
+    naming: Option<Name>,
+    pub problem: Option<String>,
+    /// What was typed in the box before.
+    pub draft: String,
+    /// The box was open before, so it stays when this is done.
+    pub box_was_open: bool,
+    installed: Vec<Ai>,
+    can_listen: bool,
+}
+
+impl SettingsScreen {
+    pub fn new(draft: String, box_was_open: bool) -> Self {
+        Self {
+            naming: None,
+            problem: None,
+            draft,
+            box_was_open,
+            installed: Ai::ALL.into_iter().filter(|ai| ai.is_installed()).collect(),
+            can_listen: crate::ears::can_listen_for_name(),
+        }
+    }
+
+    fn lines(&self) -> Vec<Line> {
+        let all = [
+            Line::Assistant,
+            Line::Owner,
+            Line::Ai,
+            Line::Mode,
+            Line::Listens,
+            Line::BacksUp,
+        ];
+        let is_shown = |line: &Line| *line != Line::Listens || self.can_listen;
+        all.into_iter().filter(is_shown).collect()
+    }
+
+    pub fn is_naming(&self) -> bool {
+        self.naming.is_some()
+    }
+
+    /// What to put in the field, if there is one.
+    pub fn field<'a>(&self, settings: &'a Settings) -> Option<&'a str> {
+        self.naming.map(|name| match name {
+            Name::Assistant => settings.assistant.as_str(),
+            Name::Owner => settings.owner.as_str(),
+        })
+    }
+
+    /// A click on a line. The names need something typed first, everything else changes at once.
+    pub fn set(&mut self, line: usize, choice: usize) -> Option<Change> {
+        self.problem = None;
+        match self.lines().get(line)? {
+            Line::Assistant => self.naming = Some(Name::Assistant),
+            Line::Owner => self.naming = Some(Name::Owner),
+            Line::Ai => {
+                let ai = *Ai::ALL.get(choice)?;
+                return self.installed.contains(&ai).then_some(Change::Ai(ai));
+            }
+            Line::Mode => return Mode::ALL.get(choice).copied().map(Change::Mode),
+            Line::Listens => return Some(Change::Listens(choice == 1)),
+            Line::BacksUp => return Some(Change::BacksUp(choice == 1)),
+        }
+        None
+    }
+
+    /// Back from the field to all settings. Nothing is changed without `typed`.
+    pub fn end_naming(&mut self, typed: Option<&str>, settings: &Settings) -> Option<Change> {
+        let name = self.naming.take()?;
+        let typed = name::tidy(typed?);
+        let (mut assistant, mut owner) = (settings.assistant.clone(), settings.owner.clone());
+        match name {
+            Name::Assistant => assistant = typed.unwrap_or_else(|| name::USUAL.into()),
+            Name::Owner => owner = typed.unwrap_or_default(),
+        }
+        let is_new = assistant != settings.assistant || owner != settings.owner;
+        is_new.then_some(Change::Names { assistant, owner })
+    }
+
+    /// `typed` is what the field holds now.
+    pub fn content(&self, now: &Now, typed: &str) -> Content {
+        let main = |label: &str, key| Button {
+            main: true,
+            key,
+            ..Button::new(label, Press::Next)
+        };
+        if let Some(name) = self.naming {
+            let mut content = Content {
+                buttons: vec![main("Save", "Enter"), Button::new("Cancel", Press::Back)],
+                typing: true,
+                field_first: true,
+                ..Content::default()
+            };
+            match name {
+                Name::Assistant => {
+                    let typed = name::tidy(typed).unwrap_or_else(|| name::USUAL.into());
+                    let [hey, okay] = name::calls(&typed);
+                    content.headline = "What should I be called?".into();
+                    content.below_field = format!(
+                        "You can call me with \u{201c}{hey}\u{201d} or \u{201c}{okay}\u{201d}"
+                    );
+                    content.hint = name::USUAL;
+                }
+                Name::Owner => {
+                    content.headline = "What should I call you?".into();
+                    content.hint = "Your name";
+                }
+            }
+            return content;
+        }
+        Content {
+            headline: "Settings".into(),
+            note: self.problem.clone().unwrap_or_default(),
+            settings: self
+                .lines()
+                .into_iter()
+                .map(|line| self.setting(line, now))
+                .collect(),
+            buttons: vec![main("Done", "")],
+            ..Content::default()
+        }
+    }
+
+    fn setting(&self, line: Line, now: &Now) -> Setting {
+        let words = |label: &str, value: &str| Setting::Words {
+            label: label.into(),
+            value: value.into(),
+        };
+        match line {
+            Line::Assistant => words("My name", &now.settings.assistant),
+            Line::Owner if now.settings.owner.is_empty() => words("Your name", "Not set"),
+            Line::Owner => words("Your name", &now.settings.owner),
+            Line::Ai => {
+                let is_missing = |ai: &Ai| !self.installed.contains(ai);
+                let install =
+                    |ai: Ai| format!("To use {}, install its program {}", ai.name(), ai.program());
+                let missing = Ai::ALL.into_iter().filter(is_missing).map(install);
+                Setting::Choice {
+                    label: "Who answers new chats".into(),
+                    about: missing.collect::<Vec<_>>().join(". "),
+                    choices: Ai::ALL
+                        .map(|ai| Choice {
+                            label: ai.name().into(),
+                            lit: ai == now.settings.ai,
+                            off: is_missing(&ai),
+                        })
+                        .into(),
+                }
+            }
+            Line::Mode => Setting::Choice {
+                label: "When I need your permission".into(),
+                about: now.mode.about().into(),
+                choices: Mode::ALL
+                    .map(|mode| Choice {
+                        label: mode.name().into(),
+                        lit: mode == now.mode,
+                        off: false,
+                    })
+                    .into(),
+            },
+            Line::Listens => {
+                let [hey, _] = name::calls(&now.settings.assistant);
+                Setting::Switch {
+                    label: format!("Always listen for \u{201c}{hey}\u{201d}"),
+                    about: "The microphone stays open, but nothing leaves this computer until you say it".into(),
+                    on: now.listens,
+                }
+            }
+            Line::BacksUp => Setting::Switch {
+                label: "Back up files before changing them".into(),
+                about: "Copies stay on this computer".into(),
+                on: now.settings.backs_up,
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+
+    pub fn screen(installed: &[Ai], can_listen: bool) -> SettingsScreen {
+        SettingsScreen {
+            naming: None,
+            problem: None,
+            draft: String::new(),
+            box_was_open: false,
+            installed: installed.to_vec(),
+            can_listen,
+        }
+    }
+
+    #[test]
+    fn every_line_changes_what_it_shows() {
+        let settings = Settings::default();
+        let now = Now {
+            settings: &settings,
+            mode: Mode::AskMe,
+            listens: false,
+        };
+        for can_listen in [true, false] {
+            let mut screen = screen(&Ai::ALL, can_listen);
+            for (line, shown) in screen.content(&now, "").settings.iter().enumerate() {
+                match shown {
+                    Setting::Words { .. } => {
+                        assert_eq!(screen.set(line, 0), None);
+                        assert!(screen.field(&settings).is_some());
+                        assert_eq!(screen.end_naming(None, &settings), None);
+                    }
+                    Setting::Choice { label, .. } if label.starts_with("Who") => {
+                        assert_eq!(screen.set(line, 1), Some(Change::Ai(Ai::Antigravity)));
+                    }
+                    Setting::Choice { .. } => {
+                        assert_eq!(screen.set(line, 1), Some(Change::Mode(Mode::AlwaysYes)));
+                    }
+                    Setting::Switch { label, .. } if label.starts_with("Always") => {
+                        assert_eq!(screen.set(line, 1), Some(Change::Listens(true)));
+                    }
+                    Setting::Switch { .. } => {
+                        assert_eq!(screen.set(line, 0), Some(Change::BacksUp(false)));
+                    }
+                }
+            }
+            assert_eq!(screen.set(9, 0), None);
+        }
+    }
+
+    #[test]
+    fn a_missing_ai_cannot_be_picked() {
+        let mut screen = screen(&[Ai::Claude], true);
+        assert_eq!(screen.set(2, 1), None);
+        assert_eq!(screen.set(2, 0), Some(Change::Ai(Ai::Claude)));
+    }
+
+    #[test]
+    fn a_name_is_changed_only_when_saved() {
+        let settings = Settings::default();
+        let mut screen = screen(&Ai::ALL, true);
+        let named = |assistant: &str, owner: &str| Change::Names {
+            assistant: assistant.into(),
+            owner: owner.into(),
+        };
+        screen.set(0, 0);
+        assert_eq!(
+            screen.end_naming(Some(" Luna "), &settings),
+            Some(named("Luna", ""))
+        );
+        assert!(!screen.is_naming());
+        screen.set(0, 0);
+        assert_eq!(screen.end_naming(Some(""), &settings), None);
+        screen.set(1, 0);
+        assert_eq!(
+            screen.end_naming(Some("Sam"), &settings),
+            Some(named("Assistant", "Sam"))
+        );
+    }
+}

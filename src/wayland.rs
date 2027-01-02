@@ -366,13 +366,13 @@ impl App {
         if event.keysym == Keysym::Escape && self.undoing.take().is_some() {
             return;
         }
-        if self.key_for_welcome(event) {
+        if self.key_for_settings(event) || self.key_for_welcome(event) {
             return;
         }
         let number = self.take_typed_number();
         let reading = self.card.has_more_detail() && self.card.is_empty();
         match event.keysym {
-            Keysym::Escape => self.hide(),
+            Keysym::Escape => self.close(),
             Keysym::Up if self.choosing().is_some() => self.move_light(-1),
             Keysym::Down if self.choosing().is_some() => self.move_light(1),
             Keysym::Up if reading => self.card.scrolled(-40.0),
@@ -447,6 +447,20 @@ impl App {
     }
 
     /// Typing a name goes on as usual.
+    fn key_for_settings(&mut self, event: &KeyEvent) -> bool {
+        if !self.has_settings_open() {
+            return false;
+        }
+        match event.keysym {
+            Keysym::Escape => self.go_back_in_settings(),
+            key if is_enter(key) => self.go_on_in_settings(),
+            Keysym::n if self.modifiers.ctrl => {}
+            _ if self.is_changing_a_name() => return false,
+            _ => {}
+        }
+        true
+    }
+
     fn key_for_welcome(&mut self, event: &KeyEvent) -> bool {
         let ctrl = self.modifiers.ctrl;
         let Some(welcome) = self.welcome() else {

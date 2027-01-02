@@ -1,4 +1,4 @@
-//! What the user chose at the first start, or later: the names and the mode.
+//! What the user chose at the first start, or later on the settings screen.
 use crate::ai::Ai;
 use crate::mode::Mode;
 use crate::{chats, name, notes};
@@ -12,6 +12,8 @@ pub struct Settings {
     pub owner: String,
     pub mode: Mode,
     pub ai: Ai,
+    /// Files are copied before an AI changes them, so that Undo can put them back.
+    pub backs_up: bool,
 }
 
 impl Default for Settings {
@@ -21,6 +23,7 @@ impl Default for Settings {
             owner: String::new(),
             mode: Mode::default(),
             ai: Ai::default(),
+            backs_up: true,
         }
     }
 }
@@ -49,15 +52,20 @@ impl Settings {
                 .as_deref()
                 .and_then(Ai::from_name)
                 .unwrap_or_default(),
+            backs_up: saved["backs_up"].as_bool().unwrap_or(true),
         })
     }
 
     fn written(&self) -> String {
         let (mode, ai) = (self.mode.name(), self.ai.name());
-        format!(
-            "{:#}\n",
-            json!({"assistant": self.assistant, "owner": self.owner, "mode": mode, "ai": ai})
-        )
+        let all = json!({
+            "assistant": self.assistant,
+            "owner": self.owner,
+            "mode": mode,
+            "ai": ai,
+            "backs_up": self.backs_up,
+        });
+        format!("{all:#}\n")
     }
 
     pub fn save(&self) {
@@ -92,6 +100,7 @@ mod tests {
                 owner: "Zoë".into(),
                 mode,
                 ai,
+                backs_up: mode != Mode::AskMe,
             };
             assert_eq!(Settings::read(&settings.written()), Some(settings));
         }
