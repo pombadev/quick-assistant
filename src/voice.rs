@@ -114,15 +114,58 @@ pub fn needs_no_answer(heard: &str) -> bool {
     )
 }
 
-/// The microphone heard him, not the user: most of it is what he was just saying.
-pub fn is_from(heard: &str, said: &str) -> bool {
-    let (heard, said) = (bare(heard), format!(" {} ", bare(said)));
-    let words: Vec<&str> = heard.split(' ').collect();
-    let pairs = words.len().saturating_sub(1);
-    let same = words
-        .windows(2)
-        .filter(|two| said.contains(&format!(" {} ", two.join(" "))));
-    pairs >= 3 && same.count() * 10 >= pairs * 8
+/// The microphone heard him, not the user. His words come back garbled and in pieces: of "That one didn't make
+/// sense" it may hear "That one it". So the letters are compared, not the words.
+pub fn is_his(heard: &str, said: &str, name: &str) -> bool {
+    let (heard, said, name) = (bare(heard), bare(said), bare(name));
+    let has = |text: &str, words: &str| format!(" {text} ").contains(&format!(" {words} "));
+    let is_for_him = |words: &str| has(&heard, words) && !has(&said, words);
+    if STOPS_HIM.into_iter().any(is_for_him) || is_for_him(&name) {
+        return false;
+    }
+    let letters = |text: &str| text.chars().filter(|c| *c != ' ').collect::<Vec<_>>();
+    let (heard, said) = (letters(&heard), letters(&said));
+    // With a letter changed, a word as short as "yes" is found in almost any text.
+    let may_change = if heard.len() <= 4 {
+        0
+    } else {
+        heard.len() * 3 / 10
+    };
+    changes_to_find(&heard, &said) <= may_change
+}
+
+/// Leaves out the sentences at the beginning that are his, unless nothing else was heard. Very short ones stay:
+/// a "Yes." matters too much.
+pub fn without_his<'a>(heard: &'a str, said: &str, name: &str) -> &'a str {
+    let mut left = heard.trim();
+    while let Some((first, rest)) = left.split_once(['.', '?', '!']) {
+        let rest = rest.trim_start_matches(['.', '?', '!', ' ']);
+        if rest.is_empty() || first.split_whitespace().count() < 3 || !is_his(first, said, name) {
+            break;
+        }
+        left = rest;
+    }
+    left
+}
+
+/// The user may say these while his own words are still in the microphone.
+const STOPS_HIM: [&str; 8] = [
+    "stop", "wait", "no", "hold on", "quiet", "enough", "bye", "goodbye",
+];
+
+/// How many letters have to change before these can be found somewhere in the text.
+fn changes_to_find(letters: &[char], text: &[char]) -> usize {
+    let mut changes = vec![0; text.len() + 1];
+    for letter in letters {
+        let mut before = changes[0];
+        changes[0] += 1;
+        for (at, other) in text.iter().enumerate() {
+            let same = before + usize::from(letter != other);
+            before = changes[at + 1];
+            changes[at + 1] = same.min(before + 1).min(changes[at] + 1);
+        }
+    }
+    changes.into_iter().min().unwrap_or_default()
 }
 
 pub fn clipboard_text() -> Option<String> {
@@ -180,17 +223,58 @@ mod tests {
 
     #[test]
     fn tells_his_own_words_from_the_users() {
-        let said = "Your first meeting is at half past nine with the design team. Shall I move the later one?";
-        assert!(is_from("meeting is at half past nine with", said));
-        assert!(is_from("the design team, shall I move", said));
-        for users in [
-            "Move the later one to Friday please",
-            "Yes",
-            "Half past nine?",
-            "The design team",
-            "No, leave it",
+        let said = "That one didn't make sense to me, so it may be background noise again. I think I \
+            misheard that as motion. Which town or city are you in? Your first meeting is at half past nine with \
+            the design team. Shall I move the later one?";
+        for his in [
+            "meeting is at half past nine with",
+            "the design team, shall I move",
+            "That one it.",
+            "I think I miss it.",
+            "It.",
+            "Which town or",
+            "U first meeting.",
+            "",
         ] {
-            assert!(!is_from(users, said), "{users}");
+            assert!(is_his(his, said, "Bendy"), "{his}");
+        }
+        for users in [
+            "Yes",
+            "No, leave it",
+            "Stop.",
+            "That one stop",
+            "Hey Bendy",
+            "That one didn't wait",
+            "Actually make that Tuesday afternoon.",
+            "What's the weather like?",
+            "Can you open my downloads folder?",
+            "Kathmandu",
+            "Tell me about the other thing first",
+        ] {
+            assert!(!is_his(users, said, "Bendy"), "{users}");
+        }
+    }
+
+    #[test]
+    fn leaves_out_his_words_before_the_users() {
+        let said = "Your day looks quite full. The first meeting is at half past nine. Say yes to move it.";
+        for (heard, left) in [
+            (
+                "Your day looks quite full. What about Monday?",
+                "What about Monday?",
+            ),
+            (
+                "The day looks quite full.. The first meeting is. Stop.",
+                "Stop.",
+            ),
+            ("Yes. Move it to Monday.", "Yes. Move it to Monday."),
+            ("Your day looks quite full.", "Your day looks quite full."),
+            (
+                "What about Monday? Your day looks quite full.",
+                "What about Monday? Your day looks quite full.",
+            ),
+        ] {
+            assert_eq!(without_his(heard, said, "Bendy"), left);
         }
     }
 

@@ -153,8 +153,10 @@ pub enum Event {
     CannotListenYet,
     TalkEnded,
     Heard(Option<String>),
-    /// The user talks while he does.
-    Interrupted,
+    /// These words were heard while he speaks. The number is that of the check.
+    TalksOverHim(u64, String),
+    /// Only his words were understood, but somebody is much louder than he is.
+    TalksLouder,
     /// This speech is over.
     SaidAll(u64),
     CannotHear(String),
@@ -642,7 +644,8 @@ impl App {
             Event::CannotHear(problem) => self.cannot_hear(problem),
             Event::Ai(number, reply) => self.ai_says(number, reply),
             Event::Heard(words) => self.heard(words),
-            Event::Interrupted => self.interrupted(),
+            Event::TalksOverHim(check, words) => self.talks_over_him(check, &words),
+            Event::TalksLouder => self.is_interrupted(),
             Event::SaidAll(number) => self.said_all(number),
             Event::Pasted(text) if self.card.terminal_has_keys => {
                 if let Some(terminal) = &mut self.terminal {
@@ -2409,6 +2412,7 @@ impl App {
     }
 
     fn heard(&mut self, words: Option<String>) {
+        let words = words.map(|words| self.only_the_users(words));
         if self.is_about_conversation(words.as_deref()) {
             return;
         }

@@ -138,6 +138,8 @@ pub struct Speech {
     sentences: Option<mpsc::Sender<Vec<Clause>>>,
     /// The answer as far as it was there, and how many sentences of it were passed on.
     answer: String,
+    /// Everything else, such as questions.
+    said: String,
     passed_on: usize,
 }
 
@@ -236,11 +238,14 @@ impl Speech {
             lips,
             sentences: Some(sentences),
             answer: String::new(),
+            said: String::new(),
             passed_on: 0,
         })
     }
 
-    pub fn say(&self, words: &str) {
+    pub fn say(&mut self, words: &str) {
+        self.said.push_str(words);
+        self.said.push(' ');
         for sentence in sentences(&speakable(words)) {
             self.pass_on(sentence);
         }
@@ -263,9 +268,9 @@ impl Speech {
         self.sentences.is_some()
     }
 
-    /// What of the answer may have been heard until now.
-    pub fn said_lately(&self) -> &str {
-        &self.answer
+    /// All that may have been heard of him until now.
+    pub fn said_lately(&self) -> String {
+        format!("{} {}", self.answer, self.said)
     }
 
     fn pass_on(&self, sentence: Vec<Clause>) {

@@ -13,8 +13,10 @@ pub struct Conversation {
     last_word: Instant,
     /// What he was saying when the user interrupted him.
     was_saying: String,
+    /// What he said before he was done the last time.
+    said_last: String,
     /// His voice got past the filter, so nobody can talk over him any more.
-    hears_himself: bool,
+    heard_himself: u32,
 }
 
 impl App {
@@ -44,7 +46,8 @@ impl App {
         self.conversation = Some(Conversation {
             last_word: Instant::now(),
             was_saying: String::new(),
-            hears_himself: false,
+            said_last: String::new(),
+            heard_himself: 0,
         });
         self.ears.converse(true);
     }
@@ -83,7 +86,7 @@ impl App {
             let can_be_interrupted = self
                 .conversation
                 .as_ref()
-                .is_some_and(|conversation| !conversation.hears_himself);
+                .is_some_and(|conversation| conversation.heard_himself < 2);
             self.ears
                 .he_speaks(can_be_interrupted && self.speech.is_some());
         }
@@ -169,11 +172,12 @@ impl App {
         if self.speech.as_ref().is_none_or(|one| one.number != number) {
             return;
         }
-        self.speech = None;
+        let said = self.speech.take().map(|speech| speech.said_lately());
         self.ears.he_speaks(false);
         self.card_changed = true;
         if let Some(conversation) = &mut self.conversation {
             conversation.last_word = Instant::now();
+            conversation.said_last = said.unwrap_or_default();
         }
         self.listen_on();
     }
@@ -214,15 +218,36 @@ impl App {
         self.card_changed = true;
     }
 
-    /// The user talks over him. What they say is being recorded already.
-    pub fn interrupted(&mut self) {
-        let (Some(conversation), Some(speech)) = (&mut self.conversation, &self.speech) else {
-            return self.ears.cancel();
+    /// The microphone hears these words while he speaks. If they are not his own, the user talks over him, and
+    /// what they say is being recorded already.
+    pub fn talks_over_him(&mut self, check: u64, words: &str) {
+        let Some(conversation) = &mut self.conversation else {
+            return self.ears.talks_over_him(check, false);
         };
-        conversation.was_saying = speech.said_lately().to_owned();
+        let said = match &self.speech {
+            Some(speech) => speech.said_lately(),
+            None => conversation.said_last.clone(),
+        };
+        let is_user = !voice::is_his(words, &said, &self.settings.assistant);
+        self.ears.talks_over_him(check, is_user);
+        if is_user {
+            self.is_interrupted();
+        }
+    }
+
+    pub fn is_interrupted(&mut self) {
+        let Some(conversation) = &mut self.conversation else {
+            return;
+        };
+        conversation.was_saying = match &self.speech {
+            Some(speech) => speech.said_lately(),
+            None => conversation.said_last.clone(),
+        };
         conversation.last_word = Instant::now();
-        self.hush();
-        self.begin_hearing(true);
+        if self.is_speaking() {
+            self.hush();
+            self.begin_hearing(true);
+        }
     }
 
     /// The button does the same as talking over him.
@@ -238,6 +263,17 @@ impl App {
         }
     }
 
+    /// When the user talks over him, his own words may come first.
+    pub fn only_the_users(&self, words: String) -> String {
+        match &self.conversation {
+            Some(conversation) if !conversation.was_saying.is_empty() => {
+                voice::without_his(&words, &conversation.was_saying, &self.settings.assistant)
+                    .to_owned()
+            }
+            _ => words,
+        }
+    }
+
     /// True if these words need nothing else: nobody spoke, or the user only steered the conversation.
     pub fn is_about_conversation(&mut self, words: Option<&str>) -> bool {
         let Some(conversation) = &mut self.conversation else {
@@ -249,9 +285,11 @@ impl App {
             return true;
         };
         let was_saying = std::mem::take(&mut conversation.was_saying);
-        if voice::is_from(words, &was_saying) {
-            eprintln!("He heard himself, so he can no longer be interrupted by voice.");
-            conversation.hears_himself = true;
+        if !was_saying.is_empty() && voice::is_his(words, &was_saying, &self.settings.assistant) {
+            conversation.heard_himself += 1;
+            if conversation.heard_himself == 2 {
+                eprintln!("He heard himself again, so only the button interrupts him now.");
+            }
             self.job.back_from_listening();
             self.listen_on();
             return true;
