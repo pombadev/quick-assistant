@@ -107,13 +107,28 @@ async function download(what, address, checksum) {
   fs.renameSync(part, file);
 }
 
+// An older niri refuses its whole settings file because of the shortcut for talking.
+function niriUnderstands(shortcuts) {
+  const file = path.resolve(repo, "target/shortcuts-to-check.kdl");
+  fs.writeFileSync(file, shortcuts);
+  const { status } = spawnSync("niri", ["validate", "--config", file], { stdio: "ignore" });
+  fs.rmSync(file);
+  return status === 0;
+}
+
 function addShortcuts() {
   const settings = path.resolve(config, "niri/config.kdl");
   if (!fs.existsSync(settings)) {
     console.log("No niri settings found. Set the shortcuts yourself, see README.md.");
     return;
   }
-  install(withHome("bendy.kdl"), path.resolve(config, "niri/bendy.kdl"));
+  const shortcuts = withHome("bendy.kdl");
+  if (!niriUnderstands(shortcuts)) {
+    console.log("This niri does not understand the shortcuts, so I left its settings alone.");
+    console.log("They need niri 26.12. Update it and run this again, or see README.md.");
+    return;
+  }
+  install(shortcuts, path.resolve(config, "niri/bendy.kdl"));
   const include = 'include "bendy.kdl"';
   if (fs.readFileSync(settings, "utf8").split("\n").includes(include)) return;
   fs.copyFileSync(settings, `${settings}.before-bendy`);
@@ -123,6 +138,10 @@ function addShortcuts() {
 
 for (const needed of ["cargo", "claude"]) {
   if (!isInstalled(needed)) stop(`Install ${needed} first, see README.md.`);
+}
+if (!isInstalled("cc")) stop("Install a C compiler first, such as gcc. Rust needs it to build programs.");
+if (spawnSync("cargo", ["--version"], { cwd: repo, stdio: "ignore" }).status !== 0) {
+  stop("Rust is not complete yet. Run this first: rustup default stable");
 }
 const uses = {
   "pw-record": "talking to it",
@@ -162,4 +181,9 @@ addShortcuts();
 run("systemctl", "--user", "daemon-reload");
 run("systemctl", "--user", "enable", "bendy.service");
 run("systemctl", "--user", "restart", "bendy.service");
+const desktop = spawnSync("systemctl", ["--user", "is-active", "--quiet", "graphical-session.target"]);
+if (desktop.status !== 0) {
+  console.log("Your desktop does not tell the system when it has started, so Bendy will not start at login.");
+  console.log("Let the desktop itself run this at its start: systemctl --user start bendy.service");
+}
 console.log(`Bendy is running. Open it with: ${program} type`);
