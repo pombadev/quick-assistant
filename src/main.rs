@@ -215,7 +215,9 @@ pub struct App {
     terminals_started: u64,
     pub terminal_panel: Option<Panel>,
     pub terminal_changed: bool,
-    pub mouse_in_terminal: bool,
+    pub mouse_in_terminal: Option<(f32, f32)>,
+    /// The desktop gave the keyboard to the terminal's window, not to the box.
+    pub terminal_has_keyboard: bool,
     pub mouse_is_down_in_terminal: bool,
     /// Asked while the terminal was still closing, or while files were being put back.
     held_words: Option<String>,
@@ -347,7 +349,8 @@ fn run() -> Result<(), String> {
         terminals_started: 0,
         terminal_panel: None,
         terminal_changed: false,
-        mouse_in_terminal: false,
+        mouse_in_terminal: None,
+        terminal_has_keyboard: false,
         mouse_is_down_in_terminal: false,
         held_words: None,
         robot_drawn: now,
@@ -1651,6 +1654,7 @@ impl App {
             .is_some()
         {
             self.start_terminal();
+            self.show_terminal_above_box();
         }
         self.wake_ai();
     }
@@ -1686,6 +1690,7 @@ impl App {
                     words,
                     &std::mem::take(&mut self.job.attached),
                 ));
+                self.bring_back_terminal();
             }
             return;
         }
@@ -2443,7 +2448,7 @@ impl App {
             Press::Undo => {}
             Press::KeepChanges => self.undoing = None,
             Press::OpenTerminal => self.open_terminal(),
-            Press::CloseTerminal => self.close_terminal(),
+            Press::ShowTerminal => self.bring_back_terminal(),
             Press::Yes | Press::No | Press::Pick(_) | Press::Confirm | Press::Back => {
                 let typed = self.card.typed();
                 let Phase::Asking(asking) = &mut self.job.phase else {
@@ -2477,6 +2482,10 @@ impl App {
         if self.terminal.is_none() {
             return self.wake_ai();
         }
+        self.show_terminal_above_box();
+    }
+
+    fn show_terminal_above_box(&mut self) {
         if let Some(output) = self
             .card_panel
             .as_ref()
@@ -2521,11 +2530,29 @@ impl App {
 
     pub fn remove_terminal_panel(&mut self) {
         self.terminal_panel = None;
-        self.mouse_in_terminal = false;
+        self.mouse_in_terminal = None;
         self.mouse_is_down_in_terminal = false;
     }
 
-    fn close_terminal(&mut self) {
+    /// The program in it goes on running.
+    pub fn minimize_terminal(&mut self) {
+        self.card.terminal_has_keys = false;
+        self.terminal_changed = true;
+        self.card_changed = true;
+        if let Some(terminal) = &mut self.terminal {
+            terminal.minimize();
+        }
+    }
+
+    fn bring_back_terminal(&mut self) {
+        if self.terminal.as_mut().is_some_and(Terminal::bring_back) {
+            self.show_terminal_above_box();
+            self.terminal_changed = true;
+            self.card_changed = true;
+        }
+    }
+
+    pub fn close_terminal(&mut self) {
         self.card.terminal_has_keys = false;
         self.terminal_changed = true;
         self.job.problem = None;
@@ -2565,7 +2592,7 @@ impl App {
     }
 
     fn show_terminal(&mut self, output: &WlOutput) {
-        if self.terminal.is_none()
+        if self.terminal.as_ref().is_none_or(Terminal::is_minimized)
             || self.terminal_panel.is_some()
             || self.folded
             || self.card_is_in_head()
@@ -2635,6 +2662,7 @@ impl App {
         let Some(terminal) = &mut self.terminal else {
             return;
         };
+        let mut needs_user = false;
         terminal.set_focus(is_focused);
         self.job.last_used = Instant::now();
         for news in terminal.news() {
@@ -2653,6 +2681,7 @@ impl App {
                 self.card.insert(&words);
             }
             self.card_changed = true;
+            needs_user = true;
         }
         self.terminal_changed |= terminal.is_sliding();
         if terminal.ended && !terminal.is_closing() {
@@ -2663,13 +2692,30 @@ impl App {
             terminal.close();
             self.card.terminal_has_keys = false;
         }
-        if terminal.is_closing() && !terminal.is_sliding() {
+        if (terminal.is_closing() || terminal.is_minimized()) && !terminal.is_sliding() {
             let has_ended = terminal.ended;
+            let box_needs_keyboard = self.terminal_panel.is_some() && self.terminal_has_keyboard;
             self.remove_terminal_panel();
+            if box_needs_keyboard {
+                self.give_box_the_keyboard();
+            }
             if has_ended {
                 self.back_from_terminal();
             }
         }
+        if needs_user {
+            self.bring_back_terminal();
+        }
+    }
+
+    /// The keyboard goes to a new window of the box, not to one that is there already.
+    fn give_box_the_keyboard(&mut self) {
+        self.terminal_has_keyboard = false;
+        let output = self
+            .card_panel
+            .as_ref()
+            .and_then(|panel| panel.output.clone());
+        self.open_card(true, output);
     }
 
     /// The box carries on with the chat that was last open in the terminal.
@@ -2814,6 +2860,12 @@ impl App {
         })
     }
 
+    fn has_minimized_terminal(&self) -> bool {
+        self.terminal
+            .as_ref()
+            .is_some_and(|terminal| terminal.is_minimized() && !terminal.is_closing())
+    }
+
     fn content(&self) -> Content {
         if self.notice {
             return self.notice_content();
@@ -2834,6 +2886,7 @@ impl App {
         }
         let mut content = Content {
             can_fold: true,
+            has_minimized_terminal: self.has_minimized_terminal(),
             ..self.job_content()
         };
         content.jobs = self.parked.iter().map(row).collect();
@@ -2940,10 +2993,12 @@ impl App {
             Phase::Asking(asking) | Phase::HearingReply(asking) => self.question_content(asking),
             Phase::Idle if self.terminal.is_some() => Content {
                 headline: problem,
-                buttons: vec![
-                    Button::new("New chat", Press::NewChat),
-                    Button::new("Close terminal", Press::CloseTerminal),
-                ],
+                buttons: vec![Button::new("New chat", Press::NewChat)],
+                hint: if self.has_minimized_terminal() {
+                    "Type here"
+                } else {
+                    "Type here, or click the terminal"
+                },
                 typing: true,
                 ..Content::default()
             },

@@ -18,6 +18,14 @@ impl Ai {
         }
     }
 
+    /// What its own program is called, the one in the built-in terminal.
+    pub fn full_program(self) -> &'static str {
+        match self {
+            Self::Claude => "Claude Code",
+            Self::Antigravity => "Antigravity",
+        }
+    }
+
     pub fn program(self) -> &'static str {
         match self {
             Self::Claude => "claude",

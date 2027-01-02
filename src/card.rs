@@ -33,7 +33,8 @@ pub enum Press {
     Stop,
     NewChat,
     OpenTerminal,
-    CloseTerminal,
+    /// Brings back the minimized terminal.
+    ShowTerminal,
     Job(u64),
     /// Leaves out one of the things that go along with the question.
     Detach(usize),
@@ -143,6 +144,7 @@ impl Button {
 #[derive(Default, Clone, PartialEq)]
 pub struct Content {
     pub can_fold: bool,
+    pub has_minimized_terminal: bool,
     pub jobs: Vec<Row>,
     /// What was said in this chat before, above the current question and scrolled along with the answer.
     pub past: Rc<Vec<(String, String)>>,
@@ -173,15 +175,15 @@ pub struct Content {
 }
 
 #[derive(Clone, Copy, Default)]
-struct Area {
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
+pub struct Area {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
 }
 
 impl Area {
-    fn holds(&self, (x, y): (f32, f32)) -> bool {
+    pub fn holds(&self, (x, y): (f32, f32)) -> bool {
         x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
     }
 }
@@ -290,6 +292,7 @@ pub struct Card {
     field: Option<Area>,
     close: Area,
     fold: Option<Area>,
+    terminal: Option<Area>,
     height: f32,
     scroll: f32,
     /// The user looks at another part of the talk than the current question.
@@ -328,6 +331,7 @@ impl Card {
             field: None,
             close: Area::default(),
             fold: None,
+            terminal: None,
             height: 0.0,
             scroll: 0.0,
             has_scrolled: false,
@@ -398,7 +402,12 @@ impl Card {
             x: self.close.x - 32.0,
             ..self.close
         });
-        let controls = self.fold.unwrap_or(self.close).x;
+        let beside = self.fold.unwrap_or(self.close);
+        self.terminal = content.has_minimized_terminal.then_some(Area {
+            x: beside.x - 32.0,
+            ..beside
+        });
+        let controls = self.terminal.unwrap_or(beside).x;
         let beside_controls = controls - PADDING - 4.0;
 
         self.dividers.clear();
@@ -913,8 +922,8 @@ impl Card {
 
     fn move_controls(&mut self, y: f32) {
         self.close.y = y;
-        if let Some(fold) = &mut self.fold {
-            fold.y = y;
+        for control in [&mut self.fold, &mut self.terminal].into_iter().flatten() {
+            control.y = y;
         }
     }
 
@@ -1202,7 +1211,7 @@ impl Card {
             if self.mouse.is_some_and(|mouse| away.holds(mouse)) {
                 fill_round(canvas, *away, 15.0, self.colors.button, s);
             }
-            draw_cross(canvas, *away, s, self.colors);
+            draw_icon(canvas, *away, Icon::Cross, s, self.colors);
         }
         for (area, option) in &self.options {
             let hovered = self.mouse.is_some_and(|mouse| area.holds(mouse));
@@ -1300,16 +1309,15 @@ impl Card {
                 );
             }
         }
-        for control in [Some(self.close), self.fold]
-            .into_iter()
-            .flatten()
-            .filter(hovered)
-        {
-            fill_round(canvas, control, 15.0, self.colors.button, s);
-        }
-        draw_cross(canvas, self.close, s, self.colors);
-        if let Some(fold) = self.fold {
-            draw_dash(canvas, fold, s, self.colors);
+        let controls = [
+            (Some(self.close), Icon::Cross),
+            (self.fold, Icon::Dash),
+            (self.terminal, Icon::Terminal),
+        ];
+        for (area, icon) in controls {
+            if let Some(area) = area {
+                draw_control(canvas, area, icon, hovered(&area), s, self.colors);
+            }
         }
         self.draw_field(canvas);
     }
@@ -1384,14 +1392,8 @@ impl Card {
                 .buttons
                 .iter()
                 .any(|button| button.press == Press::No);
-            let in_terminal = self
-                .content
-                .buttons
-                .iter()
-                .any(|button| button.press == Press::CloseTerminal);
             let hint = match (asking, self.content.answer.is_empty()) {
                 _ if !self.content.hint.is_empty() => self.content.hint,
-                _ if in_terminal => "Type here, or click the terminal",
                 _ if self.content.wants_yes => "Type yes or no, or tell me what to do instead",
                 _ if !self.content.options.is_empty() => "Or type your own answer",
                 (true, _) => "Or tell me what to do instead",
@@ -1479,6 +1481,7 @@ impl Card {
             .chain(self.setters.iter().filter(|s| !s.is_off()).map(setter_area))
             .chain([self.close])
             .chain(self.fold)
+            .chain(self.terminal)
     }
 
     pub fn mouse_down(&mut self) -> Option<Press> {
@@ -1488,6 +1491,9 @@ impl Card {
         }
         if self.fold.is_some_and(|fold| fold.holds(mouse)) {
             return Some(Press::Fold);
+        }
+        if self.terminal.is_some_and(|area| area.holds(mouse)) {
+            return Some(Press::ShowTerminal);
         }
         if let Some(area) = self.field.filter(|area| area.holds(mouse)) {
             let (x, y) = self.in_field(area, mouse.0, mouse.1);
@@ -1671,6 +1677,17 @@ pub fn draw_background(canvas: &mut PixmapMut, color: [u8; 4], edge: Color, scal
     }
 }
 
+/// Gives the top of a window, down to this many pixels, a colour of its own.
+pub fn draw_bar(canvas: &mut PixmapMut, rows: u32, color: [u8; 4], edge: Color, scale: f32) {
+    let (width, height) = (canvas.width(), canvas.height());
+    let rows = rows.min(height);
+    let pixels = &mut canvas.data_mut()[..(rows * width * 4) as usize];
+    if let Some(mut bar) = PixmapMut::from_bytes(pixels, width, rows) {
+        bar.fill(tiny_skia::Color::TRANSPARENT);
+        draw_background_part(&mut bar, color, edge, scale, 0, height);
+    }
+}
+
 fn draw_background_part(
     canvas: &mut PixmapMut,
     color: [u8; 4],
@@ -1777,34 +1794,59 @@ fn draw_tick(canvas: &mut PixmapMut, area: Area, ticked: bool, scale: f32, color
     }
 }
 
-fn draw_dash(canvas: &mut PixmapMut, area: Area, scale: f32, colors: &Colors) {
-    let (middle, y) = (area.x + area.w / 2.0, area.y + area.h / 2.0);
-    let mut path = PathBuilder::new();
-    path.move_to(middle - 5.5, y);
-    path.line_to(middle + 5.5, y);
-    draw_control(canvas, path, scale, colors);
+#[derive(Clone, Copy, PartialEq)]
+pub enum Icon {
+    Cross,
+    Dash,
+    Terminal,
 }
 
-fn draw_cross(canvas: &mut PixmapMut, area: Area, scale: f32, colors: &Colors) {
-    let (x, y, arm) = (area.x + area.w / 2.0, area.y + area.h / 2.0, 5.0);
-    let mut path = PathBuilder::new();
-    for side in [-1.0, 1.0] {
-        path.move_to(x - arm, y - arm * side);
-        path.line_to(x + arm, y + arm * side);
+/// One of the small round buttons at the top right.
+pub fn draw_control(
+    canvas: &mut PixmapMut,
+    area: Area,
+    icon: Icon,
+    is_hovered: bool,
+    scale: f32,
+    colors: &Colors,
+) {
+    if is_hovered {
+        fill_round(canvas, area, 15.0, colors.button, scale);
     }
-    draw_control(canvas, path, scale, colors);
+    draw_icon(canvas, area, icon, scale, colors);
 }
 
-fn draw_control(canvas: &mut PixmapMut, path: PathBuilder, scale: f32, colors: &Colors) {
+fn draw_icon(canvas: &mut PixmapMut, area: Area, icon: Icon, scale: f32, colors: &Colors) {
+    let (x, y) = (area.x + area.w / 2.0, area.y + area.h / 2.0);
+    let lines: &[&[(f32, f32)]] = match icon {
+        Icon::Cross => &[&[(-5.0, -5.0), (5.0, 5.0)], &[(-5.0, 5.0), (5.0, -5.0)]],
+        Icon::Dash => &[&[(-5.5, 0.0), (5.5, 0.0)]],
+        Icon::Terminal => &[
+            &[(-7.0, -5.0), (-2.0, 0.0), (-7.0, 5.0)],
+            &[(0.5, 5.5), (7.0, 5.5)],
+        ],
+    };
+    let color = match icon {
+        Icon::Terminal => colors.lit,
+        _ => colors.dim.as_rgba(),
+    };
+    let mut path = PathBuilder::new();
+    for line in lines {
+        path.move_to(x + line[0].0, y + line[0].1);
+        for (across, down) in &line[1..] {
+            path.line_to(x + across, y + down);
+        }
+    }
     if let Some(path) = path.finish() {
         let stroke = Stroke {
             width: 1.8,
             line_cap: LineCap::Round,
+            line_join: LineJoin::Round,
             ..Stroke::default()
         };
         canvas.stroke_path(
             &path,
-            &paint_of(colors.dim.as_rgba()),
+            &paint_of(color),
             &stroke,
             Transform::from_scale(scale, scale),
             None,
@@ -2011,6 +2053,28 @@ mod tests {
         let fold = card.fold.unwrap();
         card.mouse_moved(Some((fold.x + 15.0, fold.y + 15.0)));
         assert_eq!(card.mouse_down(), Some(Press::Fold));
+    }
+
+    #[test]
+    fn clicking_the_blue_icon_brings_the_terminal_back() {
+        let content = Content {
+            can_fold: true,
+            has_minimized_terminal: true,
+            buttons: vec![Button::new("New chat", Press::NewChat)],
+            typing: true,
+            ..Content::default()
+        };
+        let mut card = card_with(content.clone());
+        let icon = card.terminal.unwrap();
+        assert!(icon.x + icon.w <= card.fold.unwrap().x);
+        assert_eq!(icon.y, card.close.y);
+        card.mouse_moved(Some((icon.x + 15.0, icon.y + 15.0)));
+        assert_eq!(card.mouse_down(), Some(Press::ShowTerminal));
+        let without = card_with(Content {
+            has_minimized_terminal: false,
+            ..content
+        });
+        assert!(without.terminal.is_none());
     }
 
     #[test]
@@ -2229,6 +2293,12 @@ mod tests {
                 buttons: vec![Button { main: true, ..Button::new("Undo", Press::Undo) }, Button::new("Cancel", Press::KeepChanges)],
                 wants_yes: true,
                 ..empty
+            },
+            Content {
+                has_minimized_terminal: true,
+                buttons: vec![Button::new("New chat", Press::NewChat)],
+                typing: true,
+                ..Content::default()
             },
             Content {
                 can_fold: true,

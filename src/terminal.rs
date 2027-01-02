@@ -2,10 +2,10 @@
 //! this starts the program, passes on keys and mouse, and draws the result.
 use crate::Event;
 use crate::ai::Ai;
-use crate::card::{WIDTH, draw_background};
+use crate::card::{Area, Icon, WIDTH, draw_background, draw_bar, draw_control};
 use crate::colors::DARK;
 use crate::pty::{Program, Size};
-use crate::text::{Window, Writer, paint, write};
+use crate::text::{Look, Window, Writer, paint, write};
 use cosmic_text::{Attrs, Buffer, Color, Family, Metrics, Shaping, Style as Slant, Weight, Wrap};
 use libghostty_vt::{
     Terminal as Screen,
@@ -35,7 +35,10 @@ use tiny_skia::PixmapMut;
 pub const TALLEST: f32 = 520.0;
 pub const SHORTEST: f32 = 260.0;
 const SIDE: f32 = 18.0;
-const ABOVE: f32 = 16.0;
+const BAR: f32 = 38.0;
+const ABOVE: f32 = BAR + 12.0;
+const BELOW: f32 = 16.0;
+const CONTROL: f32 = 30.0;
 const FONTS: [&str; 5] = [
     "JetBrains Mono",
     "Adwaita Mono",
@@ -120,6 +123,40 @@ struct Letter {
     is_wide: bool,
 }
 
+/// What the bar at the top of the terminal offers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Control {
+    Minimize,
+    Close,
+}
+
+impl Control {
+    const ALL: [Self; 2] = [Self::Minimize, Self::Close];
+
+    fn area(self) -> Area {
+        let from_right = match self {
+            Self::Minimize => 2.0 * CONTROL + 14.0,
+            Self::Close => CONTROL + 12.0,
+        };
+        Area {
+            x: WIDTH - from_right,
+            y: (BAR - CONTROL) / 2.0,
+            w: CONTROL,
+            h: CONTROL,
+        }
+    }
+
+    pub fn at(place: (f32, f32)) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|control| control.area().holds(place))
+    }
+}
+
+pub fn is_on_bar((_, y): (f32, f32)) -> bool {
+    y < BAR
+}
+
 pub struct Terminal {
     pub ai: Ai,
     pub number: u64,
@@ -145,6 +182,9 @@ pub struct Terminal {
     last_drawn: Instant,
     slide_began: Instant,
     is_closing: bool,
+    is_minimized: bool,
+    pointed_at: Option<Control>,
+    title: Option<Buffer>,
     pub ended: bool,
     saying: VecDeque<Saying>,
 
@@ -167,7 +207,7 @@ fn size_for(height: f32, scale: f32, cell: Cell) -> Size {
     let columns = ((WIDTH - 2.0 * SIDE) * scale / cell.width as f32)
         .floor()
         .max(1.0) as u16;
-    let rows = ((height - 2.0 * ABOVE) * scale / cell.height as f32)
+    let rows = ((height - ABOVE - BELOW) * scale / cell.height as f32)
         .floor()
         .max(1.0) as u16;
     Size {
@@ -287,6 +327,9 @@ impl Terminal {
             last_drawn: now,
             slide_began: now,
             is_closing: false,
+            is_minimized: false,
+            pointed_at: None,
+            title: None,
             ended: false,
             saying: VecDeque::new(),
             hooks_file,
@@ -297,6 +340,9 @@ impl Terminal {
 
     /// Fits the text to a window this tall, on a screen with this scaling.
     pub fn fit(&mut self, height: f32, scale: f32) {
+        if scale != self.scale {
+            self.title = None;
+        }
         (self.height, self.scale) = (height, scale);
         let cell = cell_at(scale);
         let size = size_for(height, scale, cell);
@@ -356,6 +402,33 @@ impl Terminal {
         }
     }
 
+    /// Slides out of sight. The program goes on running.
+    pub fn minimize(&mut self) {
+        if !self.is_closing && !std::mem::replace(&mut self.is_minimized, true) {
+            self.pointed_at = None;
+            self.slide_began = Instant::now();
+        }
+    }
+
+    /// False if it was not minimized.
+    pub fn bring_back(&mut self) -> bool {
+        let was_minimized = std::mem::take(&mut self.is_minimized);
+        if was_minimized {
+            self.show_again();
+        }
+        was_minimized
+    }
+
+    pub fn is_minimized(&self) -> bool {
+        self.is_minimized
+    }
+
+    /// True if the bar looks different now.
+    pub fn point_at(&mut self, place: Option<(f32, f32)>) -> bool {
+        let pointed_at = place.and_then(Control::at);
+        std::mem::replace(&mut self.pointed_at, pointed_at) != pointed_at
+    }
+
     pub fn close(&mut self) {
         if !std::mem::replace(&mut self.is_closing, true) {
             self.slide_began = Instant::now();
@@ -375,7 +448,11 @@ impl Terminal {
     fn shown(&self) -> f32 {
         let part = (self.slide_began.elapsed().as_secs_f32() / SLIDE.as_secs_f32()).min(1.0);
         let left = (1.0 - part).powi(3);
-        if self.is_closing { left } else { 1.0 - left }
+        if self.is_closing || self.is_minimized {
+            left
+        } else {
+            1.0 - left
+        }
     }
 
     /// The program's last line, if it stopped before it could be used.
@@ -645,7 +722,7 @@ impl Terminal {
         held: Modifiers,
     ) {
         let mut tell = || -> Result<Vec<u8>, Error> {
-            let (side, above) = ((SIDE * self.scale) as u32, (ABOVE * self.scale) as u32);
+            let [side, above, below] = [SIDE, ABOVE, BELOW].map(|edge| (edge * self.scale) as u32);
             self.clicks.set_options_from_terminal(&self.screen);
             self.clicks.set_size(mouse::EncoderSize {
                 screen_width: (WIDTH * self.scale) as u32,
@@ -653,7 +730,7 @@ impl Terminal {
                 cell_width: self.cell.width,
                 cell_height: self.cell.height,
                 padding_top: above,
-                padding_bottom: above,
+                padding_bottom: below,
                 padding_left: side,
                 padding_right: side,
             })?;
@@ -750,12 +827,9 @@ impl Terminal {
     // ---- drawing
 
     pub fn draw(&mut self, canvas: &mut PixmapMut, writer: &mut Writer, typed_into: bool) {
-        draw_background(
-            canvas,
-            DARK.code_box,
-            if typed_into { DARK.caret } else { DARK.edge },
-            self.scale,
-        );
+        let edge = if typed_into { DARK.caret } else { DARK.edge };
+        draw_background(canvas, DARK.code_box, edge, self.scale);
+        self.draw_bar(canvas, writer, edge);
         if self.draw_letters(canvas, writer, typed_into).is_err() {
             eprintln!("The terminal could not be drawn.");
         }
@@ -767,6 +841,30 @@ impl Terminal {
             pixels.copy_within(..kept, below);
             pixels[..below].fill(0);
         }
+    }
+
+    fn draw_bar(&mut self, canvas: &mut PixmapMut, writer: &mut Writer, edge: Color) {
+        let s = self.scale;
+        let rows = (BAR * s).round();
+        draw_bar(canvas, rows as u32, DARK.background, edge, s);
+        for (control, icon) in [
+            (Control::Minimize, Icon::Dash),
+            (Control::Close, Icon::Cross),
+        ] {
+            let is_hovered = self.pointed_at == Some(control);
+            draw_control(canvas, control.area(), icon, is_hovered, s, &DARK);
+        }
+        let title = self.title.get_or_insert_with(|| {
+            let name = vec![(self.ai.full_program().into(), Look::Normal)];
+            writer.lay_out(&name, 14.0 * s, 600, WIDTH * s / 2.0)
+        });
+        let window = Window {
+            x: (SIDE * s).round(),
+            y: (9.0 * s).round(),
+            top: 0.0,
+            bottom: rows,
+        };
+        write(canvas, writer, title, &window, DARK.dim);
     }
 
     fn draw_letters(
@@ -875,7 +973,7 @@ impl Terminal {
         }
         let bar = self.screen.scrollbar()?;
         if bar.offset + bar.len < bar.total {
-            let room = canvas.height() as f32 - 2.0 * top as f32;
+            let room = canvas.height() as f32 - top as f32 - BELOW * self.scale;
             let long = (bar.len as f32 / bar.total as f32 * room).max(18.0 * self.scale);
             let from = bar.offset as f32 / (bar.total - bar.len) as f32 * (room - long);
             let x = canvas.width() as i32 - (10.0 * self.scale) as i32;
@@ -1190,7 +1288,7 @@ mod tests {
                 size.columns
             );
             assert!(
-                (26..=30).contains(&size.rows),
+                (24..=28).contains(&size.rows),
                 "{} rows at {scale}",
                 size.rows
             );
@@ -1362,6 +1460,31 @@ mod tests {
         assert_eq!(terminal.selected().as_deref(), Some("second"));
         terminal.wheel(-150.0, from, Modifiers::default());
         assert!(!terminal.lines().join("\n").contains("first second"));
+    }
+
+    #[test]
+    fn minimizing_keeps_the_program_running() {
+        let (mut terminal, _inbox) = running("sleep .3; printf 'still here'; sleep 5");
+        terminal.minimize();
+        std::thread::sleep(SLIDE);
+        assert_eq!(terminal.shown(), 0.0);
+        shows(&mut terminal, "still here");
+        assert!(terminal.bring_back());
+        std::thread::sleep(SLIDE);
+        assert_eq!(terminal.shown(), 1.0);
+        assert!(!terminal.bring_back());
+    }
+
+    #[test]
+    fn the_bar_is_not_part_of_the_text() {
+        for control in Control::ALL {
+            let area = control.area();
+            let middle = (area.x + area.w / 2.0, area.y + area.h / 2.0);
+            assert_eq!(Control::at(middle), Some(control));
+            assert!(is_on_bar(middle));
+        }
+        assert_eq!(Control::at((SIDE, BAR / 2.0)), None);
+        assert!(!is_on_bar((SIDE, ABOVE)));
     }
 
     #[test]

@@ -1,3 +1,4 @@
+use crate::terminal::{self, Control};
 use crate::{App, Event, Grabbed, voice};
 use cosmic_text::{Action, Motion};
 use smithay_client_toolkit::{
@@ -268,6 +269,10 @@ impl KeyboardHandler for App {
             .flatten()
             .any(|panel| panel.is(surface))
         {
+            self.terminal_has_keyboard = self
+                .terminal_panel
+                .as_ref()
+                .is_some_and(|panel| panel.is(surface));
             self.card.has_keyboard = true;
             self.card_changed = true;
             self.terminal_changed = true;
@@ -283,6 +288,7 @@ impl KeyboardHandler for App {
         _: u32,
     ) {
         self.card.has_keyboard = false;
+        self.terminal_has_keyboard = false;
         self.card_changed = true;
         self.terminal_changed = true;
     }
@@ -510,7 +516,7 @@ impl App {
         if let Some(shape) = &self.shape {
             let look = match (self.card.over_button(), self.card.over_text()) {
                 _ if self.drag.is_some() => Shape::Grabbing,
-                _ if self.mouse_in_terminal => Shape::Text,
+                _ if self.mouse_in_terminal.is_some() => self.shape_in_terminal(),
                 _ if self.folded => Shape::Pointer,
                 (true, _) => Shape::Pointer,
                 (_, true) => Shape::Text,
@@ -522,28 +528,48 @@ impl App {
 }
 
 impl App {
+    fn shape_in_terminal(&self) -> Shape {
+        match self.mouse_in_terminal {
+            Some(at) if Control::at(at).is_some() => Shape::Pointer,
+            Some(at) if terminal::is_on_bar(at) => Shape::Default,
+            _ => Shape::Text,
+        }
+    }
+
     fn mouse_on_terminal(&mut self, what: &PointerEventKind, at: (f32, f32)) {
         let held = self.modifiers;
         match what {
             PointerEventKind::Enter { serial } => {
                 self.pointer_serial = *serial;
-                self.mouse_in_terminal = true;
+                self.mouse_in_terminal = Some(at);
                 self.update_mouse_shape();
             }
-            PointerEventKind::Leave { .. } => self.mouse_in_terminal = false,
+            PointerEventKind::Motion { .. } => {
+                self.mouse_in_terminal = Some(at);
+                self.update_mouse_shape();
+            }
+            PointerEventKind::Leave { .. } => self.mouse_in_terminal = None,
             PointerEventKind::Press {
                 button: LEFT_BUTTON,
                 ..
-            } => self.send_keys_to_terminal(true),
+            } => match Control::at(at) {
+                Some(Control::Minimize) => return self.minimize_terminal(),
+                Some(Control::Close) => return self.close_terminal(),
+                None => self.send_keys_to_terminal(true),
+            },
             _ => {}
         }
         let Some(terminal) = self
             .terminal
             .as_mut()
-            .filter(|terminal| !terminal.is_closing())
+            .filter(|terminal| !terminal.is_closing() && !terminal.is_minimized())
         else {
             return;
         };
+        self.terminal_changed |= terminal.point_at(self.mouse_in_terminal);
+        if terminal::is_on_bar(at) && !self.mouse_is_down_in_terminal {
+            return;
+        }
         match what {
             PointerEventKind::Press {
                 button: LEFT_BUTTON,

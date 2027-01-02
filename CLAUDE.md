@@ -51,7 +51,7 @@ Antigravity's habits that `acp.rs` and its instructions work around: it changes 
 
 **Settings.** `settings_screen.rs` is the screen and says what a click changes, `App::change_setting` does it at once, and `settings.rs` keeps it in a file. The menu of the icon in the top bar (`tray.rs`) only opens it.
 
-**Built-in terminal.** `terminal.rs` runs the AI's own full program above the box, on the same chat (`pty.rs` plus Ghostty's library). The modes and Undo do not reach in there. For Claude, hooks report what was said; for other AIs the box does not learn it.
+**Built-in terminal.** `terminal.rs` runs the AI's own full program above the box, on the same chat (`pty.rs` plus Ghostty's library). The modes and Undo do not reach in there. For Claude, hooks report what was said; for other AIs the box does not learn it. The bar at its top minimizes it (`Terminal::minimize`: the window goes, the program runs on, and a blue icon in the box brings it back) or closes it. niri gives the keyboard to the window that was clicked and to new windows only, so when the terminal goes, `App::give_box_the_keyboard` opens the box anew.
 
 **Voice.** `ears.rs` listens for the name with sherpa-onnx, then `voxtype` turns the last seconds into text and `name.rs` checks for "hey" or "okay" plus the name. `speech.rs` reads an answer aloud if the question was spoken (`Job::asked_aloud`) and the setting is on: espeak-ng only writes down how the words sound, sherpa-onnx makes the speech with the Piper voice Alba, `pw-play` plays it. Dropping `App::speech` makes him quiet. Never let espeak-ng speak, the user cannot understand it.
 
